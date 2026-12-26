@@ -1,8 +1,8 @@
 import * as z from "zod";
 
-import { ProjectId, ThreadId } from "./ids.js";
+import { ProjectId, ThreadId, WorktreeId } from "./ids.js";
 import { MachineId } from "./machines.js";
-import { MAX_MOVE_FILES, MoveAgentChoice, MoveSource, MoveTarget } from "./move.js";
+import { MAX_MOVE_FILES, MoveAgentChoice, MoveFolderSource, MoveSource, MoveTarget } from "./move.js";
 import { ProviderDiscovery } from "./provider.js";
 import { MoveId } from "./threadMove.js";
 
@@ -10,6 +10,16 @@ import { MoveId } from "./threadMove.js";
 
 export const MoveRoute = z.object({ threadId: ThreadId, from: MachineId, to: MachineId });
 export type MoveRoute = z.infer<typeof MoveRoute>;
+
+/** An existing project checkout on the destination machine that a new chat can open in directly. */
+export const RemoteFolderOption = z.object({
+  projectId: ProjectId,
+  worktreeId: WorktreeId,
+  name: z.string().min(1),
+  path: z.string().min(1),
+  branch: z.string().min(1),
+});
+export type RemoteFolderOption = z.infer<typeof RemoteFolderOption>;
 
 /** Both machines' answers before anything is sent. */
 export const MoveCheck = z.object({
@@ -19,8 +29,42 @@ export const MoveCheck = z.object({
   providers: z.array(ProviderDiscovery),
   /** Why this chat cannot move there, in words for the person. Empty when it can. */
   problems: z.array(z.string().min(1)),
+  /** One-time ownership notice shown inline before the first transfer to this machine. */
+  notice: z.string().min(1).optional(),
 });
 export type MoveCheck = z.infer<typeof MoveCheck>;
+
+/** A folder for a new chat on another machine. `provider` is the agent the new chat is set to here. */
+export const FolderRoute = z.object({
+  worktreeId: WorktreeId,
+  from: MachineId,
+  to: MachineId,
+  provider: MoveAgentChoice.shape.provider.optional(),
+  accountId: MoveAgentChoice.shape.accountId,
+});
+export type FolderRoute = z.infer<typeof FolderRoute>;
+
+export const FolderCheck = MoveCheck.extend({
+  source: MoveFolderSource,
+  /** Existing folders on the destination machine that can be opened directly without sending files. */
+  remoteFolders: z.array(RemoteFolderOption).optional(),
+});
+export type FolderCheck = z.infer<typeof FolderCheck>;
+
+export const FolderSend = FolderRoute.extend({
+  /** Chosen by the window, so it can cancel before the first answer is back. */
+  moveId: MoveId,
+  projectId: ProjectId.optional(),
+});
+export type FolderSend = z.infer<typeof FolderSend>;
+
+export const FolderProgress = z.object({
+  moveId: MoveId,
+  step: z.enum(["packing", "sending", "preparing"]),
+  sentBytes: z.number().int().nonnegative().optional(),
+  totalBytes: z.number().int().nonnegative().optional(),
+});
+export type FolderProgress = z.infer<typeof FolderProgress>;
 
 export const MoveStart = MoveRoute.extend({
   /** The project to use there. Absent makes the project from the package. */
@@ -64,7 +108,19 @@ export type MoveProgress = z.infer<typeof MoveProgress>;
 /** What the window opens on a machine once it has switched there. */
 export const MoveArrival = z.object({
   machineId: MachineId,
-  show: z.union([z.object({ threadId: ThreadId }), z.object({ settings: z.literal("machines") })]),
+  show: z.union([
+    z.object({ threadId: ThreadId }),
+    z.object({ settings: z.literal("machines") }),
+    /** A new chat in this folder, with what the person had typed. Nothing is sent until they press Send. */
+    z.object({
+      draft: z.object({
+        worktreeId: WorktreeId,
+        text: z.string().max(200_000),
+        /** The agent picked for that machine. */
+        agent: MoveAgentChoice.optional(),
+      }),
+    }),
+  ]),
 });
 export type MoveArrival = z.infer<typeof MoveArrival>;
 

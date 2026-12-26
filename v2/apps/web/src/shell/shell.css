@@ -338,6 +338,7 @@
 /* The start box's choices, as in a chat's message box: the folder and the agent with its model. */
 .start-chat-choices { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--zli-space-1); }
 .start-chat-chip { max-width: 220px; color: var(--zli-muted); }
+.start-chat-choices > .composer-workspace-item { height: var(--zli-control-sm); flex: 0 1 auto; color: var(--zli-muted); font-size: var(--zli-text-sm); }
 .start-chat-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .start-chat > .start-chat-note { margin: calc(-1 * var(--zli-space-2)) 0 0; text-align: center; }
 

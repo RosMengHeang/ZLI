@@ -27,7 +27,9 @@ import {
   type ChatSwitchSummary,
   FreePorts,
   FreePortsInput,
+  MachineChats,
   type MachineIdentity,
+  MachineView,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdDeleteInput,
@@ -62,6 +64,7 @@ import {
   MobileWifiPairInput,
   MobileWifiQrPairInput,
   MobileWifiResult,
+  MoveArrival,
   OpenInApp,
   OpenInRequest,
   RpcRequest,
@@ -196,8 +199,20 @@ export type ProjectionChangeMessage =
   | { kind: "replace"; projection: RuntimeProjection }
   | { kind: "event"; envelope: RuntimeEventEnvelope };
 
+/** Where a page hears projection changes, and how it asks for the whole projection. A framed machine has its own. */
+type ProjectionChannels = {
+  onProjection: string;
+  onEvent: string;
+  fetch(): Promise<unknown>;
+};
+
 /** Only legacy onProjection subscribers need a full copy in preload. */
-function createProjectionMirror(ipc: PreloadIpc, onEmpty: () => void) {
+function createProjectionMirror(ipc: PreloadIpc, onEmpty: () => void, channels?: ProjectionChannels) {
+  const wire = channels ?? {
+    onProjection: "zli:runtime:projection",
+    onEvent: "zli:runtime:projection-event",
+    fetch: () => ipc.invoke("zli:runtime:projection"),
+  };
   const store = new ProjectionStore();
   const listeners = new Set<(projection: RuntimeProjection) => void>();
   let detach: (() => void) | undefined;
@@ -210,7 +225,7 @@ function createProjectionMirror(ipc: PreloadIpc, onEmpty: () => void) {
     try {
       // Events that arrive while the request is in flight can be newer than its answer.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const value = await ipc.invoke("zli:runtime:projection");
+        const value = await wire.fetch();
         if (value === null || value === undefined) return;
         const current = store.current();
         const parsed = RuntimeProjection.safeParse(value);
@@ -265,7 +280,7 @@ function createProjectionMirror(ipc: PreloadIpc, onEmpty: () => void) {
       }
       pendingProjection = projection;
     });
-    const offProjection = ipc.on("zli:runtime:projection", (_event, value) => {
+    const offProjection = ipc.on(wire.onProjection, (_event, value) => {
       immediate = true;
       try {
         store.replace(value);
@@ -275,7 +290,7 @@ function createProjectionMirror(ipc: PreloadIpc, onEmpty: () => void) {
         immediate = false;
       }
     });
-    const offEvent = ipc.on("zli:runtime:projection-event", (_event, value) => {
+    const offEvent = ipc.on(wire.onEvent, (_event, value) => {
       const parsed = RuntimeEventEnvelope.safeParse(value);
       if (!parsed.success) return;
       newestSequence = Math.max(newestSequence, parsed.data.sequence);
@@ -342,7 +357,12 @@ export function createAppApi(ipc: PreloadIpc) {
 
 export function createPreloadApi(
   ipc: PreloadIpc,
-  options: { testMode?: boolean; machine?: MachineIdentity | undefined } = {},
+  options: {
+    testMode?: boolean;
+    machine?: MachineIdentity | undefined;
+    /** Present when the desktop app can frame another machine's workspace beside this computer's chats. */
+    frames?: { identityOf(machineId: string): MachineIdentity };
+  } = {},
 ) {
   let projections: ReturnType<typeof createProjectionMirror> | undefined;
   const bridge = {
@@ -679,11 +699,45 @@ export function createPreloadApi(
     },
   };
   const machine = options.machine;
+  // What the parent page needs to open a machine beside this computer's chats, without reloading the window.
+  const releaseFrames = new Map<string, () => void>();
+  const frames = options.frames
+    ? {
+        bridge: (machineId: string) => {
+          releaseFrames.get(machineId)?.();
+          const { release, ...handed } = createFrameBridge(ipc, bridge, machineId, options.frames!.identityOf);
+          releaseFrames.set(machineId, release);
+          return handed;
+        },
+        onShow: (listener: (show: { machineId: string; arrival?: MoveArrival }) => void) =>
+          ipc.on("zli:machineframe:show", (_event, value) => {
+            const show = frameShowOf(value);
+            if (show) listener(show);
+          }),
+        release: (machineId: string) => {
+          releaseFrames.get(machineId)?.();
+          releaseFrames.delete(machineId);
+          void ipc.invoke("zli:machineframe:close", { machineId });
+        },
+        front: async (machineId: string | undefined) => {
+          await ipc.invoke("zli:machineframe:front", machineId ? { machineId } : {});
+        },
+        chats: async (machineId: string) =>
+          MachineChats.parse(await ipc.invoke("zli:machineframe:chats", { machineId })).chats,
+        onChats: listenParsed(ipc, "zli:machineframe:chats", MachineChats),
+        dispatch: async (machineId: string, request: unknown) =>
+          RpcResponse.parse(
+            await ipc.invoke("zli:machineframe:dispatch", { machineId, request: RpcRequest.parse(request) }),
+          ),
+        show: async (machineId: string, arrival?: MoveArrival) =>
+          MachineView.parse(await ipc.invoke("zli:machineframe:show", { machineId, ...(arrival ? { arrival } : {}) })),
+      }
+    : undefined;
   // A remote page lacks the members that act on this computer; the page already treats them as optional.
   const shown: typeof bridge & { machine?: ReturnType<typeof createMachineApi> } = machine
     ? {
         ...(machine.kind !== "local" ? (remoteBridge(bridge) as unknown as typeof bridge) : bridge),
-        machine: createMachineApi(ipc, machine),
+        machine: createMachineApi(ipc, machine, frames),
       }
     : bridge;
   return options.testMode
@@ -699,4 +753,154 @@ export function createPreloadApi(
         },
       }
     : shown;
+}
+
+/** What a `zli:machineframe:show` event says, or undefined when it cannot be read. */
+function frameShowOf(value: unknown): { machineId: string; arrival?: MoveArrival } | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { machineId, arrival } = value as { machineId?: unknown; arrival?: unknown };
+  if (typeof machineId !== "string" || machineId.length === 0) return undefined;
+  if (arrival === undefined) return { machineId };
+  const parsed = MoveArrival.safeParse(arrival);
+  return parsed.success ? { machineId, arrival: parsed.data } : undefined;
+}
+
+/** The runtime of a machine framed beside this computer's chats, reached on channels that name the machine. */
+function createFrameRuntime(ipc: PreloadIpc, machineId: string) {
+  const channel = (name: string) => `zli:machineframe:${machineId}:${name}`;
+  let projections: ReturnType<typeof createProjectionMirror> | undefined;
+  const mirrorChannels = () => ({
+    onProjection: channel("projection"),
+    onEvent: channel("projection-event"),
+    fetch: () => ipc.invoke("zli:machineframe:projection", { machineId }),
+  });
+  return {
+    dispatch: async (request: unknown) => {
+      const parsed = RpcRequest.parse(request);
+      return RpcResponse.parse(await ipc.invoke("zli:machineframe:dispatch", { machineId, request: parsed }));
+    },
+    getProjection: async () => {
+      const projection = await ipc.invoke("zli:machineframe:projection", { machineId });
+      if (projection === null || projection === undefined) return undefined;
+      const parsed = RuntimeProjection.parse(projection);
+      return projections?.offer(parsed) ?? parsed;
+    },
+    onProjection: (listener: (projection: RuntimeProjection) => void) => {
+      projections ??= createProjectionMirror(
+        ipc,
+        () => {
+          projections = undefined;
+        },
+        mirrorChannels(),
+      );
+      return projections.subscribe(listener);
+    },
+    onProjectionChange: (listener: (change: ProjectionChangeMessage) => void) => {
+      const offProjection = listenParsed(
+        ipc,
+        channel("projection"),
+        RuntimeProjection,
+      )((projection) => listener({ kind: "replace", projection }));
+      const offEvent = listenParsed(
+        ipc,
+        channel("projection-event"),
+        RuntimeEventEnvelope,
+      )((envelope) => listener({ kind: "event", envelope }));
+      return () => {
+        offProjection();
+        offEvent();
+      };
+    },
+    attachTerminal: (terminalId: string, afterSequence = 0) =>
+      ipc.invoke("zli:machineframe:terminal:attach", { machineId, terminalId, afterSequence }),
+    onTerminal: (
+      listener: (message: { kind: "snapshot"; snapshot: unknown } | { kind: "stream"; message: unknown }) => void,
+    ) =>
+      ipc.on(channel("terminal"), (_event, value) => {
+        if (!value || typeof value !== "object" || !("kind" in value)) return;
+        const message = value as { kind: unknown; snapshot?: unknown; message?: unknown };
+        if (message.kind === "snapshot") {
+          const parsed = TerminalAttachSnapshot.safeParse(message.snapshot);
+          if (parsed.success) listener({ kind: "snapshot", snapshot: parsed.data });
+        } else if (message.kind === "stream") {
+          const parsed = TerminalStreamMessage.safeParse(message.message);
+          if (parsed.success) listener({ kind: "stream", message: parsed.data });
+        }
+      }),
+    connected: async () => (await ipc.invoke("zli:machineframe:connected", { machineId })) === true,
+    onConnection: (listener: (connected: boolean) => void) =>
+      ipc.on("zli:machine:view", (_event, value) => {
+        const parsed = MachineView.safeParse(value);
+        if (!parsed.success) return;
+        const machine = parsed.data.machines.find((entry) => entry.machineId === machineId);
+        if (machine) listener(machine.link === "connected");
+      }),
+    onEvent: (listener: (event: RuntimeEventEnvelope) => void) =>
+      listenParsed(ipc, channel("projection-event"), RuntimeEventEnvelope)(listener),
+  };
+}
+
+/**
+ * The bridge handed to a framed machine's page: the remote bridge a switched page gets, without the members that
+ * belong to this window alone (its updates, phone pairing, connected-app locks, and notifications), with a runtime
+ * scoped to the machine and a machine api whose switching is routed back to the parent page.
+ */
+export function createFrameBridge<
+  T extends {
+    app: Record<string, unknown>;
+    browser: Record<string, unknown>;
+    dialog: Record<string, unknown>;
+    notifications: Record<string, unknown>;
+  },
+>(
+  windowIpc: PreloadIpc,
+  local: T,
+  machineId: string,
+  identityOf: (id: string) => MachineIdentity,
+): { identity: MachineIdentity; bridge: unknown; release(): void } {
+  // A page whose frame is removed never unsubscribes, so what it listened to is dropped for it.
+  const listening = new Set<() => void>();
+  const ipc: PreloadIpc = {
+    ...windowIpc,
+    on: (channel, listener) => {
+      const off = windowIpc.on(channel, listener);
+      const drop = () => {
+        listening.delete(drop);
+        off();
+      };
+      listening.add(drop);
+      return drop;
+    },
+  };
+  const identity = identityOf(machineId);
+  const machineApi = createMachineApi(ipc, identity);
+  // From inside the frame, switching machines and opening a moved chat ask the parent page to show them instead.
+  machineApi.switchTo = async (next: string) =>
+    MachineView.parse(await ipc.invoke("zli:machineframe:show", { machineId: next }));
+  machineApi.move.open = async (arrival: MoveArrival) => {
+    await ipc.invoke("zli:machineframe:show", { machineId: arrival.machineId, arrival });
+    return machineApi.view();
+  };
+  const stripped = remoteBridge(local) as T & Record<string, unknown>;
+  const {
+    updates: _updates,
+    chatSwitches: _chatSwitches,
+    previews: _previews,
+    security: _security,
+    notifications: _notifications,
+    ...rest
+  } = stripped;
+  return {
+    identity,
+    release: () => {
+      for (const drop of [...listening]) drop();
+    },
+    bridge: {
+      ...rest,
+      // The title bar's colors are the window's, which this computer's page sets.
+      app: { ...local.app, setChrome: async () => undefined },
+      runtime: createFrameRuntime(ipc, machineId),
+      machine: machineApi,
+    },
+  };
 }

@@ -4,11 +4,13 @@ import type { CloudMachineState, CloudProviderUsage, CloudSandboxInfo } from "@z
 
 import { formatKnownHostsKeyLine } from "../zliSsh.js";
 import {
+  AWAKE_SECONDS,
   CLOUD_REQUEST_TIMEOUT_MS,
   type CloudProviderClient,
   CloudProviderError,
   type CloudSshAccess,
   type FetchLike,
+  withSubdomains,
 } from "./CloudProvider.js";
 import { redactCloudSecrets } from "./redact.js";
 
@@ -151,7 +153,17 @@ export class BoatProvider implements CloudProviderClient {
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
     const id = encodeURIComponent(remoteId);
-    await this.#request(apiKey, "DELETE", `/sandboxes/${id}`);
+    await this.#request(apiKey, "DELETE", `/sandboxes/${id}`, { headers: { "X-Ascii-Confirm-Delete": remoteId } });
+  }
+
+  async keepAwake(apiKey: string, remoteId: string): Promise<void> {
+    const body = { ttlSeconds: AWAKE_SECONDS, extendOnly: true };
+    await this.#request(apiKey, "PATCH", `/sandboxes/${encodeURIComponent(remoteId)}`, { body });
+  }
+
+  async setWebsites(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void> {
+    const body = domains ? { mode: "allow", allow: withSubdomains(domains) } : { mode: "open" };
+    await this.#request(apiKey, "PUT", `/sandboxes/${encodeURIComponent(remoteId)}/network`, { body });
   }
 
   /**
@@ -231,13 +243,14 @@ export class BoatProvider implements CloudProviderClient {
     apiKey: string,
     method: string,
     path: string,
-    options: { body?: unknown; idempotent?: boolean } = {},
+    options: { body?: unknown; idempotent?: boolean; headers?: Record<string, string> } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
       Accept: "application/json",
       Authorization: `Bearer ${apiKey}`,
       ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(options.idempotent ? { "Idempotency-Key": this.#idempotencyKey() } : {}),
+      ...options.headers,
     };
     let response: Awaited<ReturnType<FetchLike>>;
     try {
@@ -325,9 +338,14 @@ function normalizeBoatState(value: string | undefined): CloudMachineState {
     case "running":
       return "running";
     case "archived":
+    case "archiving":
     case "stopped":
     case "stopping":
       return "stopped";
+    case "init":
+    case "provisioning":
+    case "provisioned":
+    case "cloning":
     case "creating":
     case "starting":
     case "resuming":

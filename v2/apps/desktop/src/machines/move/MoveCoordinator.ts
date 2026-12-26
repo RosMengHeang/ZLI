@@ -4,10 +4,15 @@ import {
   CommandId,
   canCancelMove,
   conversationHeadThread,
+  FolderCheck,
+  type FolderProgress,
+  type FolderRoute,
+  type FolderSend,
   type MachineId,
   MOVE_CHUNK_BYTES,
   MoveCheck,
   type MoveCommand,
+  MoveFolderSource,
   MoveId,
   MovePackageInfo,
   type MoveProgress,
@@ -18,10 +23,12 @@ import {
   MoveTarget,
   moveEnded,
   ProviderDiscovery,
+  type RemoteFolderOption,
   type RpcResponse,
   type RuntimeCommand,
   type RuntimeProjection,
   type ThreadId,
+  WorktreeId,
 } from "@zli-v2/contracts";
 import * as z from "zod";
 
@@ -41,8 +48,9 @@ export type MoveCoordinatorOptions = {
   /** Throws, in words for the person, when chats cannot move to or from this machine. */
   machine(machineId: MachineId): MoveMachine;
   connected(machineId: MachineId): boolean;
-  confirm(request: { title: string; message: string; detail: string; confirmLabel: string }): Promise<boolean>;
   changed(moves: MoveProgress[]): void;
+  /** How far a folder for a new chat has come. */
+  folderChanged?(progress: FolderProgress): void;
   /** How long a dropped link may take to come back before the move is called off. */
   retryDelaysMs?: readonly number[];
   checkTimeoutMs?: number;
@@ -63,6 +71,9 @@ class MoveCancelled extends Error {
 }
 
 type Run = { progress: MoveProgress; cancelled: boolean };
+/** Work that can be called off, a chat's move or a folder's. */
+type Stoppable = { progress: Pick<MoveProgress, "step">; cancelled: boolean };
+type Way = { moveId: MoveId; from: MachineId; to: MachineId };
 
 /**
  * Drives a move between two runtimes. Neither runtime knows the other: this passes the package along and decides
@@ -72,6 +83,7 @@ type Run = { progress: MoveProgress; cancelled: boolean };
 export class MoveCoordinator {
   readonly #runs = new Map<string, Run>();
   readonly #recovering = new Set<string>();
+  readonly #folders = new Map<string, { cancelled: boolean }>();
   /** What the last check found, by route. It is only used to start early; the move itself asks again. */
   #checked: { route: string; source: MoveSource; target: MoveTarget } | undefined;
 
@@ -105,33 +117,32 @@ export class MoveCoordinator {
     ]);
     const found = await this.#ask(
       to,
-      { type: "machine.move.probe", project: source.project, commits: source.commits },
+      {
+        type: "machine.move.probe",
+        project: source.project,
+        commits: source.commits,
+        provider: source.agent.provider,
+      },
       MoveTarget,
     );
     this.#checked = { route: routeOf({ threadId, from, to }), source, target: found };
+    const notice = this.#notice(to, target);
     return MoveCheck.parse({
       source,
       target: found,
       providers: discovered.providers,
       problems: moveProblems(source, found, target.label),
+      ...(notice ? { notice } : {}),
     });
   }
 
-  /** Begins a move and returns at once. Undefined when the person said no to sending to a new machine. */
+  /** Begins a move and returns at once. */
   async start(input: MoveStart): Promise<MoveProgress | undefined> {
     const running = this.list().find((move) => move.threadId === input.threadId && !moveEnded(move.step));
     if (running) throw new Error(`This chat is already moving to ${running.toLabel}.`);
     this.options.machine(input.from);
     const target = this.options.machine(input.to);
-    if (target.owner && !this.options.journal.agreed(input.to)) {
-      const agreed = await this.options.confirm({
-        ...target.owner,
-        detail: `Goes there: the project's Git history, changed and new files, and this chat with its attachments${input.memory ? " and its agent's memory of it" : ""}.\nStays here: sign-ins, keys, and files Git ignores unless you tick them.`,
-        confirmLabel: "Send it there",
-      });
-      if (!agreed) return undefined;
-      await this.options.journal.agree(input.to);
-    }
+    await this.#rememberAgreed(input.to, target);
     const moveId = MoveId.parse(randomUUID());
     const run: Run = {
       cancelled: false,
@@ -143,6 +154,99 @@ export class MoveCoordinator {
     this.#emit();
     void this.#move(run, entry);
     return run.progress;
+  }
+
+  /** Compares both machines for a new chat's folder. Changes nothing on either. */
+  async checkFolder({ worktreeId, from, to, provider, accountId }: FolderRoute): Promise<FolderCheck> {
+    if (from === to) throw new Error("This folder is already on that machine.");
+    const machine = this.options.machine(to);
+    const agent = { ...(provider ? { provider } : {}), ...(accountId ? { accountId } : {}) };
+    const [source, discovered] = await Promise.all([
+      this.#ask(from, { type: "machine.move.describe-folder", worktreeId, ...agent }, MoveFolderSource),
+      this.#ask(to, { type: "providers.discover" }, z.object({ providers: z.array(ProviderDiscovery) })),
+    ]);
+    const { project, commits } = source;
+    const target = await this.#ask(
+      to,
+      { type: "machine.move.probe", project, commits, ...(provider ? { provider } : {}) },
+      MoveTarget,
+    );
+    const notice = this.#notice(to, machine);
+    const remoteFolders = remoteFoldersOf(machine.projection());
+    return FolderCheck.parse({
+      source,
+      target,
+      providers: discovered.providers,
+      problems: folderProblems(source, target, machine.label),
+      ...(notice ? { notice } : {}),
+      ...(remoteFolders.length > 0 ? { remoteFolders } : {}),
+    });
+  }
+
+  /**
+   * Copies a folder's work into a new worktree there and says which one it is.
+   * The folder here stays as it is, so a send that stops halfway only has its copy to clean up.
+   */
+  async sendFolder(input: FolderSend): Promise<{ worktreeId: WorktreeId } | undefined> {
+    const { moveId, worktreeId, from, to, projectId } = input;
+    const target = this.options.machine(to);
+    await this.#rememberAgreed(to, target);
+    const run = { cancelled: false, progress: { step: "packing" as const } };
+    this.#folders.set(moveId, run);
+    const report = (progress: Omit<FolderProgress, "moveId">) => this.options.folderChanged?.({ moveId, ...progress });
+    const call = <T>(on: MachineId, command: MoveCommand, shape: z.ZodType<T>) => this.#call(run, on, command, shape);
+    try {
+      report({ step: "packing" });
+      const source = await call(from, { type: "machine.move.describe-folder", worktreeId }, MoveFolderSource);
+      const { project, commits } = source;
+      const found = await call(to, { type: "machine.move.probe", project, commits }, MoveTarget);
+      const [problem] = folderProblems(source, found, target.label);
+      if (problem) throw new MoveRefused(problem);
+      const have = projectId ? (found.have[projectId] ?? []) : [];
+      const info = await call(from, { type: "machine.move.pack-folder", moveId, worktreeId, have }, MovePackageInfo);
+      this.#checkSpace(found, info, target.label);
+      await this.#send(run, { moveId, from, to }, info, (sentBytes) =>
+        report({ step: "sending", sentBytes, totalBytes: info.bytes }),
+      );
+      report({ step: "preparing" });
+      await call(to, { type: "machine.move.prepare", moveId, ...(projectId ? { projectId } : {}) }, MoveStatus);
+      const opened = await call(
+        to,
+        { type: "machine.move.open-folder", moveId },
+        MoveStatus.extend({ stage: z.literal("live"), worktreeId: WorktreeId }),
+      );
+      void this.#dropFolder(moveId, [from]);
+      return { worktreeId: opened.worktreeId };
+    } catch (error) {
+      await this.#dropFolder(moveId, [from, to]);
+      throw error instanceof MoveCancelled ? new Error("Sending was cancelled.") : error;
+    } finally {
+      this.#folders.delete(moveId);
+    }
+  }
+
+  cancelFolder(moveId: string): void {
+    const run = this.#folders.get(moveId);
+    if (run) run.cancelled = true;
+  }
+
+  /** A machine that is away keeps its copy until its own sweep. */
+  async #dropFolder(moveId: MoveId, on: MachineId[]): Promise<void> {
+    await Promise.all(
+      on.map((id) => this.#ask(id, { type: "machine.move.undo", moveId }, MoveStatus).catch(() => undefined)),
+    );
+  }
+
+  /** One-time ownership notice shown inline in the confirmation dialog before the first transfer. */
+  #notice(to: MachineId, target: MoveMachine): string | undefined {
+    if (!target.owner || this.options.journal.agreed(to)) return undefined;
+    return target.owner.message;
+  }
+
+  /** Records that the person confirmed sending to this machine from the in-app dialog. */
+  async #rememberAgreed(to: MachineId, target: MoveMachine): Promise<void> {
+    if (!target.owner || this.options.journal.agreed(to)) return;
+    await this.options.journal.agree(to);
   }
 
   cancel(moveId: string): void {
@@ -233,11 +337,11 @@ export class MoveCoordinator {
         { type: "machine.move.pack", moveId, have, files: entry.files, memory: entry.memory },
         MovePackageInfo,
       );
-      // The package, its unpacked history and the checked out files are all on the disk at once.
-      if (target.freeBytes !== undefined && target.freeBytes < info.bytes * 3 + SPARE_BYTES)
-        throw new MoveRefused(`${entry.toLabel} does not have enough free disk space for this chat.`);
+      this.#checkSpace(target, info, entry.toLabel);
 
-      await this.#send(run, entry, info);
+      await this.#send(run, entry, info, (sentBytes) =>
+        this.#set(run, { step: "sending", sentBytes, totalBytes: info.bytes }),
+      );
       this.#set(run, { step: "preparing" });
       const prepared = await call(
         to,
@@ -261,6 +365,12 @@ export class MoveCoordinator {
         error instanceof MoveCancelled ? { step: "cancelled" } : { step: "failed", message: messageOf(error) },
       );
     }
+  }
+
+  /** The package, its unpacked history and the checked out files are all on the disk at once. */
+  #checkSpace(target: MoveTarget, info: MovePackageInfo, label: string): void {
+    if (target.freeBytes !== undefined && target.freeBytes < info.bytes * 3 + SPARE_BYTES)
+      throw new MoveRefused(`${label} does not have enough free disk space for this.`);
   }
 
   /** Lets the destination fill the folder with files it already has while the source still works and packs. */
@@ -294,7 +404,12 @@ export class MoveCoordinator {
     }
   }
 
-  async #send(run: Run, { moveId, from, to }: JournalEntry, info: MovePackageInfo): Promise<void> {
+  async #send(
+    run: Stoppable,
+    { moveId, from, to }: Way,
+    info: MovePackageInfo,
+    report: (sentBytes: number) => void,
+  ): Promise<void> {
     const Chunk = z.object({ data: z.string() });
     const read = (offset: number) => {
       const chunk = this.#call(run, from, { type: "machine.move.read", moveId, offset }, Chunk);
@@ -303,7 +418,7 @@ export class MoveCoordinator {
       return chunk;
     };
     let offset = 0;
-    this.#set(run, { step: "sending", sentBytes: 0, totalBytes: info.bytes });
+    report(0);
     let next = read(0);
     while (offset < info.bytes) {
       const { data } = await next;
@@ -321,7 +436,7 @@ export class MoveCoordinator {
       // After a lost reply the destination says how far it really got.
       if (received !== expected && received < info.bytes) next = read(received);
       offset = received;
-      this.#set(run, { sentBytes: offset });
+      report(offset);
     }
   }
 
@@ -387,7 +502,7 @@ export class MoveCoordinator {
   }
 
   /** Every step can be repeated, so a lost link is answered by asking again until it is back. */
-  async #call<T>(run: Run, on: MachineId, command: MoveCommand, shape: z.ZodType<T>): Promise<T> {
+  async #call<T>(run: Stoppable, on: MachineId, command: MoveCommand, shape: z.ZodType<T>): Promise<T> {
     const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt += 1) {
       if (run.cancelled && canCancelMove(run.progress.step)) throw new MoveCancelled();
@@ -448,13 +563,47 @@ export class MoveCoordinator {
 }
 
 /** What stops a chat on its way to one machine, in words for the person. */
-export function moveProblems(source: MoveSource, target: MoveTarget, label: string): string[] {
+export function moveProblems(
+  source: Pick<MoveSource, "blockers" | "windowsUnsafe" | "caseClashes">,
+  target: MoveTarget,
+  label: string,
+): string[] {
   const problems = [...source.blockers];
   if (target.platform === "win32" && source.windowsUnsafe.length > 0)
     problems.push(`${label} runs Windows, which cannot store ${named(source.windowsUnsafe)}.`);
   if (["win32", "darwin"].includes(target.platform) && source.caseClashes.length > 0)
     problems.push(`${label} cannot keep files apart whose names differ only by case: ${named(source.caseClashes)}.`);
   return problems;
+}
+
+function folderProblems(source: MoveFolderSource, target: MoveTarget, label: string): string[] {
+  return target.folders
+    ? moveProblems(source, target, label)
+    : [`The ZLI on ${label} is older and cannot take a folder for a new chat. Update it there, then try again.`];
+}
+
+function remoteFoldersOf(projection: RuntimeProjection | undefined): RemoteFolderOption[] {
+  if (!projection) return [];
+  const folders: RemoteFolderOption[] = [];
+  for (const project of projection.projects) {
+    const worktree =
+      projection.worktrees.find(
+        (candidate) =>
+          candidate.projectId === project.projectId && candidate.kind === "checkout" && candidate.status === "ready",
+      ) ??
+      projection.worktrees.find(
+        (candidate) => candidate.projectId === project.projectId && candidate.status === "ready",
+      );
+    if (!worktree) continue;
+    folders.push({
+      projectId: project.projectId,
+      worktreeId: worktree.worktreeId,
+      name: project.name,
+      path: worktree.path,
+      branch: worktree.branch,
+    });
+  }
+  return folders;
 }
 
 function named(paths: readonly string[]): string {

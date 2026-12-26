@@ -1,20 +1,24 @@
 import {
+  awakeSummary,
   CLOUD_PROVIDER_PLANS,
   CloudProviderId,
   type CloudProviderStatus,
   type CloudSandboxInfo,
   MAX_REMOTE_MACHINES,
   type MachineSummary,
+  RECOMMENDED_SANDBOX,
+  type SandboxSetup,
 } from "@zli-v2/contracts";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { getBridge, type MachineBridge } from "../runtime/bridge.js";
 import { SettingsSkeleton } from "../settings/SettingsLayout.js";
-import { Badge, type BadgeTone } from "../ui/Badge.js";
+import type { BadgeTone } from "../ui/Badge.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Field, Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
+import { StateText } from "../ui/StateText.js";
 import { CloudLogo } from "./CloudLogo.js";
 import { machineStatus } from "./machineStatus.js";
 import { useMachineView, wasCancelled } from "./useMachineView.js";
@@ -53,6 +57,13 @@ export function CloudPane({
   const [work, setWork] = useState<Work>();
   const [problem, setProblem] = useState<string>();
   const [query, setQuery] = useState("");
+  const [setups, setSetups] = useState<SandboxSetup[]>([]);
+  useEffect(() => {
+    void machine.setup
+      ?.list()
+      .then(setSetups)
+      .catch(() => undefined);
+  }, [machine]);
 
   const load = useCallback(
     async (provider: CloudProviderId) => {
@@ -101,6 +112,18 @@ export function CloudPane({
     }
     setScreen({ kind: "list" });
     await load(provider);
+  };
+
+  /** A new machine opens on its setup, which already runs when a saved one was picked. */
+  const startSetup = async (created: Awaited<ReturnType<Cloud["create"]>>, repo: string | undefined) => {
+    const { provider, remoteId } = created.sandbox;
+    const added = created.view.machines.find(
+      (entry) => entry.cloud?.provider === provider && entry.cloud.remoteId === remoteId,
+    );
+    if (!added || !machine.setup) return;
+    await machine.setup.want(added.machineId, true);
+    // Its progress and any failure show in the setup window.
+    if (repo) void machine.setup.apply(added.machineId, repo).catch(() => undefined);
   };
 
   const open = (box: CloudSandboxInfo) => {
@@ -186,12 +209,14 @@ export function CloudPane({
   const wanted = query.trim().toLowerCase();
 
   if (screen.kind === "services" || connected.length === 0) {
+    const serviceRank = (provider: CloudProviderId) =>
+      connected.includes(provider) ? 0 : provider === RECOMMENDED_SANDBOX ? 1 : 2;
     const groups = GROUPS.map((group) => ({
       ...group,
       providers: PROVIDERS.filter((provider) => {
         const plan = CLOUD_PROVIDER_PLANS[provider];
         return plan.kind === group.kind && plan.displayName.toLowerCase().includes(wanted);
-      }).sort((a, b) => Number(connected.includes(b)) - Number(connected.includes(a))),
+      }).sort((a, b) => serviceRank(a) - serviceRank(b)),
     })).filter((group) => group.providers.length > 0);
     return (
       <>
@@ -202,6 +227,12 @@ export function CloudPane({
             <span className="cloud-spacer" />
             <SearchBox label="Search services" value={query} onChange={setQuery} />
           </div>
+          {connected.length === 0 && !wanted ? (
+            <p className="machine-note">
+              Not sure? Pick {CLOUD_PROVIDER_PLANS[RECOMMENDED_SANDBOX].displayName}. Its standard machine has 4 vCPU
+              and 8 GiB of memory, which suits most projects, and ZLI can keep it awake while an agent works.
+            </p>
+          ) : null}
           <div className="cloud-groups">
             {groups.map(({ kind, title, providers }) => (
               <section key={kind} className="cloud-group">
@@ -244,14 +275,17 @@ export function CloudPane({
     return (
       <NewSandboxForm
         accounts={accounts}
+        setups={setups}
         providers={connected}
         busy={work !== undefined}
         problem={problemLine}
         onBack={() => show({ kind: "list" })}
-        onCreate={(provider, name) =>
-          run({ label: "Creating" }, provider, async () =>
-            finish(await cloud.create({ provider, ...(name ? { name } : {}), consentConfirmed: true })),
-          )
+        onCreate={(provider, name, repo) =>
+          run({ label: "Creating" }, provider, async () => {
+            const created = await cloud.create({ provider, ...(name ? { name } : {}), consentConfirmed: true });
+            await startSetup(created, repo);
+            await finish(created);
+          })
         }
       />
     );
@@ -392,9 +426,9 @@ function ServiceRow({
       <div className="forge-side">
         {configured ? (
           <>
-            <Badge tone={account.error ? "danger" : "success"} dot>
+            <StateText tone={account.error ? "danger" : "success"}>
               {account.error ? "Not working" : "Connected"}
-            </Badge>
+            </StateText>
             <MenuButton
               label={`${plan.displayName} account`}
               size="sm"
@@ -413,9 +447,12 @@ function ServiceRow({
             />
           </>
         ) : (
-          <Button size="sm" aria-label={`Connect ${plan.displayName}`} disabled={disabled} onClick={onKey}>
-            Connect
-          </Button>
+          <>
+            {provider === RECOMMENDED_SANDBOX ? <span className="cloud-pick">Suggested</span> : null}
+            <Button size="sm" aria-label={`Connect ${plan.displayName}`} disabled={disabled} onClick={onKey}>
+              Connect
+            </Button>
+          </>
         )}
       </div>
     </li>
@@ -455,17 +492,15 @@ function SandboxRow({
       </div>
       <div className="forge-side">
         {working ? (
-          <Badge tone="working" spinner>
+          <StateText tone="working" busy>
             {step?.busy ? step.text : working}
-          </Badge>
+          </StateText>
         ) : known?.link === "connected" ? (
-          <Badge tone="success" dot>
-            Connected
-          </Badge>
+          <StateText tone="success">Connected</StateText>
         ) : (
-          <Badge tone={state.tone} dot>
+          <StateText tone={state.tone}>
             {box.state === "stopped" && CLOUD_PROVIDER_PLANS[box.provider].kind === "server" ? "Off" : state.label}
-          </Badge>
+          </StateText>
         )}
         <Button
           size="sm"
@@ -551,6 +586,7 @@ function KeyForm({
             onChange={(event) => setApiKey(event.currentTarget.value)}
           />
         </Field>
+        <p className="machine-note">{awakeSummary(provider)}</p>
         {problem}
       </div>
       <div className="dialog-footer">
@@ -571,6 +607,7 @@ function KeyForm({
 
 function NewSandboxForm({
   accounts,
+  setups,
   providers,
   busy,
   problem,
@@ -578,13 +615,15 @@ function NewSandboxForm({
   onCreate,
 }: {
   accounts: Accounts;
+  setups: readonly SandboxSetup[];
   providers: readonly CloudProviderId[];
   busy: boolean;
   problem: ReactNode;
   onBack(): void;
-  onCreate(provider: CloudProviderId, name: string): Promise<void>;
+  onCreate(provider: CloudProviderId, name: string, repo: string | undefined): Promise<void>;
 }) {
   const [picked, setPicked] = useState<CloudProviderId>();
+  const [repo, setRepo] = useState("");
   const input = useFocusOnOpen();
   const [name, setName] = useState("");
   // Start on a service with room left, so the first press works.
@@ -595,7 +634,7 @@ function NewSandboxForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void onCreate(provider, name.trim());
+    void onCreate(provider, name.trim(), plan.kind === "sandbox" && repo ? repo : undefined);
   };
 
   return (
@@ -631,6 +670,28 @@ function NewSandboxForm({
         <p className="machine-note">
           {plan.specsSummary}. {plan.idleSummary}
         </p>
+        <p className="machine-note">{awakeSummary(provider)}</p>
+        {setups.length > 0 && plan.kind === "sandbox" ? (
+          <Field
+            label="Project"
+            hint={
+              repo
+                ? "ZLI runs this project's saved setup as soon as the sandbox starts."
+                : "You pick one after it starts."
+            }
+          >
+            <Select
+              label="Project"
+              value={repo}
+              options={[
+                { value: "", label: "Choose later" },
+                ...setups.map((setup) => ({ value: setup.repo, label: setup.repo })),
+              ]}
+              onChange={setRepo}
+              disabled={busy}
+            />
+          </Field>
+        ) : null}
         {limit ? (
           <p className="machine-note">
             {plan.displayName} does not allow more than {limit} {limit === 1 ? "sandbox" : "sandboxes"} on your account.

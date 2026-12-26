@@ -756,6 +756,18 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-scope:hover, .sidebar-scope[aria-expanded="true"] { background: var(--zli-hover); color: var(--zli-text); }
 .sidebar-scope-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-scope > svg { flex: 0 0 auto; color: var(--zli-dim); }
+/* A machine's link dropped or failed; the menu says which. */
+.sidebar-scope-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--zli-amber); }
+/* The one machine picked in the menu, with its state and the way in. */
+.sidebar-machine { display: flex; min-width: 0; align-items: center; gap: 9px; margin: 0 0 var(--zli-space-1); padding: 4px 6px 4px 10px; border-radius: 10px; background: var(--zli-hover); font-size: var(--zli-text-xs); }
+.sidebar-machine > :is(svg, .cloud-logo) { flex: 0 0 auto; color: var(--zli-muted); }
+.sidebar-machine-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; line-height: 16px; }
+.sidebar-machine-copy > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-machine-name { color: var(--zli-text); font-weight: 500; }
+.sidebar-machine-state { color: var(--zli-dim); }
+.sidebar-machine-state.is-working { color: color-mix(in srgb, var(--zli-working) 60%, var(--zli-text)); }
+.sidebar-machine-state.is-warning { color: color-mix(in srgb, var(--zli-amber) 40%, var(--zli-text)); }
+.sidebar-machine-state.is-danger { color: color-mix(in srgb, var(--zli-red) 60%, var(--zli-text)); }
 .sidebar-view-switch { display: inline-flex; flex: 0 0 auto; gap: 2px; min-width: 0; margin: 0; padding: 2px; border: 0; border-radius: 8px; background: var(--zli-hover); }
 .sidebar-view-option { display: grid; width: 26px; height: 20px; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--zli-dim); cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
 .sidebar-view-option:hover { color: var(--zli-text); }
@@ -774,13 +786,35 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .activity-title { display: flex; min-width: 0; align-items: center; gap: 5px; line-height: 18px; }
 .session-row.is-activity .session-title { color: var(--zli-text); font-weight: 400; }
 .session-row.is-activity.is-unread .session-title, .session-row.is-activity.is-active .session-title { font-weight: 500; }
-.activity-agent { flex: 0 0 auto; color: var(--zli-muted); font-size: var(--zli-text-sm); font-weight: 500; }
-.activity-meta { display: flex; min-width: 0; align-items: center; gap: 8px; color: var(--zli-dim); font-size: var(--zli-text-xs); line-height: 16px; }
-.activity-meta > * { display: inline-flex; min-width: 0; align-items: center; gap: 4px; }
+.activity-agent { overflow: hidden; min-width: 0; flex: 0 1 auto; text-overflow: ellipsis; white-space: nowrap; color: var(--zli-muted); font-size: var(--zli-text-sm); font-weight: 500; }
+/*
+ * One line that never shows part of a detail: what does not fit wraps to a second line, which is out of sight. The
+ * project comes first and stays, a pull request keeps its whole number, and the branch takes the room left over.
+ */
+.activity-meta { display: flex; overflow: hidden; min-width: 0; height: 16px; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 0 8px; color: var(--zli-dim); font-size: var(--zli-text-xs); line-height: 16px; }
+.activity-meta > * { display: inline-flex; min-width: 0; max-width: 100%; height: 16px; align-items: center; gap: 4px; }
 .activity-meta > * > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-project { flex: 0 1 auto; max-width: 45%; }
-.activity-branch { flex: 1 1 auto; }
+.activity-project { flex: 0 0 auto; max-width: 100%; }
+.activity-meta:has(> .worktree-pr) > .activity-project { max-width: calc(100% - 64px); }
+.activity-meta > .activity-branch { max-width: max-content; flex: 1 1 calc(var(--least, 9) * 1ch + 15px); }
+.activity-meta > .activity-branch > svg { flex: 0 0 auto; }
 .activity-meta .worktree-pr { flex: 0 0 auto; }
+/* The icon carries the full color; the number is mixed with the text color so it reads in a light theme. */
+.activity-meta .worktree-pr.is-success { color: color-mix(in srgb, var(--zli-green) 50%, var(--zli-text)); }
+.activity-meta .worktree-pr.is-danger { color: color-mix(in srgb, var(--zli-red) 60%, var(--zli-text)); }
+.activity-meta .worktree-pr.is-warning { color: color-mix(in srgb, var(--zli-amber) 40%, var(--zli-text)); }
+.activity-meta .worktree-pr.is-success > svg { color: var(--zli-green); }
+.activity-meta .worktree-pr.is-danger > svg { color: var(--zli-red); }
+.activity-meta .worktree-pr.is-warning > svg { color: var(--zli-amber); }
+/* A branch placed before the pull request gives way to it instead of pushing it off the line. */
+.activity-meta:has(> .activity-branch ~ .worktree-pr) { flex-wrap: nowrap; }
+/* The machine a chat runs on, at the right end. Its name wraps out of sight before anything else shrinks. */
+.activity-line { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.activity-line > .activity-meta { flex: 1 1 auto; }
+.machine-tag { display: inline-flex; overflow: hidden; height: 16px; min-width: 13px; flex: 0 1000 auto; flex-wrap: wrap; align-content: flex-start; align-items: center; justify-content: flex-end; gap: 0 4px; padding-inline: 1px; color: var(--zli-muted); font-size: var(--zli-text-2xs); line-height: 16px; }
+.machine-tag > :first-child { flex: 0 0 auto; margin-block: 2.5px; }
+.machine-tag-name { overflow: hidden; max-width: 90px; text-overflow: ellipsis; white-space: nowrap; }
+:is(.activity-title, .session-line, .is-settled) > .machine-tag { flex: 0 0 auto; }
 @media (prefers-reduced-motion: reduce) { .activity-spin { animation: none; } }
 
 /* ---------- Menu ---------- */
@@ -846,9 +880,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-list-head { min-height: 30px; padding-right: var(--zli-space-2); }
 .sidebar-scope.is-static { cursor: default; }
 .sidebar-scope.is-static:hover { background: transparent; color: var(--zli-dim); }
-
-/* An activity row: the project on the left of its second line, the branch on the right. */
-.activity-meta .activity-branch { max-width: 55%; flex: 0 1 auto; margin-left: auto; }
 
 /* ---------- Projects, plainly ---------- */
 /* Each project is one soft grey panel: its name on top, its chats under it. The grey is what tells projects apart,
@@ -1042,10 +1073,9 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .activity-state.is-done { color: color-mix(in srgb, var(--zli-green) 50%, var(--zli-text)); }
 .activity-state:is(.is-failed, .is-done)::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--zli-green); }
 .activity-state.is-failed::before { background: var(--zli-red); }
-/* Where it works, in quiet mono: the project's name stays whole, the branch gives way. */
+/* Where it works, in quiet mono. */
 .session-row.is-activity .activity-meta { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
-.session-row.is-activity .activity-project { flex: 0 0 auto; max-width: none; font-family: var(--zli-font, inherit); font-size: var(--zli-text-2xs); color: var(--zli-muted); }
-.session-row.is-activity .activity-meta .activity-branch { min-width: 0; flex: 0 1 auto; margin-left: 0; }
+.session-row.is-activity .activity-project { font-family: var(--zli-font, inherit); font-size: var(--zli-text-2xs); color: var(--zli-muted); }
 
 /* ---------- The search: no fill, in the sidebar's own text color, with an outline when boxed ---------- */
 .sidebar-nav .sidebar-actions .sidebar-search {
@@ -1105,7 +1135,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar.is-dense .session-row.is-one-line.has-meta { height: auto; min-height: 40px; padding-top: 4px; padding-bottom: 4px; }
 .session-row.is-one-line .session-side { gap: 8px; }
 .session-row.has-meta .activity-meta { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
-.session-row.has-meta .activity-meta .activity-branch { max-width: none; flex: 0 1 auto; margin-left: 0; }
 .session-agents { display: inline-flex; flex: 0 0 auto; color: var(--zli-muted); }
 .session-line .session-agents { margin-right: 6px; }
 /* Details moved beside the title keep the quiet look they have under it. */

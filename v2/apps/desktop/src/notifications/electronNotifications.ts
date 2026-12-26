@@ -1,10 +1,14 @@
 import type { RuntimeClient } from "@zli-v2/client-runtime";
 import { app, type BrowserWindow, ipcMain, type NativeImage, Notification, nativeImage } from "electron";
+import * as z from "zod";
 
 import { AgentNotifier, type NotifierHost } from "./AgentNotifier.js";
 import { NotificationSettingsStore } from "./NotificationSettingsStore.js";
 
 const MAX_LIVE_NOTIFICATIONS = 20;
+
+const RemoteViewing = z.object({ machineId: z.string().max(200), sessionIds: z.array(z.string().max(200)).max(200) });
+const MachineFront = z.object({ machineId: z.string().max(200).optional() });
 
 /**
  * Raises system notifications from runtime projections and wires the renderer's settings and
@@ -14,6 +18,7 @@ export async function registerAgentNotifications(options: {
   window: BrowserWindow;
   runtime: Pick<RuntimeClient, "projection" | "subscribe">;
   settingsPath: string;
+  showMachine(machineId: string, threadId: string | undefined): void;
 }): Promise<AgentNotifier> {
   const { window, runtime } = options;
   const store = new NotificationSettingsStore(options.settingsPath);
@@ -73,6 +78,11 @@ export async function registerAgentNotifications(options: {
       bringForward();
       window.webContents.send("zli:connectors:open", { connectorId });
     },
+    activateRemote: (machineId, threadId) => {
+      if (window.isDestroyed()) return;
+      bringForward();
+      options.showMachine(machineId, threadId);
+    },
     focusWindow: () => {
       if (!window.isDestroyed()) bringForward();
     },
@@ -107,6 +117,13 @@ export async function registerAgentNotifications(options: {
         ? (input as { sessionIds: unknown[] }).sessionIds.filter((id): id is string => typeof id === "string")
         : [];
     notifier.setViewing(ids.slice(0, 200));
+  });
+  ipcMain.handle("zli:machineframe:viewing", (_event, input: unknown) => {
+    const { machineId, sessionIds } = RemoteViewing.parse(input);
+    notifier.setRemoteViewing(machineId, sessionIds);
+  });
+  ipcMain.handle("zli:machineframe:front", (_event, input: unknown) => {
+    notifier.setFront(MachineFront.parse(input).machineId);
   });
   return notifier;
 }

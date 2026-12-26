@@ -11,7 +11,13 @@ import type {
   CloudProviderStatus,
   CloudSandboxActionInput,
   CloudSandboxInfo,
+  FolderCheck,
+  FolderProgress,
+  FolderRoute,
+  FolderSend,
   HostKeyScan,
+  MachineChat,
+  MachineChats,
   MachineIdentity,
   MachineView,
   MobileAccessStatus,
@@ -51,16 +57,23 @@ import type {
   PeerUpdateGrantInput,
   RemoteFeature,
   RemoteMachineId,
+  RemotePort,
+  RemotePreviewOpened,
+  RemotePreviewPage,
   RpcResponse,
   RunPreview,
   RuntimeEventEnvelope,
   RuntimeProjection,
+  SandboxSetup,
+  SandboxSetupSave,
+  SandboxStatus,
   SshDiscoveredHost,
   TerminalAttachSnapshot,
   TerminalStreamMessage,
   ThreadId,
   UpdateStatus,
   WhatsNew,
+  WorktreeId,
 } from "@zli-v2/contracts";
 import type { MobileDevBridge } from "../mobile/dev/bridge.js";
 import type { NotificationTone } from "../notifications/sounds.js";
@@ -237,6 +250,8 @@ export type ZliBridge = {
   };
 };
 
+/** The page of a machine's app as the window wants it drawn. */
+
 export type MachineBridge = {
   /** The machine this page was loaded for. Switching machines reloads the page. */
   current(): MachineIdentity;
@@ -251,6 +266,27 @@ export type MachineBridge = {
   start(machineId: string): Promise<MachineView>;
   stop(machineId: string): Promise<MachineView>;
   switchTo(machineId: string): Promise<MachineView>;
+  /**
+   * Another machine's workspace shown beside this computer's chats, without reloading the window. Missing on
+   * older shells, which switch the whole window instead.
+   */
+  frames?: {
+    /** Builds what a framed machine's page runs on. The parent page calls this before the frame loads. */
+    bridge(machineId: string): { identity: MachineIdentity; bridge: ZliBridge };
+    /** Fires when a page of this window asks to show a machine beside this computer's chats. */
+    onShow(listener: (show: { machineId: string; arrival?: MoveArrival }) => void): () => void;
+    /** Shows a machine beside this computer's chats, with what its page opens first. */
+    show(machineId: string, arrival?: MoveArrival): Promise<MachineView>;
+    /** Says which machine is in front, so a notification about a chat in view is skipped. None is this computer. */
+    front?(machineId: string | undefined): Promise<void>;
+    /** Stops a framed machine's messages crossing, once its frame is gone. */
+    release(machineId: string): void;
+    /** A machine's chats for the sidebar, newest first. Changes follow through `onChats`. */
+    chats(machineId: string): Promise<MachineChat[]>;
+    onChats(listener: (list: MachineChats) => void): () => void;
+    /** Asks a connected machine something for the sidebar, such as a branch's pull request, without opening it. */
+    dispatch?(machineId: string, request: unknown): Promise<RpcResponse>;
+  };
   scanHostKey(host: string): Promise<HostKeyScan>;
   trustHostKey(host: string, fingerprint: string): Promise<void>;
   /** For a host added by address: signs in with its password once to add ZLI's key, then connects. */
@@ -280,6 +316,11 @@ export type MachineBridge = {
     check(route: MoveRoute): Promise<MoveCheck>;
     /** Undefined when the person said no to sending to this machine. */
     start(input: MoveStart): Promise<MoveProgress | undefined>;
+    checkFolder(route: FolderRoute): Promise<FolderCheck>;
+    /** Copies a folder's work there. Undefined when the person said no to sending to this machine. */
+    sendFolder(input: FolderSend): Promise<{ worktreeId: WorktreeId } | undefined>;
+    cancelFolder(moveId: string): Promise<void>;
+    onFolder(listener: (progress: FolderProgress) => void): () => void;
     cancel(moveId: string): Promise<void>;
     dismiss(moveId: string): Promise<void>;
     retry(): Promise<void>;
@@ -287,8 +328,10 @@ export type MachineBridge = {
     find(moveId: string, on: string): Promise<ThreadId>;
     /** Switches the window to the machine and opens the chat or page there. The window reloads. */
     open(arrival: MoveArrival): Promise<MachineView>;
-    /** What this page was switched here to show. Answered once. */
+    /** Something this page was opened to show, oldest first, and nothing once all were given. */
     arrival(): Promise<MoveArrival | undefined>;
+    /** Says a draft is in its message box here. Until then, closing this page keeps the draft for the next one. */
+    arrived(show: MoveArrival["show"]): Promise<void>;
   };
   /** ZLI-to-ZLI desktop peer sharing (host sharing + client joining over LAN or E2E relay). */
   peer?: {
@@ -308,6 +351,28 @@ export type MachineBridge = {
       listener: (event: { state: "connecting" | "pending" | "approved" | "failed"; message: string }) => void,
     ): () => void;
   };
+  /** Saved setups by repository, and running one on a machine. Missing on older shells. */
+  setup?: {
+    list(): Promise<SandboxSetup[]>;
+    save(input: SandboxSetupSave): Promise<SandboxSetup>;
+    remove(repo: string): Promise<void>;
+    status(machineId: string): Promise<SandboxStatus>;
+    onChange(listener: (status: SandboxStatus) => void): () => void;
+    /** Asks for the setup window to open when the machine is shown, or says it was seen. */
+    want(machineId: string, wanted: boolean): Promise<void>;
+    /** Settles once the setup ended, well or not; `onChange` tells how it goes. */
+    apply(machineId: string, repo: string, options?: { anyWebsite?: boolean }): Promise<SandboxStatus>;
+  };
+  /** Apps running on a machine, opened on this computer over SSH. Missing on older shells. */
+  preview?: {
+    ports(machineId: string): Promise<RemotePort[]>;
+    open(machineId: string, port: number): Promise<RemotePreviewOpened>;
+    show(machineId: string, preview: RemotePreviewPage | undefined): Promise<void>;
+    reload(machineId: string): Promise<void>;
+    openExternal(url: string): Promise<void>;
+  };
+  /** The chats this machine's page has on screen. */
+  setViewing?(sessionIds: readonly string[]): Promise<void>;
   unsupported: Readonly<Record<RemoteFeature, string>>;
 };
 

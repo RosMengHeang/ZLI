@@ -1,4 +1,4 @@
-import { REMOTE_UNSUPPORTED, type RuntimeProjection, type WorktreeProjection } from "@zli-v2/contracts";
+import type { RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
 import { Suspense } from "react";
 
 import type { BrowserOpenRequest, BrowserReveal } from "../browser/BrowserPane.js";
@@ -6,17 +6,18 @@ import type { AskAgentTarget, FilesFocus } from "../files/FilesPane.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
 import type { SentNotice } from "../review/SendToAgentButton.js";
+import { getBridge } from "../runtime/bridge.js";
 import { isRemoteMachine } from "../runtime/machine.js";
 import { type RunGroup, runPosition } from "../sessions/bestOf.js";
 import type { AgentSession } from "../sessions/sessions.js";
 import { TerminalDrawer } from "../terminal/TerminalDrawer.js";
 import { ErrorBoundary } from "../ui/ErrorBoundary.js";
-import { EmptyState, LoadingState } from "../ui/Pane.js";
+import { LoadingState } from "../ui/Pane.js";
 import { shortcutText } from "../ui/shortcuts.js";
 import { PanelResizer } from "../workspace/PanelResizer.js";
 import type { useShortcuts } from "./keybindings.js";
 import type { launcherItems as buildLauncherItems } from "./launcherItems.js";
-import { BrowserPane, FilesPane, MobilePane, PullRequestPane, ReviewPane } from "./lazyPanes.js";
+import { BrowserPane, FilesPane, MachineAppPane, MobilePane, PullRequestPane, ReviewPane } from "./lazyPanes.js";
 import { PanelStart, PanelTabs } from "./PanelTabs.js";
 import { LoadingFilesPane } from "./ShellStates.js";
 import { panelIcon } from "./shellLayout.js";
@@ -106,6 +107,7 @@ export function WorkspaceSidePane({
   openTerminalDrawer,
   reviewFocus,
 }: WorkspaceSidePaneProps) {
+  const remote = isRemoteMachine() ? getBridge()?.machine : undefined;
   return (
     <>
       <PanelResizer width={shownPanelWidth} max={panelMax} onChange={setPanelWidth} />
@@ -183,8 +185,12 @@ export function WorkspaceSidePane({
             {sidePane === "start" ||
             sidePane === "terminal" ||
             sidePane === "files" ||
-            sidePane === "sideChat" ? null : sidePane === "browser" && isRemoteMachine() ? (
-              <EmptyState icon="globe" title="Browser is off for remote machines" detail={REMOTE_UNSUPPORTED.browser} />
+            sidePane === "sideChat" ? null : sidePane === "browser" && remote ? (
+              <ErrorBoundary key="machine-app" label="Browser">
+                <Suspense fallback={<LoadingState label="Loading browser" />}>
+                  <MachineAppPane machine={remote} covered={overlayOpen || panelMenuOpen} openRequest={browserOpen} />
+                </Suspense>
+              </ErrorBoundary>
             ) : sidePane === "browser" ? (
               <ErrorBoundary key="browser" label="Browser">
                 <Suspense fallback={<LoadingState label="Loading browser" />}>

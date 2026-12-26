@@ -1,6 +1,12 @@
 import type { CloudMachineState, CloudProviderUsage, CloudSandboxInfo } from "@zli-v2/contracts";
 
-import { type CloudProviderClient, CloudProviderError, type CloudSshAccess, type FetchLike } from "./CloudProvider.js";
+import {
+  AWAKE_SECONDS,
+  type CloudProviderClient,
+  CloudProviderError,
+  type CloudSshAccess,
+  type FetchLike,
+} from "./CloudProvider.js";
 import { jsonRequest, positiveNumber } from "./jsonRequest.js";
 
 const DEFAULT_FREESTYLE_API_URL = "https://api.freestyle.sh";
@@ -91,6 +97,14 @@ export class FreestyleProvider implements CloudProviderClient {
     await this.#request(apiKey, "DELETE", vmPath(remoteId));
     // Only ZLI used this identity, and with the sandbox gone it can reach nothing.
     if (accessId) await this.#request(apiKey, "DELETE", identityPath(accessId)).catch(() => undefined);
+  }
+
+  async keepAwake(apiKey: string, remoteId: string): Promise<void> {
+    await this.#request(apiKey, "PATCH", vmPath(remoteId), { idleTimeoutSeconds: AWAKE_SECONDS });
+  }
+
+  async letSleep(apiKey: string, remoteId: string): Promise<void> {
+    await this.#request(apiKey, "PATCH", vmPath(remoteId), { idleTimeoutSeconds: IDLE_PAUSE_SECONDS });
   }
 
   async issueSshAccess(

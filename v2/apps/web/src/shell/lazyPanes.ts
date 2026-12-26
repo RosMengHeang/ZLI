@@ -21,6 +21,12 @@ export const WhatsNewDialog = lazyPane(() =>
 );
 export const MoveDialog = lazyPane(() => import("../machines/move/MoveDialog.js").then((module) => module.MoveDialog));
 export const BrowserPane = lazyPane(() => import("../browser/BrowserPane.js").then((module) => module.BrowserPane));
+export const MachineAppPane = lazyPane(() =>
+  import("../browser/MachineAppPane.js").then((module) => module.MachineAppPane),
+);
+export const SandboxSetupHost = lazyPane(() =>
+  import("../machines/setup/SandboxSetupDialog.js").then((module) => module.SandboxSetupHost),
+);
 export const MobilePane = lazyPane(() => import("../mobile/MobilePane.js").then((module) => module.MobilePane));
 export const PullRequestPane = lazyPane(() =>
   import("../review/PullRequestPane.js").then((module) => module.PullRequestPane),

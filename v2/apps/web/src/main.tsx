@@ -1,4 +1,7 @@
-// First, before any module reads saved state: a page showing a remote machine keeps its own storage.
+// First, before any module reads saved state or the bridge: a page framed for a machine adopts that machine's
+// bridge from its parent page, then keeps its own storage.
+import "./runtime/frameEntry.js";
+// Before any module reads saved state: a page showing a remote machine keeps its own storage.
 import "./runtime/machineStorage.js";
 
 // Geist for text and Geist Mono for code, terminals, and paths. Both are variable, so every weight is one file.

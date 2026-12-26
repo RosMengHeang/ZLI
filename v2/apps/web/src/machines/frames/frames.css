@@ -1,0 +1,62 @@
+/* Another machine's page in the main area. Fills the exact same bounds as a local chat, with no extra top bar. */
+.machine-frame-view {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  background: var(--zli-canvas);
+}
+
+/* Not display: none, which would resize the page's terminals to nothing. */
+.machine-frame-view.is-away { visibility: hidden; }
+
+/* When the parent sidebar is hidden, add the left canvas inset so the framed work card matches a local chat. */
+.app-shell:not(.is-columns).is-sidebar-hidden .machine-frame-view { padding-left: var(--shell-inset); }
+
+.machine-frame {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+  border: 0;
+  background: var(--zli-canvas);
+}
+
+/* Loading, connect, and error states sit in the same white card as a local empty state. */
+.machine-frame-card {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: var(--shell-inset) var(--shell-inset) var(--shell-inset) 0;
+  border-radius: var(--zli-radius-card);
+  background: var(--zli-card);
+  box-shadow: var(--zli-shadow-card);
+}
+
+.app-shell.is-columns .machine-frame-card {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.machine-frame-card > :is(.empty-state, .loading-state) { flex: 1; }
+
+/* Shown only when a loaded remote machine drops its link; floats over the top of the card. */
+.machine-frame-banner {
+  position: absolute;
+  top: calc(var(--shell-inset) + var(--zli-space-2));
+  left: 50%;
+  z-index: 8;
+  transform: translateX(-50%);
+}
+
+/* Keep the parent's top drag strip, notices, and single sidebar toggle above the framed page. */
+.main-workspace:has(> .machine-frame-view:not(.is-away))::before { z-index: 7; }
+.main-workspace:has(> .machine-frame-view:not(.is-away)) > :is(.notice-stack, .columns-lead) { z-index: 7; }
+.main-workspace:has(> .machine-frame-view:not(.is-away)) > .notice-stack { position: relative; }
+
+/* Inside the frame: no drag regions inside the page, flush left edge with parent sidebar, room for parent's toggle. */
+.is-machine-frame, .is-machine-frame * { -webkit-app-region: no-drag !important; }
+.is-machine-frame .app-shell:not(.is-columns).is-sidebar-hidden .workspace-body { margin-left: 0; }
+.is-machine-frame .app-shell.is-sidebar-hidden .agent-tile.is-top-left .tile-header { padding-left: 44px; }

@@ -32,6 +32,7 @@ function setup(initial: Partial<NotificationSettings> = {}) {
   const activated: string[] = [];
   const connectors: string[] = [];
   const focusedWindow: boolean[] = [];
+  const remoteShown: [string, string | undefined][] = [];
   let focused = false;
   const host: NotifierHost = {
     show: (notification, onClick) =>
@@ -41,6 +42,7 @@ function setup(initial: Partial<NotificationSettings> = {}) {
     isFocused: () => focused,
     activate: (sessionId) => activated.push(sessionId),
     openConnector: (connectorId) => connectors.push(connectorId),
+    activateRemote: (machineId, threadId) => remoteShown.push([machineId, threadId]),
     focusWindow: () => focusedWindow.push(true),
   };
   const notifier = new AgentNotifier(host, () => settings);
@@ -53,6 +55,7 @@ function setup(initial: Partial<NotificationSettings> = {}) {
     activated,
     connectors,
     focusedWindow,
+    remoteShown,
     focus: (value: boolean) => {
       focused = value;
     },
@@ -118,6 +121,40 @@ describe("AgentNotifier", () => {
     notifier.update(projection("working"));
     notifier.update(projection("idle"));
     expect(shown).toHaveLength(1);
+  });
+
+  it("tells about an agent on another machine, and opens that chat when clicked", () => {
+    const { notifier, shown, remoteShown } = setup();
+    notifier.updateRemote("m1", "build-box", projection("working"));
+    expect(shown).toEqual([]);
+    notifier.updateRemote("m1", "build-box", projection("idle"));
+    notifier.updateRemote("m1", "build-box", projection("idle"));
+    expect(shown.map((entry) => entry.title)).toEqual(["Codex finished"]);
+    shown[0]?.click();
+    expect(remoteShown).toEqual([["m1", "t1"]]);
+  });
+
+  it("skips a remote chat only while its machine is in front and the chat is on screen", () => {
+    const { notifier, shown, focus } = setup();
+    focus(true);
+    notifier.setRemoteViewing("m1", ["s1"]);
+    notifier.setFront("m1");
+    notifier.updateRemote("m1", "build-box", projection("working"));
+    notifier.updateRemote("m1", "build-box", projection("idle"));
+    expect(shown).toEqual([]);
+
+    notifier.setFront(undefined);
+    notifier.updateRemote("m1", "build-box", projection("working", ["r1"]));
+    expect(shown.map((entry) => entry.title)).toEqual(["Codex needs approval"]);
+  });
+
+  it("counts chats waiting on other machines, until the machine is gone", () => {
+    const { notifier, badges } = setup();
+    notifier.update(projection("idle"));
+    notifier.updateRemote("m1", "build-box", projection("waiting", ["r1"]));
+    expect(badges.at(-1)).toBe(1);
+    notifier.forgetRemote("m1");
+    expect(badges.at(-1)).toBe(0);
   });
 
   it("selects the session when a notification is clicked", () => {

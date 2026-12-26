@@ -14,6 +14,8 @@ type Option = {
   label: string;
   /** Shown on hover, so the row itself stays one line. */
   detail?: string | undefined;
+  /** A short word at the row's end, such as whether a machine is connected. */
+  side?: string | undefined;
   icon?: ReactNode;
   current?: boolean;
   disabled?: boolean;
@@ -26,7 +28,7 @@ type Option = {
 };
 
 /** `key` tells groups apart, since several of them have no heading. */
-type Group = { key: string; label?: string; options: Option[] };
+export type Group = { key: string; label?: string; options: Option[] };
 
 /** The project's own folder, as opposed to a worktree ZLI made. Only the project's own copy is a checkout. */
 const isLocal = (worktree: WorktreeProjection) => worktree.kind === "checkout";
@@ -52,6 +54,7 @@ export function WorkspaceBar({
   isolate = false,
   onIsolateChange,
   started = false,
+  machine,
 }: {
   project: ProjectProjection | undefined;
   projects: readonly ProjectProjection[];
@@ -70,6 +73,8 @@ export function WorkspaceBar({
   onIsolateChange?: ((isolate: boolean) => void) | undefined;
   /** The chat has messages: only its branch can change, and the move keeps the conversation. */
   started?: boolean;
+  /** Which computer the chat runs on, before the folder. */
+  machine?: ReactNode;
 }) {
   const [open, setOpen] = useState<"folder" | "branch">();
   const [moving, setMoving] = useState(false);
@@ -169,6 +174,7 @@ export function WorkspaceBar({
 
   return (
     <div ref={barRef} className={`composer-workspace${moving ? " is-moving" : ""}`}>
+      {machine}
       <PlaceButton
         className="is-folder"
         icon="folder"
@@ -348,7 +354,7 @@ function BranchButton({
 }
 
 /** A part of the tab that opens a menu of places, with a filter for long lists such as branches. */
-function PlaceButton({
+export function PlaceButton({
   className,
   icon,
   prefix,
@@ -564,6 +570,7 @@ function PlaceButton({
                           </span>
                         ) : null}
                         <span className={`picker-option-label${option.mono ? " is-mono" : ""}`}>{option.label}</span>
+                        {option.side ? <span className="place-side">{option.side}</span> : null}
                         {option.current ? (
                           <span className="place-check" aria-hidden="true">
                             <Icon name="check" size={13} />

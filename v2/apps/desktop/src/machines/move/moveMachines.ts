@@ -32,11 +32,15 @@ export function machineOwner(config: RemoteMachineConfig): { title: string; mess
       message: `${config.label} is a ${CLOUD_PROVIDER_PLANS[config.cloud.provider].kind} run by ${company}. Your code is stored on their computers.`,
     };
   }
-  if (config.peer)
+  if (config.peer) {
+    const same = config.label.trim().toLowerCase() === config.peer.hostName.trim().toLowerCase();
     return {
       title,
-      message: `${config.label} is ${config.peer.hostName}, a computer paired with this one. Whoever uses it can read what you send.`,
+      message: same
+        ? `${config.label} is a computer paired with this one. Whoever uses it can read what you send.`
+        : `${config.label} is ${config.peer.hostName}, a computer paired with this one. Whoever uses it can read what you send.`,
     };
+  }
   return {
     title,
     message: `${config.label} is reached over SSH as ${config.host}. Whoever runs that server can read what you send.`,

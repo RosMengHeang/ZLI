@@ -21,7 +21,7 @@
 }
 
 .machine-row > .btn,
-.machine-row > .badge {
+.machine-row > .state-text {
   flex: 0 0 auto;
 }
 

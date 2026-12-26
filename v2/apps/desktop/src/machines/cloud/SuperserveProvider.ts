@@ -1,15 +1,15 @@
 import type { CloudSandboxInfo } from "@zli-v2/contracts";
 
 import {
-  answered,
   ApiProvider,
   type ApiProviderOptions,
+  answered,
   createdOf,
   machineName,
   pathOf,
   specsOf,
 } from "./ApiProvider.js";
-import type { CloudSshAccess } from "./CloudProvider.js";
+import { AWAKE_SECONDS, type CloudSshAccess, withSubdomains } from "./CloudProvider.js";
 import { SANDBOX_RELAY_PORT, startSandboxSsh } from "./sandboxSsh.js";
 
 type Sandbox = {
@@ -66,6 +66,19 @@ export class SuperserveProvider extends ApiProvider {
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
     await this.call(apiKey, "DELETE", pathOf("sandboxes", remoteId));
+  }
+
+  async keepAwake(apiKey: string, remoteId: string): Promise<void> {
+    await this.call(apiKey, "PATCH", pathOf("sandboxes", remoteId), { body: { idle_timeout_seconds: AWAKE_SECONDS } });
+  }
+
+  async letSleep(apiKey: string, remoteId: string): Promise<void> {
+    await this.call(apiKey, "PATCH", pathOf("sandboxes", remoteId), { body: { idle_timeout_seconds: IDLE_SECONDS } });
+  }
+
+  async setWebsites(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void> {
+    const network = { allow_out: withSubdomains(domains ?? []), deny_out: domains ? ["0.0.0.0/0"] : [] };
+    await this.call(apiKey, "PATCH", pathOf("sandboxes", remoteId), { body: { network } });
   }
 
   async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {

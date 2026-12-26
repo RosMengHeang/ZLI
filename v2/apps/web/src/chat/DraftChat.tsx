@@ -11,6 +11,7 @@ import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { providerDisplayName } from "../agent/providers.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
+import { RunOnButton } from "../machines/runOn/RunOnButton.js";
 import type { ChatPlace } from "../sessions/launch.js";
 import type { PendingLaunch } from "../sessions/sessions.js";
 import { Icon } from "../ui/Icon.js";
@@ -20,6 +21,7 @@ import { chatBranch } from "./branches.js";
 import { ChatStart } from "./ChatView.js";
 import { Composer, type ComposerAttachment } from "./Composer.js";
 import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
+import { readDraft } from "./drafts.js";
 import { ScratchPlaceContext } from "./scratchPlace.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 
@@ -104,6 +106,8 @@ export function DraftChat({
   const [branch] = useState(() => chatBranch(launch.sessionId));
   // Counts "Start from an issue" clicks; the message box opens the picker and attaches the issue it gets.
   const [issueRequest, setIssueRequest] = useState(0);
+  const [clearRequest, setClearRequest] = useState(0);
+  const permissionMode = startingPermission(provider, launch.permissionMode ?? "supervised");
 
   return (
     <div className="chat-view has-start-glow">
@@ -153,6 +157,20 @@ export function DraftChat({
                 onAddFolder={onAddFolder}
                 isolate={launch.isolate === true}
                 onIsolateChange={(isolate) => onChange({ isolate })}
+                machine={
+                  <RunOnButton
+                    text={() => readDraft(launch.sessionId)}
+                    folder={async () => worktree.worktreeId}
+                    agent={{
+                      provider,
+                      permissionMode,
+                      ...(launch.model ? { model: launch.model } : {}),
+                      ...(launch.accountId ? { accountId: launch.accountId } : {}),
+                    }}
+                    providers={projection.providers}
+                    onSent={() => setClearRequest((times) => times + 1)}
+                  />
+                }
               />
             }
             disabled={false}
@@ -176,8 +194,8 @@ export function DraftChat({
             onReasoningEffortChange={setChosenEffort}
             fast={fastValue ? fastOn : undefined}
             onFastChange={setFastOn}
-            permissionMode={startingPermission(provider, launch.permissionMode ?? "supervised")}
-            onPermissionModeChange={(permissionMode) => onChange({ permissionMode })}
+            permissionMode={permissionMode}
+            onPermissionModeChange={(next) => onChange({ permissionMode: next })}
             projectId={worktree.projectId}
             worktreeId={worktree.worktreeId}
             onSubmit={async (text, attachments) => {
@@ -194,6 +212,7 @@ export function DraftChat({
             active={active}
             draftKey={launch.sessionId}
             issueRequest={issueRequest || undefined}
+            clearRequest={clearRequest || undefined}
           />
         </div>
       </div>

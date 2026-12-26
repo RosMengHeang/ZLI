@@ -22,6 +22,7 @@ import {
   BrowserWaitForNetworkIdleInput,
   FreePortsInput,
   LOCAL_MACHINE_ID,
+  MoveArrival,
   MobileTestInput,
   type OpenInApp,
   OpenInRequest,
@@ -72,11 +73,12 @@ import {
   type WakeableWebContents,
 } from "./browser/HiddenRendering.js";
 import { createProjectCheckout } from "./browser/projectCheckout.js";
-import { freePorts, type PreviewViewLike, RunPreviews } from "./browser/RunPreviews.js";
+import { freePorts, type PreviewViewLike, RunPreviews, type RunPreviewsHost } from "./browser/RunPreviews.js";
 import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
 import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
+import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { cloudProviders } from "./machines/cloud/providers.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
@@ -91,6 +93,11 @@ import { PeerHostManager } from "./machines/peer/PeerHostManager.js";
 import { PeerMachine } from "./machines/peer/PeerMachine.js";
 import { PeerSecretStore } from "./machines/peer/PeerSecretStore.js";
 import { RemoteMachine } from "./machines/RemoteMachine.js";
+import { MachinePreviewPages } from "./machines/sandbox/MachinePreviewPages.js";
+import { RemotePreviews } from "./machines/sandbox/RemotePreviews.js";
+import { SandboxKeeper } from "./machines/sandbox/SandboxKeeper.js";
+import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
+import { SandboxSetupStore } from "./machines/sandbox/SandboxSetupStore.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
 import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
@@ -227,6 +234,9 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
 };
 let browserManager: BrowserManager | undefined;
 let runPreviews: RunPreviews | undefined;
+/** Apps of other machines, drawn over their pages. Kept apart so Compare's list does not close them. */
+let machinePreviews: MachinePreviewPages | undefined;
+let arriveOnMachine: ReturnType<typeof registerMachineIpc>["arrive"] | undefined;
 let browserControl: BrowserControlServer | undefined;
 let mobile: MobileService | undefined;
 const phoneStreams = new Set<(event: import("@zli-v2/contracts").MobileStreamEvent) => void>();
@@ -503,7 +513,7 @@ async function main(): Promise<void> {
     },
   );
 
-  runPreviews = new RunPreviews({
+  const previewsHost: RunPreviewsHost = {
     createView: (previewSession) =>
       new WebContentsView({
         webPreferences: {
@@ -519,10 +529,16 @@ async function main(): Promise<void> {
     },
     sessionModule: session,
     zoomFactor: () => (electronWindow.webContents.isDestroyed() ? 1 : electronWindow.webContents.getZoomFactor()),
-  });
-  // A reloaded or crashed app page has no Compare window to take its previews down.
-  electronWindow.webContents.on("did-navigate", () => runPreviews?.closeAll());
-  electronWindow.webContents.on("render-process-gone", () => runPreviews?.closeAll());
+  };
+  runPreviews = new RunPreviews(previewsHost);
+  machinePreviews = new MachinePreviewPages(new RunPreviews(previewsHost));
+  // A reloaded or crashed app page has no Compare window or machine page to take its previews down.
+  const closePreviews = () => {
+    runPreviews?.closeAll();
+    machinePreviews?.closeAll();
+  };
+  electronWindow.webContents.on("did-navigate", closePreviews);
+  electronWindow.webContents.on("render-process-gone", closePreviews);
 
   // The runtime starts or adopts the terminal daemon on the first PTY, including restored terminals.
   let latestDescriptor: { url: string; token: string } | undefined;
@@ -635,6 +651,7 @@ async function main(): Promise<void> {
       settingsPath: process.env.ZLI_DATABASE_PATH
         ? `${databasePath}.notifications.json`
         : join(app.getPath("userData"), "notification-settings.json"),
+      showMachine,
     }).catch((error: unknown) => {
       console.error("Agent notifications could not start", error);
       return undefined;
@@ -944,6 +961,76 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   };
   const peerSecrets = new PeerSecretStore(join(dataDir, "peer-client.json"), peerCodec, peerRandom);
   let cloudManager: CloudMachineManager | undefined;
+  const labelOf = (machineId: string) => machines?.remote(machineId)?.config.label ?? "The machine";
+  /** Machines whose setup runs now, which the service must not put to sleep either. */
+  const settingUp = new Set<string>();
+  const keeper = new SandboxKeeper({
+    keepAwake: async (machineId) => (await cloudManager?.keepAwake(machineId)) ?? false,
+    letSleep: async (machineId) => cloudManager?.letSleep(machineId),
+    changed: (machineId) => setups.refresh(machineId),
+    warn: (machineId, message) =>
+      notifier?.machineNotice(machineId, {
+        title: `${labelOf(machineId)} may go to sleep during work`,
+        body: message,
+      }),
+  });
+  const watchAwake = (machineId: string) => {
+    const remote = machines?.remote(machineId);
+    if (!remote?.config.cloud) return;
+    keeper.update(machineId, {
+      connected: remote.summary().link === "connected",
+      working: settingUp.has(machineId) || isWorking(remote.projection()),
+    });
+  };
+  const sshMachine = (machineId: string) => {
+    const remote = machines?.remote(machineId);
+    return remote instanceof RemoteMachine && remote.summary().link === "connected" ? remote : undefined;
+  };
+  const setups: SandboxSetups = new SandboxSetups({
+    store: new SandboxSetupStore(join(dataDir, "sandbox-setups.json"), keychain),
+    fetch: globalThis.fetch as unknown as CloudFetch,
+    machine: (machineId) => {
+      const remote = sshMachine(machineId);
+      if (!remote?.config.cloud) return undefined;
+      return {
+        provider: remote.config.cloud.provider,
+        label: remote.config.label,
+        runScript: (script, timeoutMs) => remote.runScript(script, timeoutMs),
+        command: (request) => remote.command(request),
+        projection: () => remote.projection(),
+        restart: async () => {
+          await remote.stop();
+          await remote.start();
+          await remote.connect();
+        },
+      };
+    },
+    setWebsites: async (machineId, domains) => cloudManager?.setWebsites(machineId, domains),
+    awake: (machineId) => keeper.state(machineId),
+    busy: (machineId, busy) => {
+      if (busy) settingUp.add(machineId);
+      else settingUp.delete(machineId);
+      watchAwake(machineId);
+    },
+    changed: (status) => send("zli:machine:setup:changed", status),
+  });
+  const previews = new RemotePreviews({
+    machine: (machineId) => {
+      const remote = sshMachine(machineId);
+      return (
+        remote && {
+          label: remote.config.label,
+          runScript: (script, timeoutMs) => remote.runScript(script, timeoutMs),
+          forward: (localPort, remotePort) => remote.forward(localPort, remotePort),
+        }
+      );
+    },
+    freePort: async () => {
+      const [port] = await freePorts(1);
+      if (!port) throw new Error("This computer has no free port.");
+      return port;
+    },
+  });
   const moveJournal = new MoveJournal(join(dataDir, "chat-moves.json"));
   const moves = new MoveCoordinator({
     journal: moveJournal,
@@ -955,8 +1042,8 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
       machineId === LOCAL_MACHINE_ID
         ? runtime?.connected() === true
         : machines?.remote(machineId)?.summary().link === "connected",
-    confirm: confirmAction,
     changed: (list) => send("zli:machine:moves", list),
+    folderChanged: (progress) => send("zli:machine:folder", progress),
   });
   machines = new MachineSwitcher({
     store,
@@ -980,7 +1067,15 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
           }),
     machinesChanged: (list) => zliSsh.writeConfig(list),
     beforeRemove: (machineId) => moves.forget(machineId),
+    onProjection: (machine, projection) => {
+      notifier?.updateRemote(machine.machineId, machine.label, projection);
+      watchAwake(machine.machineId);
+    },
     onRemoved: async (removed) => {
+      notifier?.forgetRemote(removed.machineId);
+      keeper.forget(removed.machineId);
+      previews.close(removed.machineId);
+      await setups.forget(removed.machineId);
       if (removed.cloud) cloudManager?.forget(removed.host);
       if (removed.peer) await peerSecrets.removeCredential(removed.peer.peerId);
     },
@@ -1020,6 +1115,13 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  machines.onView((view) => {
+    for (const machine of view.machines) {
+      if (machine.kind === "local") continue;
+      watchAwake(machine.machineId);
+      if (machine.link !== "connected") previews.close(machine.machineId);
+    }
+  });
   // A machine that connects again may hold one half of a move that was cut off.
   let connectedBefore = "";
   machines.onView((view) => {
@@ -1063,7 +1165,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     random: peerRandom,
     onJoinState: (event) => send("zli:machine:peer:join-state", event),
   });
-  registerMachineIpc(
+  const machineIpc = registerMachineIpc(
     ipcMain as unknown as Parameters<typeof registerMachineIpc>[0],
     machines,
     hostKeys,
@@ -1074,10 +1176,30 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
       peerHost,
       peerClient,
       moves,
+      setups,
+      previews,
+      previewView: {
+        show: (machineId, preview) => machinePreviews?.show(machineId, preview),
+        reload: (machineId) => machinePreviews?.reload(machineId),
+        openExternal: openExternalUrl,
+      },
     },
   );
+  arriveOnMachine = machineIpc.arrive;
   // Closing ZLI ends the SSH links only; runtimes on hosts keep running.
-  app.once("will-quit", () => machines?.dispose());
+  app.once("will-quit", () => {
+    keeper.dispose();
+    previews.closeAll();
+    machines?.dispose();
+  });
+}
+
+/** Opens another machine in the main window, at one of its chats when there is one to show. */
+function showMachine(machineId: string, threadId: string | undefined): void {
+  if (!mainWindow || mainWindow.webContents.isDestroyed()) return;
+  const arrival = threadId ? MoveArrival.safeParse({ machineId, show: { threadId } }).data : undefined;
+  if (arrival) arriveOnMachine?.(arrival.machineId, arrival);
+  mainWindow.webContents.send("zli:machineframe:show", { machineId, ...(arrival ? { arrival } : {}) });
 }
 
 function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {

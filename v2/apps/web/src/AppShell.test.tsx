@@ -12,6 +12,7 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetAccountsStore } from "./accounts/accounts.js";
 import { refreshPullRequest, resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
 import { resetShippedPullRequestsForTests } from "./review/shippedPullRequests.js";
 import type { MobileBridge, ZliBridge } from "./runtime/bridge.js";
@@ -241,6 +242,54 @@ describe("AppShell", () => {
     });
     expect(container.querySelector('[aria-label="Terminal panel"]')).not.toBeNull();
     expect(button(container, "Start terminal")).not.toBeUndefined();
+  });
+
+  it("starts a chat that came from another machine with the picked account, however late the accounts load", async () => {
+    resetAccountsStore();
+    const picked = "00000000-0000-4000-8000-0000000000a2";
+    const account = (id: string, label: string) => ({ id, label, provider: "claude-code", kind: "sign-in" });
+    const accounts = [
+      { ...account("00000000-0000-4000-8000-0000000000a1", "Home"), default: true },
+      account(picked, "Work"),
+    ];
+    let answerAccounts: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answerAccounts = resolve;
+    });
+    const bridge = makeBridge(discovered);
+    const { dispatch } = bridge.runtime;
+    bridge.runtime.dispatch = async (request) => {
+      const reply = await dispatch(request);
+      if (commands([request])[0]?.type !== "accounts.list") return reply;
+      await answered;
+      return { ...reply, result: { accounts } } as typeof reply;
+    };
+    const show = {
+      draft: {
+        worktreeId,
+        text: "Add a dark theme",
+        agent: { provider: "claude-code", permissionMode: "supervised", accountId: picked },
+      },
+    };
+    const waiting = [{ machineId: "local", show }];
+    const arrived = vi.fn(async () => undefined);
+    bridge.machine = {
+      current: () => ({ machineId: "local", epoch: 0, kind: "local", label: "Desk", platform: "windows" }),
+      view: async () => ({ activeId: "local", epoch: 0, machines: [] }),
+      onView: () => () => undefined,
+      move: { arrival: async () => waiting.shift(), arrived, list: async () => [], onMoves: () => () => undefined },
+    } as unknown as NonNullable<ZliBridge["machine"]>;
+    const container = await render(bridge);
+    const drafts = () => JSON.parse(window.localStorage.getItem("zli.workbench.v1") ?? "{}").pending ?? [];
+    expect(drafts()).toEqual([]);
+    expect(arrived).not.toHaveBeenCalled();
+    await act(async () => answerAccounts());
+    await act(() => vi.dynamicImportSettled());
+    expect(container.querySelector<HTMLTextAreaElement>(".composer textarea")?.value).toBe("Add a dark theme");
+    expect(drafts()).toEqual([expect.objectContaining({ provider: "claude-code", accountId: picked, draft: true })]);
+    expect(arrived).toHaveBeenCalledWith(show);
+    expect(container.textContent).not.toContain("no longer on this machine");
+    resetAccountsStore();
   });
 
   it("provides a keyboard-accessible command palette with working pane actions", async () => {
@@ -1638,6 +1687,16 @@ describe("Welcome setup", () => {
 
   it("does not open when projects are already set up", async () => {
     await render(makeBridge(projection));
+    expect(welcome()).toBeNull();
+  });
+
+  it("does not open on a fresh sandbox", async () => {
+    const machine = { machineId: "ssh:box", name: "box-1", kind: "ssh", platform: "posix" };
+    await render({
+      ...makeBridge(fresh),
+      machine: { current: () => machine, view: async () => undefined, onView: () => () => undefined },
+    } as unknown as ZliBridge);
+    expect(document.body.textContent).toContain("What should we work on?");
     expect(welcome()).toBeNull();
   });
 });

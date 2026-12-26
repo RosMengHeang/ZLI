@@ -6,6 +6,7 @@ import {
   CloudProviderError,
   type CloudSshAccess,
   type FetchLike,
+  withSubdomains,
 } from "./CloudProvider.js";
 import { redactCloudSecrets } from "./redact.js";
 
@@ -110,6 +111,17 @@ export class DaytonaProvider implements CloudProviderClient {
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
     await this.#request(apiKey, "DELETE", sandboxPath(remoteId));
+  }
+
+  /** Daytona has no longer lease: this starts its idle timer again. */
+  async keepAwake(apiKey: string, remoteId: string): Promise<void> {
+    await this.#request(apiKey, "POST", `${sandboxPath(remoteId)}/last-activity`);
+  }
+
+  async setWebsites(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void> {
+    await this.#request(apiKey, "POST", `${sandboxPath(remoteId)}/network-settings`, {
+      domainAllowList: withSubdomains(domains ?? []).join(","),
+    });
   }
 
   async issueSshAccess(apiKey: string, remoteId: string): Promise<CloudSshAccess> {

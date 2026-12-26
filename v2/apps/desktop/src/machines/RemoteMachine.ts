@@ -33,8 +33,15 @@ import {
   probeProblem,
 } from "./hostSetup.js";
 import { BridgeStoppedError, openSshTransport, SshLinkError, type TransportEnd } from "./SshTransport.js";
-import { classifySshFailure, type LauncherVerb, setupSshArgs, sshArgs, sshEnvironment } from "./sshCommand.js";
-import { runToEnd, type SshSpawner } from "./sshProcess.js";
+import {
+  classifySshFailure,
+  forwardSshArgs,
+  type LauncherVerb,
+  setupSshArgs,
+  sshArgs,
+  sshEnvironment,
+} from "./sshCommand.js";
+import { type RunResult, runToEnd, type SshChild, type SshSpawner } from "./sshProcess.js";
 
 /** The bridge on the host puts the runtime's real token into the hello; this placeholder never authenticates. */
 const BRIDGE_TOKEN = "ssh-bridge";
@@ -263,6 +270,25 @@ export class RemoteMachine {
             message: "ZLI could not install Node.js on the sandbox.",
           }),
     );
+  }
+
+  /** Runs one of ZLI's own scripts on the host, read from stdin, after renewing a sandbox's SSH access. */
+  async runScript(script: string, timeoutMs: number): Promise<RunResult> {
+    await this.deps.prepareSsh?.();
+    return this.#runSetupScript(script, timeoutMs);
+  }
+
+  /** Brings one port of the host to one port of this computer until the returned process ends. */
+  async forward(localPort: number, remotePort: number): Promise<SshChild> {
+    await this.deps.prepareSsh?.();
+    const args = forwardSshArgs({
+      host: this.config.host,
+      knownHosts: this.deps.knownHosts,
+      configFile: this.deps.sshConfigFile,
+      localPort,
+      remotePort,
+    });
+    return this.deps.spawner("ssh", args, sshEnvironment(this.deps.env));
   }
 
   #runSetupScript(script: string, timeoutMs: number) {

@@ -1,14 +1,8 @@
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
-import { closeDesktop, createGitFixture, launchDesktop, openNewAgentOptions } from "./desktop-fixtures.js";
-
-async function openMachines(page: Page) {
-  await page.getByRole("button", { name: "Settings" }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Machines" }).click();
-  return settings;
-}
+import { expect, test } from "@playwright/test";
+import { closeDesktop, createGitFixture, launchDesktop } from "./desktop-fixtures.js";
+import { machinePage, openMachines } from "./peer-fixtures.js";
 
 test("two desktops require approval and disconnect on revocation", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1");
@@ -41,13 +35,20 @@ test("two desktops require approval and disconnect on revocation", async () => {
         .filter({ hasText: "Read-only" });
       await expect(row).toContainText("Connected");
       await row.getByRole("button", { name: "Show", exact: true }).click();
-      await expect(guest.page.locator(".project-label")).toContainText("shared-repo");
-      if (await machines.isVisible()) await guest.page.keyboard.press("Escape");
-      await openNewAgentOptions(guest.page);
-      const dialog = guest.page.getByRole("dialog", { name: "New agent" });
+      await expect(machines).toHaveCount(0);
+      const there = machinePage(guest.page);
+      const start = there.getByRole("textbox", { name: "Start a chat" });
+      await expect(start).toHaveAttribute("placeholder", /shared-repo/u);
+      // The keyboard goes to the machine's page once something in it was clicked.
+      await start.click();
+      await guest.page.keyboard.press("Control+K");
+      await there.getByRole("textbox", { name: "Search commands" }).fill("New agent with options");
+      await guest.page.keyboard.press("Enter");
+      const dialog = there.getByRole("dialog", { name: "New agent" });
       await expect(dialog).toContainText("read-only access");
       await expect(dialog.getByRole("button", { name: "Start agent", exact: true })).toBeDisabled();
-      await guest.page.keyboard.press("Escape");
+      await dialog.press("Escape");
+      await expect(dialog).toHaveCount(0);
       await openMachines(guest.page);
       await sharing.getByRole("button", { name: "Revoke", exact: true }).click();
       await expect(row).toContainText("Access revoked");

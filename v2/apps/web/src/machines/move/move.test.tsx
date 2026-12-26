@@ -34,6 +34,8 @@ const agentOf = (provider: string, patch: object = {}) =>
   }) as ProviderDiscovery;
 const wanted: MoveAgentChoice = { provider: "claude-code", model: "opus", permissionMode: "supervised" };
 const models = [{ id: "opus", label: "Opus" }];
+const ACCOUNT = "00000000-0000-4000-8000-0000000000d1";
+const mine = { status: "signed-in", email: "me@example.com" };
 
 function checkOf(providers: ProviderDiscovery[], patch: Partial<MoveCheck> = {}): MoveCheck {
   return {
@@ -42,6 +44,7 @@ function checkOf(providers: ProviderDiscovery[], patch: Partial<MoveCheck> = {})
       platform: "win32",
       branch: "main",
       agent: wanted,
+      account: { status: "signed-in", email: "me@example.com" },
       changedFiles: 7,
       messages: 42,
       attachments: 0,
@@ -89,6 +92,7 @@ function bridge(machines: MachineSummary[], check?: MoveCheck | Error, moves: Mo
     find: vi.fn(async () => CHAT),
     open: vi.fn(async () => view),
     arrival: vi.fn(async () => undefined),
+    arrived: vi.fn(async () => undefined),
   };
   const machine = {
     current: () => ({ machineId: "local", epoch: 0, kind: "local", label: "Desk", platform: "windows" }),
@@ -120,9 +124,17 @@ const button = (name: string) =>
 const press = (name: string) => act(async () => button(name)?.click());
 
 describe("MoveDialog", () => {
-  it("is ready in one press when the same agent is there", async () => {
-    const made = bridge([local, machineOf("ssh:box", "Box")], checkOf([agentOf("claude-code", { models })]));
+  it("is ready in one press, with inline ownership notice and no agent question, when the same account is there", async () => {
+    const made = bridge(
+      [local, machineOf("ssh:box", "Box")],
+      checkOf([agentOf("claude-code", { models, login: mine })], {
+        notice: "Box is reached over SSH as box. Whoever runs that server can read what you send.",
+      }),
+    );
     const onClose = await dialog(made);
+    expect(document.body.textContent).toContain("goes on with the same account, me@example.com.");
+    expect(document.body.textContent).toContain("Box is reached over SSH as box.");
+    expect(document.querySelector(".move-agent")).toBeNull();
     expect(document.body.textContent).toContain("7 changed files and 42 messages");
     await press("Move chat");
     expect(made.move.start).toHaveBeenCalledWith({
@@ -165,8 +177,51 @@ describe("MoveDialog", () => {
     expect(button("Move chat")?.disabled).toBe(true);
   });
 
+  it.each([
+    [
+      "another account",
+      { status: "signed-in", email: "work@example.com" },
+      "is signed in as work@example.com on Box, not me@example.com",
+    ],
+    [
+      "an account it does not name",
+      { status: "signed-in" },
+      "cannot tell whether Claude Code on Box uses the same account",
+    ],
+  ])("asks for the agent when Box has %s", async (_name, login, text) => {
+    const made = bridge([local, machineOf("ssh:box", "Box")], checkOf([agentOf("claude-code", { models, login })]));
+    await dialog(made);
+    expect(document.body.textContent).toContain(text);
+    expect(button("Move chat")?.disabled).toBe(true);
+    await act(async () => document.querySelector<HTMLButtonElement>(".move-agent button")?.click());
+    await act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+        .find((option) => option.textContent?.includes("Claude Code"))
+        ?.click(),
+    );
+    await press("Move chat");
+    expect(made.move.start).toHaveBeenCalledWith(expect.objectContaining({ agent: wanted }));
+  });
+
+  it("finds the same account among several saved there", async () => {
+    const check = checkOf([
+      agentOf("claude-code", { models, login: { status: "signed-in", email: "work@example.com" } }),
+    ]);
+    const accounts = [{ accountId: ACCOUNT, label: "Mine", email: "me@example.com", active: false }];
+    const made = bridge([local, machineOf("ssh:box", "Box")], {
+      ...check,
+      target: { ...check.target, accounts },
+    } as unknown as MoveCheck);
+    await dialog(made);
+    await press("Move chat");
+    expect(made.move.start).toHaveBeenCalledWith(expect.objectContaining({ agent: { ...wanted, accountId: ACCOUNT } }));
+  });
+
   it("sends an ignored file only when it is ticked", async () => {
-    const made = bridge([local, machineOf("ssh:box", "Box")], checkOf([agentOf("claude-code", { models })]));
+    const made = bridge(
+      [local, machineOf("ssh:box", "Box")],
+      checkOf([agentOf("claude-code", { models, login: mine })]),
+    );
     await dialog(made);
     const box = document.querySelector<HTMLInputElement>('.move-ignored input[type="checkbox"]');
     expect(box?.checked).toBe(false);
@@ -204,7 +259,7 @@ describe("MoveDialog", () => {
   it("says whether the agent keeps its memory, and leaves it here when asked", async () => {
     const made = bridge(
       [local, machineOf("ssh:box", "Box")],
-      checkOf([agentOf("claude-code", { models }), agentOf("codex")]),
+      checkOf([agentOf("claude-code", { models, login: mine }), agentOf("codex")]),
     );
     await dialog(made);
     expect(document.body.textContent).toContain("Claude Code goes on from where it stopped.");

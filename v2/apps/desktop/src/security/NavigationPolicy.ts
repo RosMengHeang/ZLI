@@ -23,7 +23,8 @@ export const RENDERER_CONTENT_SECURITY_POLICY = [
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
-  "frame-ancestors 'none'",
+  // The window frames its own page to show another machine beside this computer's chats.
+  "frame-ancestors 'self'",
 ].join("; ");
 
 /** The response with the app's policy added, so it holds before any markup in the page is parsed. */
@@ -85,9 +86,20 @@ export function isAllowedMainNavigation(candidate: string, appOrigin: string): b
   return url !== undefined && origin !== undefined && url.origin === origin.origin && url.protocol === origin.protocol;
 }
 
-/** Frames inside the app window only ever show inline documents, or the page show_html frames start from. */
-export function isAllowedSubframeNavigation(candidate: string): boolean {
-  return candidate === "about:srcdoc" || candidate === "about:blank" || candidate === VISUAL_FRAME_URL;
+/** Frames inside the app window: inline documents, the page show_html frames start from, and the app's own page, which the window frames to show another machine beside this computer's chats. */
+export function isAllowedSubframeNavigation(candidate: string, appOrigin: string): boolean {
+  if (candidate === "about:srcdoc" || candidate === "about:blank" || candidate === VISUAL_FRAME_URL) return true;
+  const url = parse(candidate);
+  const origin = parse(appOrigin);
+  // Only the app's own entry page, with query parameters such as ?machine=<id>. Custom scheme origins read as
+  // "null", so the host is compared itself.
+  return (
+    url !== undefined &&
+    origin !== undefined &&
+    url.protocol === origin.protocol &&
+    url.host === origin.host &&
+    url.pathname === "/index.html"
+  );
 }
 
 export function isAllowedBrowserNavigation(candidate: string): boolean {

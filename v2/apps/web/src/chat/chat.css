@@ -766,6 +766,8 @@ span.room-person-chip { color: var(--zli-muted); }
 .place-menu .picker-option[aria-selected="true"] .picker-option-label { font-weight: 400; }
 .place-menu .picker-option-icon { width: auto; height: auto; color: var(--zli-muted); }
 .place-menu .picker-option-label { overflow: hidden; min-width: 0; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
+.place-side { flex: 0 0 auto; color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.place-menu .picker-option[aria-disabled="true"] .picker-option-label { color: var(--zli-muted); }
 .place-menu .picker-option-label.is-mono { font-family: var(--zli-mono); font-size: var(--zli-text-sm); }
 .place-menu .picker-option.is-quiet, .place-menu .picker-option[aria-disabled="true"] { color: var(--zli-dim); }
 .place-menu .picker-option.is-quiet .picker-option-icon, .place-menu .picker-option[aria-disabled="true"] .picker-option-icon { color: var(--zli-dim); }
@@ -1142,10 +1144,11 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .composer-below .composer-workspace-item.is-branch { flex: 0 1 auto; min-width: 43px; }
 .composer-below .composer-workspace-item.is-branch.is-button { min-width: 58px; }
 .composer-below .composer-workspace-item.is-local { min-width: 25px; }
+.composer-below .composer-workspace-item.is-machine { min-width: 25px; }
 /* Words go in this order as the tile narrows: Local or Worktree (the icon says it), the permission name,
    then the folder name. Their tooltips still carry them. */
 @container composer (max-width: 560px) {
-  .composer-below .composer-workspace-prefix { display: none; }
+  .composer-below .composer-workspace-prefix, .composer-below .composer-workspace-item.is-machine .composer-workspace-label { display: none; }
 }
 @container composer (max-width: 520px) {
   .composer-model .picker-trigger-label:has(.composer-model-name) :is(.composer-model-agent, .composer-model-dot) { display: none; }

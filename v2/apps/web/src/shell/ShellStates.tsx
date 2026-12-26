@@ -1,4 +1,10 @@
-import type { ProjectProjection, RuntimeProjection } from "@zli-v2/contracts";
+import {
+  type MoveAgentChoice,
+  type ProjectProjection,
+  type RuntimeProjection,
+  startingPermission,
+  type WorktreeId,
+} from "@zli-v2/contracts";
 
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
@@ -8,6 +14,7 @@ import { providerDisplayName } from "../agent/providers.js";
 import { AgentModelPicker } from "../chat/AgentModelPicker.js";
 import { accountChoices, otherAgents, ownLogin } from "../chat/agentModels.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
+import { RunOnButton } from "../machines/runOn/RunOnButton.js";
 import { readAppSettings, resolveLaunchDefaults } from "../settings/appSettings.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
@@ -27,6 +34,7 @@ export function GridEmptyState({
   onCloneProject,
   onNewAgent,
   onStartChat,
+  folderOf,
   startProject,
   onScratchChat,
 }: {
@@ -40,6 +48,8 @@ export function GridEmptyState({
   onNewAgent(): void;
   /** Starts a new chat in `project` with what was typed on this screen as its first message. */
   onStartChat?: ((text: string, project: ProjectProjection | undefined, choice: StartChoice) => void) | undefined;
+  /** The project's own folder as a worktree, for a chat that goes to another machine from this screen. */
+  folderOf?: ((project: ProjectProjection) => Promise<WorktreeId>) | undefined;
   /** The project a chat starts in when the person picks none here. */
   startProject?: ProjectProjection | undefined;
   /** Absent when scratch chats are not available, outside the desktop app. */
@@ -79,6 +89,7 @@ export function GridEmptyState({
         hint={closedCount > 0 ? "Or pick a chat in the sidebar to open it again." : undefined}
         onAddFolder={onOpenProject}
         onStart={onStartChat}
+        folderOf={folderOf}
       >
         {scratch}
       </StartChat>
@@ -108,6 +119,7 @@ function StartChat({
   hint,
   onAddFolder,
   onStart,
+  folderOf,
   children,
 }: {
   projection: RuntimeProjection;
@@ -115,6 +127,7 @@ function StartChat({
   hint: string | undefined;
   onAddFolder(): void;
   onStart(text: string, project: ProjectProjection | undefined, choice: StartChoice): void;
+  folderOf: ((project: ProjectProjection) => Promise<WorktreeId>) | undefined;
   children?: ReactNode;
 }) {
   const [text, setText] = useState("");
@@ -221,6 +234,20 @@ function StartChat({
                 onAgentChange={(next, nextModel, accountId) =>
                   setChoice({ provider: next, model: nextModel, ...(accountId ? { accountId } : {}) })
                 }
+              />
+            ) : null}
+            {provider && project && folderOf ? (
+              <RunOnButton
+                text={() => text}
+                folder={() => folderOf(project)}
+                agent={{
+                  provider: provider as MoveAgentChoice["provider"],
+                  permissionMode: startingPermission(provider, defaults.permissionMode ?? "supervised"),
+                  ...(model ? { model } : {}),
+                  ...(accountId ? { accountId } : {}),
+                }}
+                providers={projection.providers}
+                onSent={() => setText("")}
               />
             ) : null}
           </div>

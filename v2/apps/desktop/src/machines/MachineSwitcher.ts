@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 
-import type { ProjectionChange, TerminalClientMessage } from "@zli-v2/client-runtime";
+import { machineChats, type ProjectionChange, type TerminalClientMessage } from "@zli-v2/client-runtime";
 import {
   CommandId,
   LOCAL_MACHINE_ID,
+  type MachineChats,
   type MachineId,
   type MachineIdentity,
   type MachineSummary,
@@ -64,10 +65,13 @@ export type MachineSwitcherOptions = {
    * when the saved one looks valid, after the sandbox refused it.
    */
   beforeConnect?(machine: RemoteMachineConfig, renew: boolean): Promise<RemoteMachineConfig | undefined>;
+  /** Called with every change on another machine, whether or not the window shows it. */
+  onProjection?(machine: RemoteMachineConfig, projection: RuntimeProjection): void;
   /** Waits between tries while a sandbox that just woke does not answer SSH yet. */
   sandboxRetryDelaysMs?: readonly number[];
 };
 
+const CHATS_INTERVAL_MS = 1_000;
 const SANDBOX_RETRY_DELAYS_MS: readonly number[] = [2_000, 4_000, 8_000];
 
 export class MachineEpochError extends Error {
@@ -91,6 +95,11 @@ export class MachineSwitcher {
   readonly #connectApproved = new Set<string>();
   /** Cloud sandboxes whose first setup the person already allowed when opening or creating them. */
   readonly #setupApproved = new Set<string>();
+  /** Machines shown in a frame beside this computer's chats, so their messages keep crossing while it does. */
+  readonly #frameWatched = new Set<string>();
+  /** What the sidebar last got of each machine it lists, so an unchanged list is not sent again. */
+  readonly #chatsSent = new Map<string, string>();
+  readonly #chatTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #viewListeners = new Set<(view: MachineView) => void>();
 
   constructor(private readonly options: MachineSwitcherOptions) {
@@ -144,8 +153,16 @@ export class MachineSwitcher {
 
   /** Read by the main window's page when it loads; from then on that page gets this machine's messages. */
   identify(fromMainWindow: boolean): MachineIdentity {
-    if (fromMainWindow) this.#rendererEpoch = this.#epoch;
-    const remote = this.activeRemote();
+    if (fromMainWindow) {
+      // A page that just loaded holds no frames, so nothing stays watched from the page before it.
+      this.#frameWatched.clear();
+      for (const machineId of [...this.#chatsSent.keys()]) this.#forgetChats(machineId);
+      this.#rendererEpoch = this.#epoch;
+    }
+    return this.#identityOf(this.activeRemote());
+  }
+
+  #identityOf(remote: ManagedRemoteMachine | undefined): MachineIdentity {
     if (!remote) {
       return {
         machineId: LOCAL_MACHINE_ID,
@@ -263,6 +280,8 @@ export class MachineSwitcher {
     this.#remotes.delete(machineId);
     this.#connectApproved.delete(machineId);
     this.#setupApproved.delete(machineId);
+    this.#frameWatched.delete(machineId);
+    this.#forgetChats(machineId);
     await this.options.store.remove(machineId);
     await this.options.onRemoved?.(removedConfig);
     await this.options.machinesChanged?.(this.options.store.list());
@@ -447,6 +466,8 @@ export class MachineSwitcher {
     this.#epoch += 1;
     this.#active = machineId as MachineId;
     this.#rendererEpoch = undefined;
+    // The page that held the frames is about to be replaced by the reload below.
+    this.#frameWatched.clear();
     if (machineId !== LOCAL_MACHINE_ID) this.options.hideLocalViews();
     this.#emit();
     this.options.reloadWindow();
@@ -486,7 +507,94 @@ export class MachineSwitcher {
     remote.attachTerminal(terminalId, afterSequence);
   }
 
+  /**
+   * A machine shown in a frame beside this computer's chats. The frame's page gets its messages on channels that
+   * name the machine, so more than one machine can be reached at once without reloading the window.
+   */
+  frameWatch(machineId: string): MachineIdentity {
+    if (machineId === LOCAL_MACHINE_ID) throw new Error("This computer is already in this window.");
+    const identity = this.#identityOf(this.#remote(machineId));
+    this.#frameWatched.add(machineId);
+    return identity;
+  }
+
+  frameUnwatch(machineId: string): void {
+    this.#frameWatched.delete(machineId);
+  }
+
+  /** Whether a framed machine's messages cross to the window now. */
+  frameForwards(machineId: string): boolean {
+    return this.#frameWatched.has(machineId) && !this.isRemoteActive();
+  }
+
+  /** Runs a renderer command on a framed machine, after the same checks the shown host makes. */
+  async frameDispatch(machineId: string, request: unknown): Promise<RpcResponse> {
+    const remote = this.#remote(machineId);
+    const parsed = RpcRequest.safeParse(request);
+    if (!parsed.success) {
+      return {
+        commandId: commandIdOf(request),
+        accepted: false,
+        error: { code: "invalid_request", message: "RPC request failed validation.", retryable: false },
+      };
+    }
+    const verdict = remoteCommandVerdict(parsed.data.command as { type: string } & Record<string, unknown>);
+    if (!verdict.allowed) {
+      return {
+        commandId: parsed.data.commandId,
+        accepted: false,
+        error: { code: "unavailable", message: verdict.reason, retryable: false },
+      };
+    }
+    return remote.command(parsed.data);
+  }
+
+  frameProjection(machineId: string): RuntimeProjection | undefined {
+    return this.#remote(machineId).projection();
+  }
+
+  frameConnected(machineId: string): boolean {
+    return this.#remote(machineId).projection() !== undefined;
+  }
+
+  frameAttachTerminal(machineId: string, terminalId: string, afterSequence: number): void {
+    this.#remote(machineId).attachTerminal(terminalId, afterSequence);
+  }
+
+  /** A machine's chats for this computer's sidebar. Asking once also has later changes sent. */
+  chats(machineId: string): MachineChats {
+    const remote = this.#remote(machineId);
+    const projection = remote.projection();
+    const list: MachineChats = {
+      machineId: remote.config.machineId,
+      chats: projection ? machineChats(projection) : [],
+    };
+    this.#chatsSent.set(machineId, JSON.stringify(list));
+    return list;
+  }
+
+  /** Streaming changes a machine many times a second; its list follows at most once per interval. */
+  #chatsChanged(machineId: string): void {
+    if (!this.#chatsSent.has(machineId) || this.#chatTimers.has(machineId) || this.isRemoteActive()) return;
+    const timer = setTimeout(() => {
+      this.#chatTimers.delete(machineId);
+      if (!this.#remotes.has(machineId)) return;
+      const before = this.#chatsSent.get(machineId);
+      const list = this.chats(machineId);
+      if (this.#chatsSent.get(machineId) !== before) this.options.send("zli:machineframe:chats", list);
+    }, CHATS_INTERVAL_MS);
+    timer.unref?.();
+    this.#chatTimers.set(machineId, timer);
+  }
+
+  #forgetChats(machineId: string): void {
+    clearTimeout(this.#chatTimers.get(machineId));
+    this.#chatTimers.delete(machineId);
+    this.#chatsSent.delete(machineId);
+  }
+
   dispose(): void {
+    for (const machineId of [...this.#chatTimers.keys()]) this.#forgetChats(machineId);
     for (const remote of this.#remotes.values()) remote.dispose();
     this.#remotes.clear();
   }
@@ -496,12 +604,21 @@ export class MachineSwitcher {
     this.#remotes.set(config.machineId, remote);
     remote.onChange(() => this.#emit());
     remote.subscribe((projection: RuntimeProjection, change: ProjectionChange) => {
-      if (!this.forwards(config.machineId)) return;
-      if (change.kind === "event") this.options.send("zli:runtime:projection-event", change.envelope);
-      else this.options.send("zli:runtime:projection", projection);
+      if (this.forwards(config.machineId)) {
+        if (change.kind === "event") this.options.send("zli:runtime:projection-event", change.envelope);
+        else this.options.send("zli:runtime:projection", projection);
+      } else if (this.frameForwards(config.machineId)) {
+        const frame = frameChannel(config.machineId);
+        if (change.kind === "event") this.options.send(`${frame}:projection-event`, change.envelope);
+        else this.options.send(`${frame}:projection`, projection);
+      }
+      this.#chatsChanged(config.machineId);
+      this.options.onProjection?.(remote.config, projection);
     });
     remote.subscribeTerminal((message: TerminalClientMessage) => {
       if (this.forwards(config.machineId)) this.options.send("zli:runtime:terminal", message);
+      else if (this.frameForwards(config.machineId))
+        this.options.send(`${frameChannel(config.machineId)}:terminal`, message);
     });
     return remote;
   }
@@ -520,6 +637,11 @@ export class MachineSwitcher {
 
 function isPeerMachine(remote: ManagedRemoteMachine): remote is PeerMachine {
   return remote.kind === "peer";
+}
+
+/** The channels one framed machine's messages cross on, named after it so several can be open at once. */
+export function frameChannel(machineId: string): string {
+  return `zli:machineframe:${machineId}`;
 }
 
 function commandIdOf(request: unknown): CommandId {

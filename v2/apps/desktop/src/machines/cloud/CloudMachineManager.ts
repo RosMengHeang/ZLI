@@ -9,19 +9,18 @@ import {
   DEFAULT_REMOTE_LAUNCHER,
   type MachineView,
   type RemoteMachineConfig,
+  remoteMachineId,
   SshDirectTarget,
   SshHostAlias,
-  remoteMachineId,
 } from "@zli-v2/contracts";
-
-import type { ApprovalRequest, MachineSwitcher } from "../MachineSwitcher.js";
 import type { HostKeyTrust } from "../hostKeys.js";
 import { SANDBOX_NODE } from "../hostSetup.js";
+import type { ApprovalRequest, MachineSwitcher } from "../MachineSwitcher.js";
 import type { ZliSsh } from "../zliSsh.js";
 import { type CloudProviderClient, CloudProviderError, type CloudSshAccess, isSettling } from "./CloudProvider.js";
 import type { CloudSecretStore } from "./CloudSecretStore.js";
-import type { CloudProviders } from "./providers.js";
 import { CloudTunnels } from "./CloudTunnels.js";
+import type { CloudProviders } from "./providers.js";
 import { redactCloudSecrets } from "./redact.js";
 
 const DEFAULT_CERT_REFRESH_SKEW_MS = 120_000;
@@ -378,6 +377,35 @@ export class CloudMachineManager {
         await this.#pause();
       }
     }
+  }
+
+  /** Asks the service for up to an hour more. False when this service offers no way to ask. */
+  async keepAwake(machineId: string): Promise<boolean> {
+    const at = await this.#client(machineId);
+    if (!at?.client.keepAwake) return false;
+    await at.client.keepAwake(at.apiKey, at.remoteId);
+    return true;
+  }
+
+  async letSleep(machineId: string): Promise<void> {
+    const at = await this.#client(machineId);
+    await at?.client.letSleep?.(at.apiKey, at.remoteId);
+  }
+
+  async setWebsites(machineId: string, domains: readonly string[] | undefined): Promise<void> {
+    const at = await this.#client(machineId);
+    if (!at?.client.setWebsites) throw new Error("This service cannot limit websites.");
+    await at.client.setWebsites(at.apiKey, at.remoteId, domains);
+  }
+
+  async #client(machineId: string) {
+    const cloud = this.options.switcher.listConfigs().find((item) => item.machineId === machineId)?.cloud;
+    if (!cloud) return undefined;
+    return {
+      client: this.options.providers[cloud.provider],
+      apiKey: await this.#requireKey(cloud.provider),
+      remoteId: cloud.remoteId,
+    };
   }
 
   /** Closes the local port of a machine the person removed. */

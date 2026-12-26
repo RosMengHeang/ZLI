@@ -4,9 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  type FolderProgress,
+  type FolderSend,
   type MachineId,
   MOVE_CHUNK_BYTES,
   type MoveCommand,
+  MoveId,
   type MoveProgress,
   type MoveStart,
   moveEnded,
@@ -14,6 +17,7 @@ import {
   type RuntimeCommand,
   type RuntimeProjection,
   ThreadId,
+  WorktreeId,
 } from "@zli-v2/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -21,7 +25,11 @@ import { MoveCoordinator, type MoveMachine, moveProblems } from "./MoveCoordinat
 import { MoveJournal } from "./MoveJournal.js";
 
 const CHAT = ThreadId.parse("00000000-0000-4000-8000-0000000000a1");
+const PROJECT = "00000000-0000-4000-8000-000000000009";
 const NEXT = ThreadId.parse("00000000-0000-4000-8000-0000000000a2");
+const TREE = WorktreeId.parse("00000000-0000-4000-8000-0000000000b1");
+const NEW_TREE = WorktreeId.parse("00000000-0000-4000-8000-0000000000b2");
+const SEND = MoveId.parse("00000000-0000-4000-8000-0000000000c1");
 const COMMIT = "a".repeat(40);
 const HERE = "local" as MachineId;
 const THERE = "ssh:there" as MachineId;
@@ -49,12 +57,21 @@ function world() {
     online: true,
     refuse: undefined as { type: string; message: string } | undefined,
     freeBytes: 1e12,
+    folders: true,
+    /** The copy of a folder this machine packed to send. */
+    packed: false,
     maxLive: 0,
   };
   const live = () => (source.state !== "departed" ? 1 : 0) + (target.stage === "live" ? 1 : 0);
 
   const onSource = (command: MoveCommand) => {
+    if (source.state === "here" && state.packed && command.type === "machine.move.read")
+      return { data: String(Math.min(MOVE_CHUNK_BYTES, PACKAGE.bytes - command.offset)) };
     switch (command.type) {
+      case "machine.move.pack-folder":
+        state.packed = true;
+        return PACKAGE;
+      case "machine.move.describe-folder":
       case "machine.move.describe":
         return {
           project: { name: "app", rootCommit: COMMIT },
@@ -90,6 +107,7 @@ function world() {
       case "machine.move.undo":
         if (source.state === "departed" && !command.destinationDropped) throw new Refusal("This chat is on There now.");
         source.state = "here";
+        state.packed = false;
         return { stage: "none" };
       default:
         break;
@@ -101,7 +119,13 @@ function world() {
       case "providers.discover":
         return { providers: [] };
       case "machine.move.probe":
-        return { platform: "linux", projects: [], have: { p1: [COMMIT] }, freeBytes: state.freeBytes };
+        return {
+          platform: "linux",
+          projects: [],
+          have: { p1: [COMMIT] },
+          freeBytes: state.freeBytes,
+          ...(state.folders ? { folders: true } : {}),
+        };
       case "machine.move.write":
         if (target.stage === "none") target.stage = "receiving";
         if (target.stage === "receiving" && command.offset === target.received) {
@@ -115,6 +139,11 @@ function world() {
           target.stage = "prepared";
         }
         break;
+      case "machine.move.open-folder":
+        if (target.stage !== "live" && target.stage !== "prepared")
+          throw new Refusal("The folder has not arrived yet.");
+        target.stage = "live";
+        return { stage: "live", worktreeId: NEW_TREE };
       case "machine.move.activate":
         if (target.stage !== "live" && target.stage !== "prepared") throw new Refusal("The chat has not arrived yet.");
         target.stage = "live";
@@ -159,16 +188,33 @@ function world() {
     },
   });
   const machines: Record<string, MoveMachine> = {
-    [HERE]: machine("Here", onSource, () => ({ threads: [{ threadId: CHAT, status: source.status }] })),
-    [THERE]: machine("There", onTarget, () => ({ threads: [{ threadId: NEXT, status: "idle" }] })),
+    [HERE]: machine("Here", onSource, () => ({
+      projects: [],
+      worktrees: [],
+      threads: [{ threadId: CHAT, status: source.status }],
+    })),
+    [THERE]: machine("There", onTarget, () => ({
+      projects: [{ projectId: PROJECT, name: "app", path: "/there/app" }],
+      worktrees: [
+        {
+          worktreeId: NEW_TREE,
+          projectId: PROJECT,
+          path: "/there/app",
+          branch: "main",
+          kind: "checkout",
+          status: "ready",
+        },
+      ],
+      threads: [{ threadId: NEXT, status: "idle" }],
+    })),
   };
   return { ...state, state, live, machines };
 }
 type World = ReturnType<typeof world>;
 
-function coordinator(on: World, options: { retries?: number; confirm?: boolean } = {}) {
-  const asked: string[] = [];
+function coordinator(on: World, options: { retries?: number } = {}) {
   const steps: string[] = [];
+  const folder: FolderProgress[] = [];
   let latest: MoveProgress[] = [];
   const made = new MoveCoordinator({
     journal: new MoveJournal(join(dir, "moves.json")),
@@ -178,20 +224,17 @@ function coordinator(on: World, options: { retries?: number; confirm?: boolean }
       return found;
     },
     connected: () => true,
-    confirm: async (request) => {
-      asked.push(request.title);
-      return options.confirm ?? true;
-    },
     changed: (moves) => {
       latest = moves;
       const step = moves[0]?.step;
       if (step && step !== steps.at(-1)) steps.push(step);
     },
+    folderChanged: (progress) => folder.push(progress),
     retryDelaysMs: Array.from({ length: options.retries ?? 0 }, () => 1),
     checkTimeoutMs: 200,
     pollMs: 1,
   });
-  return { made, asked, steps, moves: () => latest };
+  return { made, steps, folder, moves: () => latest };
 }
 
 const input: MoveStart = {
@@ -212,9 +255,10 @@ const settled = async (moves: () => MoveProgress[]) => {
 };
 
 describe("moving a chat between two machines", () => {
-  it("lets go here, goes live there, and asks about a new machine only once", async () => {
+  it("lets go here, goes live there, and shows the ownership notice only once", async () => {
     const on = world();
-    const { made, asked, steps, moves } = coordinator(on);
+    const { made, steps, moves } = coordinator(on);
+    expect((await made.check({ threadId: CHAT, from: HERE, to: THERE })).notice).toBe("Someone runs it.");
     await made.start(input);
     expect(await settled(moves)).toMatchObject({ step: "done", nextThreadId: NEXT });
     expect(steps).toEqual(["waiting", "packing", "sending", "preparing", "handing-over", "done"]);
@@ -224,16 +268,9 @@ describe("moving a chat between two machines", () => {
 
     const again = world();
     const second = coordinator(again);
+    expect((await second.made.check({ threadId: CHAT, from: HERE, to: THERE })).notice).toBeUndefined();
     await second.made.start(input);
     await settled(second.moves);
-    expect([asked.length, second.asked.length]).toEqual([1, 0]);
-  });
-
-  it("sends nothing when the person says no", async () => {
-    const on = world();
-    const { made } = coordinator(on, { confirm: false });
-    expect(await made.start(input)).toBeUndefined();
-    expect([on.state.requests, made.list()]).toEqual([0, []]);
   });
 
   it("goes on by itself after any one request or answer is lost", async () => {
@@ -403,5 +440,70 @@ describe("what stops a chat", () => {
     ["win32", 3],
   ])("on %s", (platform, count) => {
     expect(moveProblems(source, { platform, projects: [], have: {} }, "There")).toHaveLength(count);
+  });
+});
+
+describe("sending a folder for a new chat", () => {
+  const send: FolderSend = { moveId: SEND, worktreeId: TREE, from: HERE, to: THERE };
+  const left = (on: World) => [on.source.state, on.state.packed, on.target.stage];
+
+  it("makes a worktree there, says how far it is, and keeps nothing packed here", async () => {
+    const on = world();
+    const { made, folder } = coordinator(on);
+    expect(await made.sendFolder(send)).toEqual({ worktreeId: NEW_TREE });
+    expect([...new Set(folder.map((entry) => entry.step))]).toEqual(["packing", "sending", "preparing"]);
+    expect(folder.filter((entry) => entry.step === "sending").at(-1)?.sentBytes).toBe(PACKAGE.bytes);
+    // The chat's own lock and handover have no part in it.
+    expect(on.state.log).not.toContain("machine.move.lock");
+    await expect.poll(() => left(on)).toEqual(["here", false, "live"]);
+  });
+
+  it("changes nothing on either machine for a check and lists remote folders", async () => {
+    const on = world();
+    const check = await coordinator(on).made.checkFolder(send);
+    expect([check.problems, left(on)]).toEqual([[], ["here", false, "none"]]);
+    expect(check.notice).toBe("Someone runs it.");
+    expect(check.remoteFolders).toEqual([
+      { projectId: PROJECT, worktreeId: NEW_TREE, name: "app", path: "/there/app", branch: "main" },
+    ]);
+  });
+
+  it("goes on after any one request or answer is lost", async () => {
+    const whole = world();
+    await coordinator(whole).made.sendFolder(send);
+    for (let at = 1; at < whole.state.requests; at += 1)
+      for (const when of ["before", "after"] as const) {
+        const on = world();
+        on.state.fault = { at, when };
+        await expect(coordinator(on, { retries: 2 }).made.sendFolder(send), `${when} ${at}`).resolves.toEqual({
+          worktreeId: NEW_TREE,
+        });
+      }
+  });
+
+  it("clears both sides when it is cancelled or refused", async () => {
+    const on = world();
+    const { made, folder } = coordinator(on);
+    folder.push = (entry) => {
+      if (entry.step === "sending") made.cancelFolder(SEND);
+      return 0;
+    };
+    await expect(made.sendFolder(send)).rejects.toThrow("Sending was cancelled.");
+    expect(left(on)).toEqual(["here", false, "none"]);
+
+    const refused = world();
+    refused.state.refuse = { type: "machine.move.open-folder", message: "The project could not be added." };
+    await expect(coordinator(refused).made.sendFolder(send)).rejects.toThrow("could not be added");
+    expect(left(refused)).toEqual(["here", false, "none"]);
+  });
+
+  it("says when the ZLI there is too old, or has no space", async () => {
+    const old = world();
+    old.state.folders = false;
+    expect((await coordinator(old).made.checkFolder(send)).problems[0]).toContain("The ZLI on There is older");
+    const full = world();
+    full.state.freeBytes = 1_000;
+    await expect(coordinator(full).made.sendFolder(send)).rejects.toThrow("does not have enough free disk space");
+    expect(full.state.log).not.toContain("machine.move.write");
   });
 });

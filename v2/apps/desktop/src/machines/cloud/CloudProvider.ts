@@ -1,5 +1,5 @@
-import type { TunnelTarget } from "./CloudTunnels.js";
 import type { CloudProviderId, CloudProviderUsage, CloudSandboxInfo } from "@zli-v2/contracts";
+import type { TunnelTarget } from "./CloudTunnels.js";
 
 export type FetchLike = (
   input: string | URL,
@@ -66,6 +66,20 @@ export interface CloudProviderClient {
   stopSandbox?(apiKey: string, remoteId: string): Promise<CloudSandboxInfo>;
   deleteSandbox(apiKey: string, remoteId: string, accessId?: string): Promise<void>;
   issueSshAccess?(apiKey: string, remoteId: string, publicKey: string, accessId?: string): Promise<CloudSshAccess>;
+  /** Asks for up to an hour more, counted from now. Repeated while an agent works. */
+  keepAwake?(apiKey: string, remoteId: string): Promise<void>;
+  /** Gives back what `keepAwake` asked for, on services where it would otherwise stay. */
+  letSleep?(apiKey: string, remoteId: string): Promise<void>;
+  /** Limits outgoing traffic to these domains and their subdomains, or lifts the limit. */
+  setWebsites?(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void>;
+}
+
+/** How long one `keepAwake` lasts. It covers a while without this computer, and no more than an hour of cost. */
+export const AWAKE_SECONDS = 3_600;
+
+/** Most services read `*.name` as the subdomains only, so each name is sent both ways. */
+export function withSubdomains(domains: readonly string[]): string[] {
+  return domains.flatMap((domain) => [domain, `*.${domain}`]);
 }
 
 /** Longer than any documented wait: InstaBox holds a request up to 45 seconds while a sandbox wakes. */

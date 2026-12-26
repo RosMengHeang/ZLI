@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   type MoveAgentChoice,
   type MoveCommand,
+  type MoveFolderSource,
   type MovePackageInfo,
   type MoveSource,
   type MoveStatus,
@@ -40,6 +41,8 @@ const MOVE = "00000000-0000-4000-8000-0000000000c1";
 const BACK = "00000000-0000-4000-8000-0000000000c2";
 const agent = { provider: "codex", permissionMode: "full-access" } as const;
 
+const LOGIN = "00000000-0000-4000-8000-0000000000d1";
+
 function machine(root: string, name: string) {
   const database = new Database({ path: ":memory:" });
   closing.push(() => database.close());
@@ -60,6 +63,8 @@ function machine(root: string, name: string) {
       projectsDir: join(root, name, "projects"),
       attachmentsDir: join(root, name, "attachments"),
       agentHome: async (provider) => join(root, name, "home", provider),
+      login: async () => ({ status: "signed-in", email: `me@${name}.invalid` }),
+      logins: async () => [{ accountId: LOGIN as never, label: "Mine", email: `me@${name}.invalid`, default: true }],
     });
   let service = make();
   return {
@@ -620,3 +625,97 @@ async function claudeSession(on: Machine): Promise<string> {
 
 const say2 = (on: Machine, threadId: ThreadId) =>
   on.dispatch({ type: "thread.queue", threadId, queueId: "q1", text: "hello" });
+
+describe("sending a folder for a new chat", () => {
+  const sendFolder = async (from: Machine, to: Machine) => {
+    const source = await from.call<MoveFolderSource>({
+      type: "machine.move.describe-folder",
+      worktreeId: TREE,
+      provider: "codex",
+    });
+    const target = await to.call<MoveTarget>({
+      type: "machine.move.probe",
+      project: source.project,
+      commits: source.commits,
+      provider: "codex",
+    });
+    const projectId = target.projects[0]?.projectId;
+    const info = await from.call<MovePackageInfo>({
+      type: "machine.move.pack-folder",
+      moveId: MOVE,
+      worktreeId: TREE,
+      have: projectId ? (target.have[projectId] ?? []) : [],
+    });
+    await transfer(from, to, MOVE, info);
+    await to.call({ type: "machine.move.prepare", moveId: MOVE, ...(projectId ? { projectId } : {}) });
+    return { source, target, opened: await to.call({ type: "machine.move.open-folder", moveId: MOVE }) };
+  };
+
+  it("makes a worktree with the same work, starts no chat, and leaves the folder here alone", async () => {
+    await writeFile(join(repo, "new.txt"), "new\n");
+    const status = await run(repo, "status", "--porcelain");
+    const { source, target, opened } = await sendFolder(here, there);
+    expect(source).toMatchObject({ branch: "main", changedFiles: 2, account: { email: "me@here.invalid" } });
+    expect(target).toMatchObject({ folders: true, accounts: [{ accountId: LOGIN, email: "me@there.invalid" }] });
+    const away = await there.projection();
+    const path = away.worktrees.find((tree) => tree.worktreeId === opened.worktreeId)?.path ?? "";
+    expect(await readFile(join(path, "a.txt"), "utf8")).toBe("two\n");
+    expect(await readFile(join(path, "new.txt"), "utf8")).toBe("new\n");
+    await expect(stat(join(path, ".env"))).rejects.toThrow();
+    expect([away.threads, away.messages ?? []]).toEqual([[], []]);
+    await here.call({ type: "machine.move.undo", moveId: MOVE });
+    expect(await run(repo, "status", "--porcelain")).toBe(status);
+    expect((await live(here)).map((thread) => thread.threadId)).toEqual([CHAT]);
+    await expect(readdir(join(here.moves, MOVE))).rejects.toThrow();
+  });
+
+  it("makes one worktree when every step is repeated by a new process", async () => {
+    const twice = (on: Machine): Machine => ({
+      ...on,
+      call: async <T>(command: MoveCommand) => {
+        await on.call(command);
+        on.restart();
+        return on.call<T>(command);
+      },
+    });
+    const { opened } = await sendFolder(twice(here), twice(there));
+    expect(opened.stage).toBe("live");
+    expect((await there.projection()).worktrees).toHaveLength(1);
+  });
+
+  it("uses the project that is there, and removes a folder nobody opened", async () => {
+    const clone = join(there.dir, "app");
+    await mkdir(there.dir, { recursive: true });
+    await run(root, "clone", "--quiet", repo, clone);
+    await there.dispatch({ type: "project.register", path: clone });
+    const source = await here.call<MoveFolderSource>({ type: "machine.move.describe-folder", worktreeId: TREE });
+    // Nobody named an agent, so nobody's sign-in is read.
+    expect(source.account).toBeUndefined();
+    const probe = await there.call<MoveTarget>({
+      type: "machine.move.probe",
+      project: source.project,
+      commits: source.commits,
+    });
+    expect(probe.accounts).toBeUndefined();
+    const projectId = probe.projects[0]?.projectId as never;
+    const info = await here.call<MovePackageInfo>({
+      type: "machine.move.pack-folder",
+      moveId: MOVE,
+      worktreeId: TREE,
+      have: probe.have[projectId] ?? [],
+    });
+    await transfer(here, there, MOVE, info);
+    await expect(there.call({ type: "machine.move.open-folder", moveId: MOVE })).rejects.toThrow("not arrived");
+    await there.call({ type: "machine.move.prepare", moveId: MOVE, projectId });
+    expect((await run(clone, "worktree", "list")).split("\n")).toHaveLength(2);
+    await there.call({ type: "machine.move.undo", moveId: MOVE });
+    expect((await run(clone, "worktree", "list")).split("\n")).toHaveLength(1);
+    expect((await there.projection()).projects).toHaveLength(1);
+  });
+});
+
+it("goes on with the login the person picked", async () => {
+  const arrived = await move(here, there, CHAT, MOVE, [], { ...agent, accountId: LOGIN as never });
+  const next = (await there.projection()).threads.find((thread) => thread.threadId === arrived.threadId);
+  expect(next?.accountId).toBe(LOGIN);
+});

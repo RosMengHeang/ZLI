@@ -16,6 +16,7 @@ export function useAgentNotifications(
   chatSessionIds: readonly string[] = [],
 ) {
   const notifications = bridge?.notifications;
+  const machine = bridge?.machine;
   const [settings, setSettings] = useState<NotificationSettings>();
   useEffect(() => {
     if (!notifications) return;
@@ -33,8 +34,11 @@ export function useAgentNotifications(
 
   const visibleKey = JSON.stringify(visibleSessionIds);
   useEffect(() => {
-    void notifications?.setViewing(JSON.parse(visibleKey) as string[]).catch(() => undefined);
-  }, [notifications, visibleKey]);
+    const ids = JSON.parse(visibleKey) as string[];
+    // The page of another machine has no notifications of its own: the window's cover its chats.
+    const told = notifications ? notifications.setViewing(ids) : machine?.setViewing?.(ids);
+    void told?.catch(() => undefined);
+  }, [notifications, machine, visibleKey]);
 
   // Each chat's notifications wear its buddy, the same one the sidebar shows.
   const chatsKey = JSON.stringify(chatSessionIds);

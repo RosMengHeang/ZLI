@@ -1,4 +1,4 @@
-import type { AgentRunProblem, ProviderDiscovery, ReasoningEffort } from "@zli-v2/contracts";
+import type { AgentLogin, AgentRunProblem, MoveAccount, ProviderDiscovery, ReasoningEffort } from "@zli-v2/contracts";
 
 /** The agent a chat runs now, compared with what another machine has. */
 export type WantedAgent = {
@@ -44,6 +44,34 @@ export function agentFit(wanted: WantedAgent, providers: readonly ProviderDiscov
     loginUnknown: entry.login === undefined,
     ...(effort && efforts && !efforts.includes(effort) ? { effortDropped: effort } : {}),
   };
+}
+
+/** Whether an agent is signed in as the same person on two machines. */
+export type AccountMatch =
+  /** `accountId` is the login to start it with there. Absent when only its default login is known. */
+  | { kind: "same"; email: string; accountId?: string }
+  | { kind: "different"; here: string; there: string }
+  /** One of the two sides did not say who is signed in, as with an API key. */
+  | { kind: "unknown" };
+
+/** Only an email both sides report proves it is the same account; anything less is left to the person. */
+export function accountMatch(
+  provider: string,
+  here: AgentLogin | undefined,
+  there: { accounts?: readonly MoveAccount[] | undefined; providers: readonly ProviderDiscovery[] },
+): AccountMatch {
+  const email = here?.email;
+  if (!email || here.status !== "signed-in") return { kind: "unknown" };
+  const wanted = email.toLowerCase();
+  // Its default login first, so a machine with the same login twice keeps the one it would use anyway.
+  const accounts = [...(there.accounts ?? [])].sort((left, right) => Number(right.default) - Number(left.default));
+  const match = accounts.find((account) => account.email?.toLowerCase() === wanted);
+  if (match) return { kind: "same", email, accountId: match.accountId };
+  const login = foundAgent(there.providers, provider)?.login;
+  // An older ZLI lists no logins, so the one its agent reports is all there is to compare.
+  if (!there.accounts && login?.email?.toLowerCase() === wanted) return { kind: "same", email };
+  const other = accounts.find((account) => account.email)?.email ?? login?.email;
+  return other ? { kind: "different", here: email, there: other } : { kind: "unknown" };
 }
 
 /** The agents that could start on a machine now, in the order that machine lists them. */

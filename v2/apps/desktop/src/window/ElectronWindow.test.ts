@@ -135,7 +135,7 @@ describe("ElectronWindow", () => {
     expect(created[1]).not.toHaveProperty("icon");
   });
 
-  it("keeps frames inside the app window on inline documents", () => {
+  it("keeps frames inside the app window on inline documents and the app's own page", () => {
     let onFrameNavigate: ((event: { url: string; isMainFrame: boolean; preventDefault(): void }) => void) | undefined;
     const webContents = {
       setWindowOpenHandler: () => undefined,
@@ -155,7 +155,9 @@ describe("ElectronWindow", () => {
     };
     expect(navigate("about:srcdoc")).toBe(false);
     expect(navigate("https://example.com/")).toBe(true);
-    expect(navigate("zli-v2://app/index.html")).toBe(true);
+    expect(navigate("zli-v2://app/index.html?machine=ssh%3Abox")).toBe(false);
+    expect(navigate("zli-v2://app/preload.js")).toBe(true);
+    expect(navigate("zli-v2://other/index.html")).toBe(true);
     expect(navigate("https://example.com/", true)).toBe(false);
   });
 
