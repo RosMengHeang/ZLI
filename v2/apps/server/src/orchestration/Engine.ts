@@ -48,11 +48,49 @@ const SNAPSHOT_EVERY_MS = 2_000;
 /**
  * How often the whole projection is also written in the format earlier versions read (`projection_state`, every
  * list inline). An earlier version opened on this database loads that snapshot and replays the plain-text
- * events after it, so it shows every chat. It is also written when the runtime stops. Writing it holds up every
- * chat and terminal for as long as the whole history takes to serialize, and nothing in this version reads it
- * while `projection_snapshot` is as new, so it is written seldom.
+ * events after it, so it shows every chat. It is also written when the runtime stops, unless that version can
+ * replay what is new. Writing it holds up every chat and terminal for as long as the whole history takes to
+ * serialize, and nothing in this version reads it while `projection_snapshot` is as new, so it is written seldom.
  */
 const FULL_SNAPSHOT_EVERY_MS = 6 * 60 * 60_000;
+/**
+ * How far behind the full snapshot may be when the runtime stops. An earlier version replays that many events when
+ * it opens the database, which takes it about 4 ms each on a large account, and the log keeps them as plain text.
+ */
+const FULL_SNAPSHOT_MAX_BEHIND = 1_000;
+/**
+ * The events versions before `projection_snapshot` (up to 0.1.24) replay to the same chats. They skip types added
+ * since, such as `thread.imported`, and refuse to open the database over a known type holding a value they do not
+ * know, such as a newer provider. So a stop that leaves any other event to replay writes the full snapshot.
+ */
+const REPLAYED_BY_EARLIER_VERSIONS = [
+  "thread.message.appended",
+  "thread.activity.updated",
+  "thread.status.changed",
+  "thread.usage.recorded",
+  "thread.checkpoint.recorded",
+  "thread.send.requested",
+  "thread.queued",
+  "thread.queue.removed",
+  "thread.queue.prioritized",
+  "thread.titled",
+  "thread.renamed",
+  "thread.provider-session.recorded",
+  "thread.served-model.recorded",
+  "thread.suggestion.changed",
+  "thread.request.requested",
+  "thread.request.resolved",
+  "thread.respond.requested",
+  "thread.resume.requested",
+  "terminal.activity.changed",
+  "terminal.status.changed",
+  "worktree.status.changed",
+  "worktree.branch.changed",
+  "review.refresh.requested",
+  "review.updated",
+  "devserver.detected",
+  "devserver.stopped",
+];
 /** How many log entries one compression batch looks through, so finding the next long ones never takes long. */
 const SCAN_EVENTS = 5_000;
 /** The newest events stay plain text: support bundles and reconnecting clients of any version read them. */
@@ -66,6 +104,8 @@ export type EngineOptions = {
   reactors?: readonly (NamedReactor | Reactor)[];
   /** How many of the newest events compression leaves as plain text. Tests set it lower. */
   recentPlainEvents?: number;
+  /** How many events a stop may leave for an earlier version to replay. Tests set it lower. */
+  fullSnapshotMaxBehind?: number;
 };
 
 export class StoredEventCompatibilityError extends Error {
@@ -124,6 +164,7 @@ export class Engine {
   private saving: RuntimeProjection | undefined;
   private readonly messageHistory: MessageHistory;
   private readonly recentPlainEvents: number;
+  private readonly fullSnapshotMaxBehind: number;
 
   constructor(options: EngineOptions) {
     this.database = options.database;
@@ -135,6 +176,7 @@ export class Engine {
       (message, detail) => this.logger.record("info", message, {}, detail),
     );
     this.recentPlainEvents = options.recentPlainEvents ?? RECENT_PLAIN_EVENTS;
+    this.fullSnapshotMaxBehind = options.fullSnapshotMaxBehind ?? FULL_SNAPSHOT_MAX_BEHIND;
     this.environment = options.environment;
     this.logger = options.logger ?? new StructuredLogger();
     this.applyEvent = options.projectEvent ?? projectEvent;
@@ -426,15 +468,18 @@ export class Engine {
   }
 
   /**
-   * Writes the in-memory projection, in both stored formats, if events were committed since it was last
-   * stored. Called when the runtime stops, so an earlier version opened next needs no replay.
+   * Writes the in-memory projection if events were committed since it was last stored. Called when the runtime
+   * stops. The whole projection is written too, for an earlier version opened next, unless that version can replay
+   * the few events since it was last written: serializing every chat's history holds up quitting.
    */
   async flushProjection(): Promise<void> {
     const operation = this.commandQueue.then(() => {
       const projection = this.current;
       if (!projection || projection.lastSequence === this.fullSnapshotSequence) return;
+      const full = !this.earlierVersionsCanReplay(projection);
+      if (!full && projection.lastSequence === this.snapshotSequence) return;
       this.transact(() => {
-        this.saveProjection(projection, true);
+        this.saveProjection(projection, full);
       });
     });
     this.commandQueue = operation.then(
@@ -442,6 +487,17 @@ export class Engine {
       () => undefined,
     );
     await operation;
+  }
+
+  /** Whether an earlier version shows the same chats from the last full snapshot and the events after it. */
+  private earlierVersionsCanReplay(projection: RuntimeProjection): boolean {
+    if (projection.lastSequence - this.fullSnapshotSequence > this.fullSnapshotMaxBehind) return false;
+    const other = this.database.raw
+      .prepare(
+        `SELECT 1 FROM events WHERE sequence > ? AND event_type NOT IN (${REPLAYED_BY_EARLIER_VERSIONS.map(() => "?").join(", ")}) LIMIT 1`,
+      )
+      .get(this.fullSnapshotSequence, ...REPLAYED_BY_EARLIER_VERSIONS);
+    return other === undefined;
   }
 
   async waitForReactors(): Promise<void> {
