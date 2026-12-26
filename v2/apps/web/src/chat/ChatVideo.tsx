@@ -11,9 +11,17 @@ export function isVideoPath(path: string): boolean {
 
 /**
  * A video file from the chat's worktree, playing in place. One the reply only `mentioned` goes away when it
- * cannot play, since its name is already in the text.
+ * cannot play, since its name is already in the text. `label` captions it in place of the file name.
  */
-export function ChatVideo({ path, mentioned = false }: { path: string; mentioned?: boolean }) {
+export function ChatVideo({
+  path,
+  label,
+  mentioned = false,
+}: {
+  path: string;
+  label?: string | undefined;
+  mentioned?: boolean;
+}) {
   const worktreeId = useChatWorktree();
   const [failed, setFailed] = useState(false);
   const name = baseName(path.replaceAll("\\", "/"));
@@ -33,11 +41,11 @@ export function ChatVideo({ path, mentioned = false }: { path: string; mentioned
         src={videoUrl(worktreeId, path)}
         controls
         preload="metadata"
-        aria-label={name}
+        aria-label={label || name}
         onError={() => setFailed(true)}
       />
       <span className="chat-video-name" title={path}>
-        {name}
+        {label || name}
       </span>
     </span>
   );

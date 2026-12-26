@@ -16,6 +16,43 @@ import {
 } from "./desktop-fixtures.js";
 
 const CLIP = fileURLToPath(new URL("./fixtures/clip.mp4", import.meta.url));
+const SHOT = fileURLToPath(new URL("../../apps/desktop/build/icon.png", import.meta.url));
+
+test("shows the recording and screenshot Droid saves in its own folder", async () => {
+  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
+  const { root, repo } = await createGitFixture();
+  const capture = join(root, "accounts", "work", ".factory", "temp", "capture", "machines");
+  await mkdir(capture, { recursive: true });
+  await copyFile(CLIP, join(capture, "demo.mp4"));
+  await copyFile(SHOT, join(capture, "one.png"));
+  const folder = capture.replaceAll("\\", "/");
+  let fixture: DesktopFixture | undefined;
+  try {
+    // The fixture is in the system temp folder, which ZLI always reads, so the app gets another one.
+    const temp = join(root, "temp");
+    await mkdir(temp);
+    fixture = await launchDesktop(repo, root, { env: { TEMP: temp, TMP: temp, TMPDIR: temp } });
+    const page = fixture.page;
+    await openNewAgentOptions(page);
+    const dialog = page.getByRole("dialog", { name: "New agent" });
+    await dialog.getByText("Codex", { exact: true }).click();
+    await dialog.getByText("Chat", { exact: true }).click();
+    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await sendChatMessage(
+      page,
+      `<video src="${folder}/demo.mp4" label="Open another chat"></video> ![their chat](${folder}/one.png)`,
+    );
+    const video = page.locator(".chat-video video");
+    await expect(video).toHaveCount(1);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => Math.round(element.duration))).toBe(20);
+    await expect(page.locator(".chat-video-name")).toHaveText("Open another chat");
+    const image = page.locator(".chat-image > img");
+    await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+    await page.screenshot({ path: test.info().outputPath("capture.png") });
+  } finally {
+    if (fixture) await closeDesktop(fixture);
+  }
+});
 
 test("plays a linked video in the chat and the Files panel, and shows links as links", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");

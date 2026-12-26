@@ -288,10 +288,50 @@ describe("FileService.readImage", () => {
     await writeFile(join(temp, "notes.txt"), "secret");
     const service = new FileService();
     await expect(service.readImage(root, join(elsewhere, "private.png"), temp)).rejects.toThrow(
-      "ZLI shows images from the worktree or the temp folder only.",
+      "ZLI shows images from the worktree, the temp folder, or Droid's screenshots only.",
     );
     await expect(service.readImage(root, join(temp, "notes.txt"), temp)).rejects.toThrow("ZLI shows image files only");
     await expect(service.readImage(root, "src/logo.png", temp)).rejects.toThrow("Not an absolute path");
+  });
+
+  it("reads Droid's screenshots for the usual login and saved ones, and nothing else in their folders", async () => {
+    const root = await repository();
+    const temp = await folder("zli-temp-");
+    const data = await folder("zli-data-");
+    const userHome = join(data, "home");
+    const accountsDir = join(data, "accounts");
+    const service = new FileService({ droidHomes: { userHome, accountsDir } });
+    for (const home of [userHome, join(accountsDir, "work")]) {
+      const factory = join(home, ".factory");
+      const shot = join(factory, "temp", "capture", "sidebar", "dark.png");
+      await mkdir(join(factory, "temp", "capture", "sidebar"), { recursive: true });
+      await writeFile(shot, png);
+      expect(await service.readImage(root, shot, temp)).toMatchObject({ path: shot, mimeType: "image/png" });
+
+      for (const outside of [
+        join(home, "private.png"),
+        join(factory, "private.png"),
+        join(factory, "temp", "other.png"),
+      ]) {
+        await writeFile(outside, png);
+        await expect(service.readImage(root, outside, temp)).rejects.toThrow("ZLI shows images from the worktree");
+      }
+      await writeFile(join(factory, "temp", "capture", "notes.txt"), "secret");
+      await expect(service.readImage(root, join(factory, "temp", "capture", "notes.txt"), temp)).rejects.toThrow(
+        "ZLI shows image files only",
+      );
+    }
+  });
+
+  it("still reads the usual login's screenshots when no login is saved", async () => {
+    const root = await repository();
+    const temp = await folder("zli-temp-");
+    const userHome = await folder("zli-home-");
+    const shot = join(userHome, ".factory", "temp", "capture", "dark.png");
+    await mkdir(join(userHome, ".factory", "temp", "capture"), { recursive: true });
+    await writeFile(shot, png);
+    const service = new FileService({ droidHomes: { userHome, accountsDir: join(userHome, "missing") } });
+    expect(await service.readImage(root, shot, temp)).toMatchObject({ path: shot });
   });
 });
 
