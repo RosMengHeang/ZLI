@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type RpcRequest, TerminalId, WorktreeId } from "@zli-v2/contracts";
+import { type RpcRequest, TERMINAL_DAEMON_VERSION, TerminalId, WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { startRuntime, takeLaunchOptions } from "./main.js";
@@ -74,10 +75,9 @@ describe("takeLaunchOptions", () => {
 });
 
 describe("startRuntime", () => {
-  it("is ready only once restored terminals have settled, so none can be stopped before it exists", async () => {
+  it("is ready while a restored terminal still waits for the daemon, and keeps a stop that comes before it is back", async () => {
     const directory = await mkdtemp(join(tmpdir(), "zli-restore-"));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
-    // Finds no agent CLIs on this machine, so the restored agent below settles without a terminal daemon.
     vi.stubEnv("ZLI_TEST_PROVIDER", "mock");
     onTestFinished(() => void vi.unstubAllEnvs());
     const start = () =>
@@ -111,9 +111,8 @@ describe("startRuntime", () => {
       terminalId,
       worktreeId,
       cwd: directory,
-      shell: "claude",
-      title: "Claude Code",
-      agent: { provider: "claude-code" },
+      shell: "powershell.exe",
+      title: "PowerShell",
       cols: 80,
       rows: 24,
     });
@@ -122,9 +121,60 @@ describe("startRuntime", () => {
     expect((await first.engine.projection()).terminals).toMatchObject([{ terminalId, status: "running" }]);
     await first.close();
 
+    // A daemon that accepts the connection and then answers a create only when told to.
+    const received: string[] = [];
+    const sockets = new Set<Socket>();
+    let answerCreate: () => void = () => undefined;
+    const daemon = createServer((socket) => {
+      sockets.add(socket);
+      socket.on("error", () => undefined);
+      socket.setEncoding("utf8");
+      const reply = (message: unknown) => socket.write(`${JSON.stringify(message)}\n`);
+      socket.on("data", (chunk: string) => {
+        for (const line of chunk.trim().split("\n")) {
+          const { type } = JSON.parse(line) as { type: string };
+          if (type !== "hello") received.push(type);
+          if (type === "hello") reply({ type: "hello", protocolVersion: 1 });
+          else if (type === "terminal.create") answerCreate = () => reply({ terminal: { pid: 4242 } });
+          else if (type === "terminal.attach")
+            reply({
+              type: "terminal.snapshot",
+              snapshot: { terminalId, chunks: [], nextSequence: 0, truncated: false },
+            });
+        }
+      });
+    });
+    await new Promise<void>((resolve) => daemon.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => void daemon.close());
+    const address = daemon.address();
+    await writeFile(
+      join(directory, "runtime.sqlite.daemon.json"),
+      JSON.stringify({
+        protocolVersion: 1,
+        daemonVersion: TERMINAL_DAEMON_VERSION,
+        pid: process.pid,
+        host: "127.0.0.1",
+        port: typeof address === "object" && address ? address.port : 0,
+        token: "daemon-token",
+      }),
+    );
+
     const second = await start();
-    onTestFinished(() => second.close());
-    const [terminal] = (await second.engine.projection()).terminals;
-    expect(terminal).toMatchObject({ terminalId, status: "failed" });
+    onTestFinished(async () => {
+      for (const socket of sockets) socket.destroy();
+      await second.close();
+    });
+    await vi.waitFor(() => expect(received).toEqual(["terminal.create"]));
+    const stopped = await second.engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: randomUUID(),
+      command: { type: "terminal.stop", terminalId },
+    } as unknown as RpcRequest);
+    expect(stopped.error).toBeUndefined();
+    expect((await second.engine.projection()).terminals[0]?.status).not.toBe("failed");
+
+    answerCreate();
+    await vi.waitFor(() => expect(received).toEqual(["terminal.create", "terminal.attach", "terminal.stop"]));
+    expect((await second.engine.projection()).terminals[0]?.errorMessage).toBeUndefined();
   });
 });

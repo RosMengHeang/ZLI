@@ -460,7 +460,10 @@ describe("authenticated local RPC server", () => {
     const engine = new Engine({ database, environment });
     const writes: Array<[string, string]> = [];
     const resizes: Array<[string, number, number]> = [];
+    let arrived: () => void = () => undefined;
+    let starting: Promise<void> | undefined = new Promise((resolve) => (arrived = resolve));
     const terminalService = {
+      starting: () => starting,
       write: (terminalId: string, data: string) => writes.push([terminalId, data]),
       resize: (terminalId: string, cols: number, rows: number) => resizes.push([terminalId, cols, rows]),
     } as unknown as TerminalService;
@@ -480,6 +483,11 @@ describe("authenticated local RPC server", () => {
         },
       }),
     );
+    // The terminal is still starting, so what was typed waits for it.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(writes).toEqual([]);
+    starting = undefined;
+    arrived();
     await expect(nextMessage(socket)).resolves.toMatchObject({ type: "response", response: { accepted: true } });
     socket.send(
       JSON.stringify({

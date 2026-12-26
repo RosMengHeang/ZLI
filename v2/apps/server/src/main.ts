@@ -128,6 +128,9 @@ export type RuntimeProcess = {
   close: () => Promise<void>;
 };
 
+/** How long startup waits for the terminal daemon to answer a stop for an interrupted setup. */
+const DETACHED_STOP_WAIT_MS = 2_500;
+
 export async function startRuntime(options: {
   databasePath: string;
   token?: string;
@@ -146,7 +149,10 @@ export async function startRuntime(options: {
   secrets?: SecretBox;
   keychainSlow?: boolean;
   noKeychain?: boolean;
+  /** Told what startup is doing as it gets there, so a start that takes too long can say where it was. */
+  onStage?: (stage: string) => void;
 }): Promise<RuntimeProcess> {
+  const stage = options.onStage ?? (() => undefined);
   // Taken before anything else runs, so no process started below (the terminal daemon, agents) inherits the key.
   const secrets = options.secrets ?? SecretBox.fromEnvironment();
   const keychainSlow = options.keychainSlow ?? SecretBox.keychainSlow();
@@ -166,6 +172,7 @@ export async function startRuntime(options: {
       structuredProviders: true,
     },
   };
+  stage("opening the database");
   const database = new Database({ path: databasePath });
   const logger = new StructuredLogger();
   const engine = new Engine({ database, environment, logger });
@@ -237,6 +244,7 @@ export async function startRuntime(options: {
   // The reasoning levels agents reported in earlier sessions, so a new chat offers them before its first message.
   const reasoningMemory = new ReasoningMemory(join(dirname(databasePath), "reasoning-levels.json"));
   // Wave 1: independent store loads, leftover file cleanup, and local HTTP brokers run concurrently.
+  stage("loading settings and plugins");
   await Promise.all([
     agentFiles.load().then(() => agentFiles.removeAll().catch(() => undefined)),
     plugins.load(),
@@ -292,6 +300,7 @@ export async function startRuntime(options: {
     sync: async (list, owned) => syncSkillCopies(list, owned, await skillTargets(), { log, rootOf: worktreeRootOf }),
   });
   // Wave 2: MCP servers and skills depend on wave 1 (plugins, sign-ins, connected apps, agentFiles).
+  stage("loading MCP servers and skills");
   await Promise.all([mcpServers.load(), skills.load()]);
   const accountsDir = join(dirname(databasePath), "accounts");
   const accounts = new AccountStore({
@@ -308,6 +317,7 @@ export async function startRuntime(options: {
       ),
   });
   // Wave 3: accounts sync MCP configs from the loaded MCP server store.
+  stage("loading accounts");
   await accounts.load();
   const resolveAccount = (provider: Parameters<AccountStore["resolve"]>[0], accountId?: string) =>
     accounts.resolve(provider, accountId);
@@ -645,16 +655,23 @@ export async function startRuntime(options: {
   });
   stepParking.start();
   // Before the server accepts commands, so a setup started by a new request is never mistaken for a stale one.
+  stage("checking worktree setups");
   await worktreeSetup.reconcile(async (terminalId) => {
     const connection = await daemonSupervisor.connect();
+    const timer = setTimeout(() => connection.close(), DETACHED_STOP_WAIT_MS);
     try {
       await connection.request({ type: "terminal.stop", terminalId, force: true });
     } finally {
+      clearTimeout(timer);
       connection.close();
     }
   });
+  // Before the server accepts commands, so a stop that arrives early waits for its terminal instead of missing it.
+  stage("reading terminals to restore");
+  await terminalReactor.startRestore();
+  stage("opening its local port");
   await server.start();
-  await terminalReactor.restore();
+  stage("checking chats from the last session");
   await providerReactor.reconcileOrphanedThreads();
   usageLimitResumer = new UsageLimitResumer(engine);
   const chatTitler = new ChatTitler(
@@ -815,7 +832,10 @@ export function takeLaunchOptions(env: NodeJS.ProcessEnv): Parameters<typeof sta
 async function main(): Promise<void> {
   const descriptorPath = process.env.ZLI_RUNTIME_DESCRIPTOR_PATH;
   delete process.env.ZLI_RUNTIME_DESCRIPTOR_PATH;
-  const runtime = await startRuntime(takeLaunchOptions(process.env));
+  const runtime = await startRuntime({
+    ...takeLaunchOptions(process.env),
+    onStage: (startup) => process.stdout.write(`${JSON.stringify({ startup })}\n`),
+  });
   const descriptor = JSON.stringify({ url: runtime.server.url(), token: runtime.token });
   // A runtime started detached on a remote host has nobody reading its stdout, so its launcher reads this file.
   if (descriptorPath) await writeFile(descriptorPath, `${descriptor}\n`, { encoding: "utf8", mode: 0o600 });

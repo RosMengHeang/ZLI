@@ -515,6 +515,11 @@ export class RpcServer {
       return false;
     const terminalService = this.terminalService;
     if (!terminalService) return false;
+    const starting = terminalService.starting(command.terminalId);
+    if (starting) {
+      void starting.then(() => this.handleTerminalInput(client, request));
+      return true;
+    }
     try {
       if (command.type === "terminal.read") {
         const output = terminalService.recentOutput(command.terminalId, command.maxBytes ?? 64 * 1024);

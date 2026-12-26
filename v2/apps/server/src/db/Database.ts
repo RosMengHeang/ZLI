@@ -175,6 +175,25 @@ export class Database {
     }
   }
 
+  /**
+   * Gives space freed inside the file back to the disk once at least half the file is free. It rewrites the file,
+   * which holds up every chat and terminal for as long as the used part takes to copy, so smaller gaps stay for new
+   * rows. The copy goes to a file: in memory it would be as large as the database.
+   */
+  reclaimSpace(): void {
+    const page = (name: string) => {
+      const [value] = Object.values(this.raw.prepare(`PRAGMA ${name}`).get() ?? {});
+      return Number(value);
+    };
+    if (page("freelist_count") * 2 < page("page_count")) return;
+    this.raw.exec("PRAGMA temp_store = FILE");
+    try {
+      this.raw.exec("VACUUM");
+    } finally {
+      this.raw.exec("PRAGMA temp_store = MEMORY");
+    }
+  }
+
   close(): void {
     try {
       // Folds the WAL into the database and empties it, so a closed database is one file at its real size.
