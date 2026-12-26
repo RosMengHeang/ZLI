@@ -20,6 +20,8 @@ export interface RuntimeTransport {
   close(): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: () => void): () => void;
+  /** The other side answers `thread.steps`, so quiet chats' steps can be left out as with `parkedSteps`. */
+  readonly parkedSteps?: boolean;
 }
 
 export type TerminalClientMessage =
@@ -124,6 +126,9 @@ export class RuntimeClient {
   #projectionFetchInFlight = false;
   #projectionFetchTimer: ReturnType<typeof setTimeout> | undefined;
   #descriptor: EnvironmentDescriptor | undefined;
+  /** The stream this connection belongs to, and the one the held projection came from. */
+  #stream: string | undefined;
+  #heldStream: string | undefined;
 
   private constructor(options: RuntimeClientOptions) {
     this.#environmentId = EnvironmentId.parse(options.environmentId);
@@ -274,7 +279,8 @@ export class RuntimeClient {
       ClientWireMessage.parse({
         type: "subscribe",
         afterSequence: this.#store.current()?.lastSequence ?? 0,
-        ...(this.#parkedSteps ? { parkedSteps: true } : {}),
+        ...(this.#parkedSteps || transport.parkedSteps ? { parkedSteps: true } : {}),
+        ...(this.#stream !== undefined && this.#stream === this.#heldStream ? { resume: true } : {}),
       }),
     );
     if (this.#terminalAttachments.size > 0) void this.#reattachTerminals(transport);
@@ -307,6 +313,8 @@ export class RuntimeClient {
       const error = new Error("invalid server message");
       this.#handshake?.reject(error);
       this.#handshake = undefined;
+      // Resuming would replay the same message.
+      this.#heldStream = undefined;
       transport.close();
       return;
     }
@@ -320,6 +328,7 @@ export class RuntimeClient {
           transport.close();
           return;
         }
+        this.#stream = message.stream;
         this.#handshake?.resolve(message.environment);
         return;
       case "response": {
@@ -332,7 +341,12 @@ export class RuntimeClient {
       }
       case "projection":
         this.#clearProjectionFetch();
+        this.#heldStream = this.#stream;
         this.#store.replaceValidated(message.projection);
+        return;
+      case "resumed":
+        if (message.providers) this.#store.setProviders(message.providers);
+        if ((this.#store.current()?.lastSequence ?? 0) < message.lastSequence) this.#fetchProjection(transport);
         return;
       case "terminal.snapshot":
         this.#awaitingTerminalSnapshot.delete(message.snapshot.terminalId);
@@ -353,14 +367,7 @@ export class RuntimeClient {
         return;
       }
       case "event":
-        if (this.#store.applyValidated(message.envelope) === "gap" && !this.#projectionFetchInFlight) {
-          this.#projectionFetchInFlight = true;
-          this.#projectionFetchTimer = setTimeout(() => {
-            this.#projectionFetchInFlight = false;
-            this.#projectionFetchTimer = undefined;
-          }, PROJECTION_FETCH_TIMEOUT_MS);
-          transport.send(ClientWireMessage.parse({ type: "projection.get" }));
-        }
+        if (this.#store.applyValidated(message.envelope) === "gap") this.#fetchProjection(transport);
         return;
       case "error":
         this.#handshake?.reject(new Error(message.error.message));
@@ -407,6 +414,16 @@ export class RuntimeClient {
     } finally {
       this.#reconnecting = false;
     }
+  }
+
+  #fetchProjection(transport: RuntimeTransport): void {
+    if (this.#projectionFetchInFlight) return;
+    this.#projectionFetchInFlight = true;
+    this.#projectionFetchTimer = setTimeout(() => {
+      this.#projectionFetchInFlight = false;
+      this.#projectionFetchTimer = undefined;
+    }, PROJECTION_FETCH_TIMEOUT_MS);
+    transport.send(ClientWireMessage.parse({ type: "projection.get" }));
   }
 
   #clearProjectionFetch(): void {

@@ -509,6 +509,8 @@ export const ClientWireMessage = z.discriminatedUnion("type", [
     afterSequence: z.number().int().nonnegative(),
     /** The client reads quiet chats' steps with `thread.steps`, so its projections leave them out. */
     parkedSteps: z.literal(true).optional(),
+    /** The client kept a projection from this `stream` up to `afterSequence`, so the events after it are enough. */
+    resume: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("projection.get") }),
   z.object({
@@ -524,6 +526,17 @@ export const ServerWireMessage = z.discriminatedUnion("type", [
     type: z.literal("hello"),
     protocolVersion: z.literal(RUNTIME_PROTOCOL_VERSION),
     environment: EnvironmentDescriptor,
+    /** Changes whenever a projection from an earlier connection can no longer be carried on with `resume`. */
+    stream: z.string().min(1).max(200).optional(),
+  }),
+  /**
+   * Ends the answer to `resume`: the events up to `lastSequence` came before it, instead of a projection. A client
+   * that is not there yet had one held back on the way, and asks for a projection.
+   */
+  z.object({
+    type: z.literal("resumed"),
+    lastSequence: z.number().int().nonnegative(),
+    providers: RuntimeProjection.shape.providers,
   }),
   z.object({ type: z.literal("response"), response: RpcResponse }),
   z.object({ type: z.literal("event"), envelope: RuntimeEventEnvelope }),

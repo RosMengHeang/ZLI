@@ -304,4 +304,45 @@ describe("RuntimeClient", () => {
     );
     client.close();
   });
+
+  it("resumes on the stream its projection came from, and not again after a message it cannot read", async () => {
+    const transports: FakeTransport[] = [];
+    const connecting = RuntimeClient.connect({
+      token: "test-token",
+      environmentId,
+      connectTransport: async () => {
+        const next = new FakeTransport();
+        transports.push(next);
+        return next;
+      },
+      sleep: async () => {},
+    });
+    const connection = async (n: number, stream: string) => {
+      await vi.waitFor(() => expect(transports[n]?.sent).toHaveLength(1));
+      const transport = transports[n] as FakeTransport;
+      transport.receive({ type: "hello", protocolVersion: 1, environment: projection().environment, stream });
+      await vi.waitFor(() => expect(transport.sent).toHaveLength(2));
+      return { transport, subscribe: transport.sent[1] };
+    };
+    const first = await connection(0, "a");
+    const client = await connecting;
+    expect(first.subscribe).toEqual({ type: "subscribe", afterSequence: 0 });
+    first.transport.receive({ type: "projection", projection: projection(3) });
+
+    first.transport.disconnect();
+    const second = await connection(1, "b");
+    expect(second.subscribe).toEqual({ type: "subscribe", afterSequence: 3 });
+    // Cut before its projection came: what is held is still from "a".
+    second.transport.disconnect();
+    const third = await connection(2, "b");
+    expect(third.subscribe).toEqual({ type: "subscribe", afterSequence: 3 });
+    third.transport.receive({ type: "projection", projection: projection(4) });
+    third.transport.disconnect();
+    const fourth = await connection(3, "b");
+    expect(fourth.subscribe).toEqual({ type: "subscribe", afterSequence: 4, resume: true });
+    fourth.transport.receive({ type: "event", envelope: { event: { type: "from.a.newer.runtime" } } });
+    fourth.transport.disconnect();
+    expect((await connection(4, "b")).subscribe).toEqual({ type: "subscribe", afterSequence: 4 });
+    client.close();
+  });
 });
