@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, KeyboardAvoidingView, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import {
   type ChangeTotals,
   type CommitPlan,
@@ -22,7 +22,7 @@ import {
   reviewFor,
   splitPath,
 } from "../lib/changes.js";
-import { agentTitle } from "../lib/views.js";
+import { chatName } from "../lib/chatName.js";
 import { useNavigation } from "../navigation.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Field, Header, IconButton, Notice, Row, Section } from "../ui/components.js";
@@ -51,7 +51,7 @@ function Totals({ totals }: { totals: ChangeTotals }) {
 export function ChangesScreen({ worktreeId, threadId }: { worktreeId: string; threadId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const projection = snapshot.projection;
@@ -146,7 +146,7 @@ export function ChangesScreen({ worktreeId, threadId }: { worktreeId: string; th
   const header = (
     <>
       <Header
-        title={thread && projection ? agentTitle(thread, projection.providers) : "Changes"}
+        title={thread && projection ? chatName(projection, thread) : "Changes"}
         {...(branchName ? { subtitle: branchName, subtitleMono: true } : {})}
         onBack={navigation.back}
         actions={

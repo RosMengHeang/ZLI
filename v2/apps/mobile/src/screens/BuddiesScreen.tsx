@@ -2,14 +2,14 @@ import { useMemo, useState } from "react";
 import { FlatList, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLinkSnapshot } from "../LinkContext.js";
+import { useQuietSnapshot } from "../LinkContext.js";
 import { type BuddyInboxRow, buddyInbox, inboxPreview, isUnread, listTime } from "../lib/buddies.js";
 import { groupRows } from "../lib/buddyTeam.js";
 import { previewText } from "../lib/markdown.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
 import { radius, space, type, usePalette } from "../theme.js";
-import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
+import { BuddyFace, GroupMark, moodFor } from "../ui/BuddyFace.js";
 import { EmptyState, Header, IconButton, Segmented, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
@@ -20,7 +20,7 @@ import { ConnectionBanner } from "./ConnectionBanner.js";
  * jobs, and latest message preview.
  */
 export function BuddiesScreen() {
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const palette = usePalette();
@@ -268,7 +268,7 @@ function BuddyCard({ row, unread }: { row: BuddyInboxRow; unread: boolean }) {
   );
 }
 
-/** A group as a surface card with a horizontal overlapping buddy stack, name, member count, and last message. */
+/** A group as a surface card with its members' faces in one tile, name, member count, and last message. */
 function GroupCard({ entry }: { entry: ReturnType<typeof groupRows>[number] }) {
   const navigation = useNavigation();
   const palette = usePalette();
@@ -279,7 +279,6 @@ function GroupCard({ entry }: { entry: ReturnType<typeof groupRows>[number] }) {
       : `${last.buddy?.name ?? "A buddy"}: ${previewText(last.text)}`
     : members.map((buddy) => buddy.name).join(", ");
   const time = listTime(last?.at);
-  const shown = members.slice(0, 3);
   return (
     <View style={[local.cardShell, { backgroundColor: palette.surface, borderColor: palette.border }]}>
       <Tappable
@@ -290,24 +289,7 @@ function GroupCard({ entry }: { entry: ReturnType<typeof groupRows>[number] }) {
         focusRadius={16}
         style={({ pressed }) => [local.row, pressed ? { backgroundColor: palette.raised } : null]}
       >
-        <View style={local.groupFaces}>
-          {shown.map((buddy, index) => (
-            <View
-              key={buddy.buddyId}
-              style={[
-                local.groupFaceRing,
-                {
-                  backgroundColor: palette.surface,
-                  borderColor: palette.surface,
-                  marginLeft: index === 0 ? 0 : -11,
-                  zIndex: shown.length - index,
-                },
-              ]}
-            >
-              <BuddyFace buddy={buddy} size={28} body />
-            </View>
-          ))}
-        </View>
+        <GroupMark members={members} size={AVATAR} />
         <View style={local.text}>
           <View style={local.nameRow}>
             <Text style={[local.name, { color: palette.text }]} numberOfLines={1}>

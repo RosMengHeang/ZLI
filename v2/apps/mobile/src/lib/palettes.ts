@@ -32,7 +32,25 @@ export type Palette = {
   readonly dangerPressed: string;
   readonly dangerInk: string;
   readonly tones: Record<Tone, { readonly ink: string; readonly soft: string }>;
+  /** Code colors, the same as the desktop theme's. */
+  readonly syntax: Readonly<Record<SyntaxName, string>>;
 };
+
+export type SyntaxName =
+  | "keyword"
+  | "string"
+  | "regexp"
+  | "number"
+  | "comment"
+  | "function"
+  | "type"
+  | "property"
+  | "variable"
+  | "operator"
+  | "punctuation"
+  | "heading"
+  | "deleted"
+  | "invalid";
 
 /** The desktop's Dark (onyx) theme, with islands lifted one step off the black canvas. */
 export const dark: Palette = {
@@ -64,6 +82,22 @@ export const dark: Palette = {
     green: { ink: "#57c487", soft: "rgba(87, 196, 135, 0.13)" },
     amber: { ink: "#e3b45f", soft: "rgba(227, 180, 95, 0.13)" },
     red: { ink: "#ef7b7b", soft: "rgba(239, 123, 123, 0.13)" },
+  },
+  syntax: {
+    keyword: "#b3a6dc",
+    string: "#a3c49a",
+    regexp: "#d3a283",
+    number: "#d8b67e",
+    comment: "#8a8a8a",
+    function: "#8fb0e3",
+    type: "#80bfb8",
+    property: "#a9bad6",
+    variable: "#dcdcdc",
+    operator: "#a3a3a3",
+    punctuation: "#8a8a8a",
+    heading: "#e6e6e6",
+    deleted: "#de8f8f",
+    invalid: "#ec7272",
   },
 };
 
@@ -97,6 +131,22 @@ export const light: Palette = {
     green: { ink: "#1a7444", soft: "rgba(26, 116, 68, 0.1)" },
     amber: { ink: "#875500", soft: "rgba(135, 85, 0, 0.1)" },
     red: { ink: "#b3261e", soft: "rgba(179, 38, 30, 0.1)" },
+  },
+  syntax: {
+    keyword: "#7c3aed",
+    string: "#15803d",
+    regexp: "#b45309",
+    number: "#a16207",
+    comment: "#71717a",
+    function: "#1d4ed8",
+    type: "#0f766e",
+    property: "#475a7a",
+    variable: "#27272a",
+    operator: "#52525b",
+    punctuation: "#71717a",
+    heading: "#18181b",
+    deleted: "#b91c1c",
+    invalid: "#dc2626",
   },
 };
 
@@ -147,6 +197,22 @@ export const tide: Palette = {
     green: { ink: "#4fd1a1", soft: "rgba(79, 209, 161, 0.13)" },
     amber: { ink: "#f2c46b", soft: "rgba(242, 196, 107, 0.13)" },
     red: { ink: "#ff7d8f", soft: "rgba(255, 125, 143, 0.13)" },
+  },
+  syntax: {
+    keyword: "#a99bff",
+    string: "#7fd8b4",
+    regexp: "#f0a97a",
+    number: "#f2c46b",
+    comment: "#7d8ab0",
+    function: "#7aa2ff",
+    type: "#5fd3e6",
+    property: "#b6c4ea",
+    variable: "#e8eeff",
+    operator: "#97a5cc",
+    punctuation: "#7d8ab0",
+    heading: "#ffffff",
+    deleted: "#ff7d8f",
+    invalid: "#ff5c73",
   },
 };
 

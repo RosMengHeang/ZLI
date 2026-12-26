@@ -8,6 +8,9 @@ import {
   EnvironmentId,
   MobileDevice,
   MobilePanelInput,
+  PhoneRunAnswer,
+  PhoneRunGroup,
+  ScratchAnswer,
   ThreadActivityProjection,
   ThreadId,
   WorktreeId,
@@ -145,6 +148,38 @@ export const TunnelStreamId = z.string().min(1).max(64);
 /** Base64-encoded TCP payload chunk (up to ~64 KiB raw). */
 export const TunnelChunk = z.string().max(90_000);
 
+/** The id a phone knows another machine by. The desktop makes it up, because its own ids can name a host. */
+export const PhoneMachineId = z.string().min(1).max(200);
+
+/** A chat on another machine, as a phone lists it. */
+export const PhoneMachineChat = z.object({
+  threadId: ThreadId,
+  title: z.string().min(1).max(120),
+  provider: z.string().min(1).max(100),
+  /** The project's name. */
+  project: z.string().max(120).optional(),
+  branch: z.string().max(200).optional(),
+  status: z.string().min(1).max(40),
+  /** It waits for the person to allow something or answer a question. */
+  needsYou: z.boolean(),
+  /** What it asks, does or said last, on one line. */
+  text: z.string().max(200).optional(),
+  lastAt: z.string().max(40).optional(),
+});
+export type PhoneMachineChat = z.infer<typeof PhoneMachineChat>;
+
+export const MAX_PHONE_MACHINES = 12;
+export const MAX_PHONE_MACHINE_CHATS = 50;
+
+/** Another machine the desktop is connected to. It carries no address, sign-in or cloud id. */
+export const PhoneMachine = z.object({
+  id: PhoneMachineId,
+  name: z.string().min(1).max(80),
+  state: z.enum(["connected", "connecting", "offline"]),
+  chats: z.array(PhoneMachineChat).max(MAX_PHONE_MACHINE_CHATS),
+});
+export type PhoneMachine = z.infer<typeof PhoneMachine>;
+
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.pair"), deviceName: DeviceName }),
@@ -168,6 +203,35 @@ export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.switches.follow") }),
   /** Makes, changes or drops a waiting agent switch. The desktop answers with gateway.switch.answer. */
   z.object({ type: z.literal("gateway.switch"), requestId: z.string().min(1).max(200), request: ChatSwitchAction }),
+  /** The phone lists best-of runs, so the desktop keeps it posted from now on. Answered with gateway.runs. */
+  z.object({ type: z.literal("gateway.runs.follow") }),
+  /**
+   * Starts a chat's message in several agents at once, each in its own worktree. Loose on purpose: the gateway checks
+   * it against PhoneRunAction and answers what is wrong in gateway.runs.answer, instead of closing the connection.
+   */
+  z.object({
+    type: z.literal("gateway.runs.start"),
+    requestId: z.string().min(1).max(200),
+    threadId: z.string(),
+    prompt: z.string(),
+    runs: z.array(z.object({ provider: z.string(), model: z.string().optional() })),
+  }),
+  /** Keeps one run of a group and deletes the others. Answered with gateway.runs.answer. */
+  z.object({
+    type: z.literal("gateway.runs.keep"),
+    requestId: z.string().min(1).max(200),
+    groupId: z.string(),
+    threadId: z.string(),
+  }),
+  /** Asks for the project of chats without a project, adding it when it is missing. Answered with gateway.scratch. */
+  z.object({ type: z.literal("gateway.scratch.ensure"), requestId: z.string().min(1).max(200) }),
+  /** The phone lists chats on the desktop's other machines. Answered with gateway.machines, now and when they change. */
+  z.object({ type: z.literal("gateway.machines.follow") }),
+  /**
+   * Turns this connection into one to another machine's chats. Sent before the runtime hello, only to a desktop whose
+   * gateway.ready says `machines`. The desktop answers gateway.machine.closed and closes when it cannot.
+   */
+  z.object({ type: z.literal("gateway.machine.open"), machineId: PhoneMachineId }),
   /**
    * Sent now and then over the relay while the phone is online, so the relay sees the phone is still there. The gateway
    * reads it and answers nothing. Only sent to a desktop whose gateway.ready says `keepalive`.
@@ -304,6 +368,12 @@ export const ServerControl = z.discriminatedUnion("type", [
     push: z.boolean().optional(),
     /** The gateway takes gateway.switch and gateway.switches.follow. Older desktops close the connection on them. */
     switches: z.boolean().optional(),
+    /** The gateway takes gateway.runs.*. Older desktops close the connection on them. */
+    runs: z.boolean().optional(),
+    /** The gateway takes gateway.scratch.ensure. Older desktops close the connection on it. */
+    scratch: z.boolean().optional(),
+    /** The gateway takes gateway.machines.follow and gateway.machine.open. Left out while the person has it off. */
+    machines: z.boolean().optional(),
     /** The gateway takes gateway.keepalive. Older desktops close the connection on it. */
     keepalive: z.boolean().optional(),
     /** The gateway takes gateway.slim and gateway.steps. Older desktops close the connection on them. */
@@ -375,6 +445,16 @@ export const ServerUpdate = z.discriminatedUnion("type", [
     requestId: z.string().min(1).max(200),
     answer: ChatSwitchAnswer,
   }),
+  z.object({ type: z.literal("gateway.runs"), groups: z.array(PhoneRunGroup) }),
+  z.object({
+    type: z.literal("gateway.runs.answer"),
+    requestId: z.string().min(1).max(200),
+    answer: PhoneRunAnswer,
+  }),
+  z.object({ type: z.literal("gateway.scratch"), requestId: z.string().min(1).max(200), answer: ScratchAnswer }),
+  z.object({ type: z.literal("gateway.machines"), machines: z.array(PhoneMachine).max(MAX_PHONE_MACHINES) }),
+  /** Why the connection to another machine is about to close, sent sealed because a close carries only a code. */
+  z.object({ type: z.literal("gateway.machine.closed"), message: z.string().min(1).max(300) }),
 ]);
 export type ServerUpdate = z.infer<typeof ServerUpdate>;
 

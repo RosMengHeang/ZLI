@@ -1,36 +1,7 @@
 import { VISUAL_FRAME_URL } from "@zli-v2/contracts";
 import { useSyncExternalStore } from "react";
 
-/**
- * Pages shown in sandboxed frames. A frame never gets allow-same-origin, so its page runs in an opaque
- * origin and cannot reach the app; it talks to the chat only through postMessage, and the chat takes
- * nothing from it but a height.
- *
- * "shown": a page an agent asked to show with show_html. Its scripts run; it may load fonts and files
- *   from a few CDNs, and nothing else goes over the network.
- * "reply": an ```html block in a reply. The agent did not ask for it to run, so only ZLI's own sizing
- *   script runs there, by nonce.
- */
-export type FrameMode = "shown" | "reply";
-
-const CDNS = "https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com";
-
-export function framePolicy(mode: FrameMode, nonce: string): string {
-  const scripts = mode === "shown" ? `'unsafe-inline' ${CDNS}` : `'nonce-${nonce}'`;
-  const styles = mode === "shown" ? `'unsafe-inline' https://fonts.googleapis.com ${CDNS}` : "'unsafe-inline'";
-  const fonts = mode === "shown" ? `data: https://fonts.gstatic.com ${CDNS}` : "data:";
-  return [
-    "default-src 'none'",
-    `script-src ${scripts}`,
-    `style-src ${styles}`,
-    `font-src ${fonts}`,
-    "img-src data: blob:",
-    "media-src data: blob:",
-    "connect-src 'none'",
-    "form-action 'none'",
-    "base-uri 'none'",
-  ].join("; ");
-}
+export { type FrameMode, frameDocument, framePolicy } from "@zli-v2/client-runtime";
 
 /** The names show_html's description promises, each from one of ZLI's theme tokens. */
 const THEME_VARIABLES: ReadonlyArray<readonly [string, string]> = [
@@ -100,54 +71,6 @@ function currentTheme(): string {
 /** The frame theme, updated whenever the app's theme changes. */
 export function useFrameTheme(): string {
   return useSyncExternalStore(subscribeTheme, currentTheme, currentTheme);
-}
-
-/**
- * Sends the page's height to the chat as it changes, and takes theme updates from the chat, so a theme
- * change does not reload the page and lose what the person clicked.
- */
-const FRAME_SCRIPT = `(() => {
-  let queued = false;
-  const send = () => {
-    queued = false;
-    const body = document.body;
-    const height = Math.ceil(Math.max(document.documentElement.getBoundingClientRect().height, body ? body.scrollHeight : 0));
-    parent.postMessage({ zli: "height", height }, "*");
-  };
-  const queue = () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(send);
-  };
-  new ResizeObserver(queue).observe(document.documentElement);
-  addEventListener("DOMContentLoaded", () => document.body && new ResizeObserver(queue).observe(document.body));
-  addEventListener("load", queue);
-  addEventListener("message", (event) => {
-    const data = event.data;
-    if (event.source !== parent || !data || data.zli !== "theme" || typeof data.css !== "string") return;
-    const style = document.getElementById("zli-theme");
-    if (style) style.textContent = data.css;
-  });
-})();`;
-
-/** Shown pages sit on the chat itself; reply blocks keep the white page they were most likely written for. */
-const BASE_STYLE: Record<FrameMode, string> = {
-  shown:
-    "html { background: transparent; color: var(--foreground); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; } body { margin: 0; }",
-  reply: "html { background: #fff; color: #111; color-scheme: light; } body { margin: 8px; }",
-};
-
-/** The whole document a frame loads: policy first, so it holds before any of the page is parsed. */
-export function frameDocument(html: string, mode: FrameMode, theme: string, nonce: string): string {
-  return [
-    '<!doctype html><html><head><meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${framePolicy(mode, nonce)}">`,
-    `<style id="zli-theme">${theme.replaceAll("<", "")}</style>`,
-    `<style>${BASE_STYLE[mode]}</style>`,
-    `<script nonce="${nonce}">${FRAME_SCRIPT}</script>`,
-    "</head>",
-    html,
-  ].join("");
 }
 
 /**

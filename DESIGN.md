@@ -353,6 +353,19 @@ not cover, add it to the primitives instead of styling it locally.
 - Every panel starts with the same pane header: icon, title, context, then
   actions. Toolbars below it use the same height and control sizes.
 
+## The phone app
+
+ZLI Remote keeps the same ground: the canvas color, one card per group, the same
+type ramp shifted up for arm's length, mono for branches and paths, and tones only
+for process state. The Chats tab groups chats by what they need (Needs you,
+Working, then Done folded behind its count) instead of mirroring the sidebar's
+project tree; a folders view keeps that order for those who prefer it. Each chat
+says what its agent is doing on a second line, and rows carry no floating buttons:
+actions come from a swipe or a long press. Chats on the desktop's other machines
+list under an "On <machine>" heading and open through the desktop with the
+commands that machine accepts. In a chat the header is solid, and Approve and
+Reject sit side by side above the composer.
+
 ## Interaction
 
 - Every icon-only button has an accessible name and a tooltip. When an action
@@ -568,6 +581,25 @@ to the desktop over Wi-Fi and follows everything above, scaled for a thumb.
   to the newest message. Settings > Chat sets the text size (Small to
   Larger, previewed live), what Send does while an agent works, and whether
   tool steps start folded or listed.
+- A chat has one logo, its own agent's, in the list and in its header. The
+  agents that help it are a count ("2" beside a people icon), not more logos.
+- Links wear their site's icon. A link to a page the agent read is a small
+  numbered chip that matches the Sources list under the reply. Steps show
+  the same sites as chips. A changed file's name opens its diff.
+- Opened steps read as on the desktop: lookups fold into "Explored 3 files",
+  an edit names its file with its line totals, and a command opens to its
+  output in a well. Only a failed step takes red.
+- Pictures keep their shape instead of being cropped. A tap opens the
+  message's pictures on black in every theme: pinch or double tap zooms at
+  the fingers, a swipe sideways turns to the next, a pull up or down closes,
+  and a tap hides the bar. A video shows its first frame with a round play
+  button, then plays in place with the system's controls.
+- Code has the theme's syntax colors and folds past 28 lines. HTML and SVG
+  have a Preview and Code switch. A page an agent made stands in the chat up
+  to 460pt; dragging it moves the chat, and its corner button opens it full
+  screen.
+- The last reply has Regenerate beside Copy. Each of the person's messages
+  has Copy and Edit under it; Edit puts the words back in the composer.
 - The composer is one tall box: the text across the full width, then a row
   with + for photos, a rule, one Model chip, and Send at the end. While the
   agent works and nothing is typed, Send's place holds one red Stop; once

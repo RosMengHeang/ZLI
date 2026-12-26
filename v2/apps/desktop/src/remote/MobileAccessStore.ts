@@ -43,6 +43,8 @@ const StoredSettings = z.object({
   desktopKey: z.string().min(1).max(4_000).optional(),
   devices: z.array(StoredDevice).max(100).default([]),
   previewTunnel: z.boolean().default(true),
+  /** Whether phones see chats on the desktop's other machines. Off until the person asks for it. */
+  otherMachines: z.boolean().default(false),
   relay: z
     .object({ enabled: z.boolean().default(false), remoteTerminalInput: z.boolean().default(false) })
     .default({ enabled: false, remoteTerminalInput: false }),
@@ -57,7 +59,7 @@ const RELAY_SECRET_BYTES = 32;
 const RELAY_OFF: RelaySettings = { enabled: false, remoteTerminalInput: false };
 
 function emptySettings(): StoredSettings {
-  return { enabled: false, devices: [], previewTunnel: true, relay: { ...RELAY_OFF } };
+  return { enabled: false, devices: [], previewTunnel: true, otherMachines: false, relay: { ...RELAY_OFF } };
 }
 
 /**
@@ -159,6 +161,15 @@ export class MobileAccessStore {
   async setPreviewTunnel(enabled: boolean): Promise<void> {
     if (this.#settings.previewTunnel === enabled) return;
     await this.#save({ ...this.#settings, previewTunnel: enabled });
+  }
+
+  get otherMachines(): boolean {
+    return this.#settings.otherMachines;
+  }
+
+  async setOtherMachines(enabled: boolean): Promise<void> {
+    if (this.#settings.otherMachines === enabled) return;
+    await this.#save({ ...this.#settings, otherMachines: enabled });
   }
 
   get relay(): RelaySettings {

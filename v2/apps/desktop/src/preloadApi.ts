@@ -67,6 +67,9 @@ import {
   MoveArrival,
   OpenInApp,
   OpenInRequest,
+  PhoneRunAction,
+  type PhoneRunAnswer,
+  type PhoneRunGroup,
   RpcRequest,
   RpcResponse,
   RunPreviewReloadInput,
@@ -614,6 +617,8 @@ export function createPreloadApi(
         MobileAccessStatus.parse(
           await ipc.invoke("zli:remote:set-remote-terminal-input", { enabled: enabled === true }),
         ),
+      setOtherMachines: async (enabled: boolean) =>
+        MobileAccessStatus.parse(await ipc.invoke("zli:remote:set-other-machines", { enabled: enabled === true })),
       setPreviewTunnel: async (enabled: boolean) =>
         MobileAccessStatus.parse(await ipc.invoke("zli:remote:set-preview-tunnel", { enabled: enabled === true })),
       /** Dials the relay again, for example after another PC took the room. */
@@ -648,6 +653,40 @@ export function createPreloadApi(
         const data = await ipc.invoke("zli:switches:read-file", { threadId, path });
         return typeof data === "string" ? data : undefined;
       },
+    },
+    /** Best-of runs: the window starts, lists and keeps them, and phones ask for them through the main process. */
+    phoneRuns: {
+      publish: async (groups: PhoneRunGroup[]) => {
+        await ipc.invoke("zli:runs:publish", { groups });
+      },
+      /** Whether a phone lists the runs, now and each time that changes. */
+      onFollow: (listener: (following: boolean) => void) => {
+        let live = true;
+        const stop = ipc.on("zli:runs:follow", (_event, value) => {
+          live = false;
+          listener(value === true);
+        });
+        void ipc.invoke("zli:runs:following").then(
+          (value) => {
+            // A change that arrived meanwhile is newer than this answer.
+            if (live) listener(value === true);
+          },
+          () => undefined,
+        );
+        return () => {
+          live = false;
+          stop();
+        };
+      },
+      onRequest: (listener: (action: PhoneRunAction) => PhoneRunAnswer | Promise<PhoneRunAnswer>) =>
+        ipc.on("zli:runs:request", (_event, value) => {
+          const { requestId, action } = (value ?? {}) as { requestId?: unknown; action?: unknown };
+          const parsed = PhoneRunAction.safeParse(action);
+          if (typeof requestId !== "number" || !parsed.success) return;
+          void Promise.resolve(listener(parsed.data)).then((answer) =>
+            ipc.invoke("zli:runs:answer", { requestId, answer }),
+          );
+        }),
     },
     agentReach: {
       /** The open question whether agents may reach other projects, if an agent is waiting on one. */
@@ -885,6 +924,7 @@ export function createFrameBridge<
   const {
     updates: _updates,
     chatSwitches: _chatSwitches,
+    phoneRuns: _phoneRuns,
     previews: _previews,
     security: _security,
     notifications: _notifications,

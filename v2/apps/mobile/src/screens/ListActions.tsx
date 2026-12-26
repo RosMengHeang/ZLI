@@ -3,7 +3,7 @@ import { AgentName, MAX_AGENT_NAME_LENGTH } from "@zli-v2/contracts";
 import { type ReactNode, useState } from "react";
 import { Alert, Platform, StyleSheet, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useMachine } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { usePrefs } from "../PrefsContext.js";
 import { space } from "../theme.js";
@@ -26,6 +26,7 @@ function shellName(terminal: TerminalProjection): string {
  */
 export function useListActions(onError: (message: string | undefined) => void) {
   const link = useLink();
+  const machine = useMachine();
   const { prefs, setPref } = usePrefs();
   const [menu, setMenu] = useState<Target>();
   const [renaming, setRenaming] = useState<Extract<Target, { kind: "agent" }>>();
@@ -69,15 +70,19 @@ export function useListActions(onError: (message: string | undefined) => void) {
 
   const stopAgent = (target: Extract<Target, { kind: "agent" }>) => {
     setMenu(undefined);
-    Alert.alert(`Stop ${target.name}?`, "The agent's process ends on the desktop. The conversation stays.", [
-      { text: "Keep running", style: "cancel" },
-      {
-        text: "Stop agent",
-        style: "destructive",
-        onPress: () =>
-          void run({ type: "thread.stop", threadId: target.thread.threadId }, "The agent could not be stopped."),
-      },
-    ]);
+    Alert.alert(
+      `Stop ${target.name}?`,
+      `The agent's process ends on ${machine?.name ?? "the desktop"}. The conversation stays.`,
+      [
+        { text: "Keep running", style: "cancel" },
+        {
+          text: "Stop agent",
+          style: "destructive",
+          onPress: () =>
+            void run({ type: "thread.stop", threadId: target.thread.threadId }, "The agent could not be stopped."),
+        },
+      ],
+    );
   };
 
   const removeAgent = (target: Extract<Target, { kind: "agent" }>) => {
@@ -128,6 +133,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
     const target = { kind: "agent", thread, name, providerName } as const;
     const live = thread.status !== "stopped" && thread.status !== "failed";
     const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
+    if (machine) return live ? [{ label: "Stop", icon: "stop", onPress: () => stopAgent(target) }] : [];
     const markedDone = prefs.doneThreads.includes(thread.threadId);
     return [
       ...(!busy && markedDone
@@ -245,6 +251,8 @@ export function useListActions(onError: (message: string | undefined) => void) {
     sheets,
   };
 }
+
+export type ListActions = ReturnType<typeof useListActions>;
 
 const local = StyleSheet.create({
   form: { gap: space.md, paddingHorizontal: space.md, paddingBottom: space.xs },

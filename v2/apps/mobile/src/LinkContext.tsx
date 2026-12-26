@@ -1,4 +1,5 @@
 import type { RuntimeProjection } from "@zli-v2/contracts";
+import type { PhoneMachine } from "@zli-v2/remote-protocol";
 import { createContext, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 
@@ -7,6 +8,7 @@ import { openDemoSession } from "./lib/demoDesktop.js";
 import { type LinkSnapshot, RemoteLink } from "./lib/link.js";
 import { liveStatus } from "./lib/liveStatus.js";
 import type { StoredPairing } from "./lib/pairingRecord.js";
+import { liveLine, QuietFeed } from "./lib/quietFeed.js";
 import { liveDisplay } from "./liveDisplay.js";
 import { createSocket, newId, random, savePairing } from "./platform.js";
 import { pushRegistration } from "./push.js";
@@ -63,6 +65,67 @@ export function LinkProvider({ pairing, children }: { pairing: StoredPairing; ch
   return <LinkContext.Provider value={link}>{children}</LinkContext.Provider>;
 }
 
+export type Machine = { readonly id: string; readonly name: string };
+
+const MachineContext = createContext<Machine | undefined>(undefined);
+
+/**
+ * Points everything inside at another machine's chats, reached through the desktop. The connection lasts as long as
+ * the screen does. It saves no pairing and sends no push token; those belong to the main one.
+ */
+export function MachineLinkProvider({
+  machineId,
+  name,
+  children,
+}: {
+  machineId: string;
+  name: string;
+  children: ReactNode;
+}) {
+  const main = useLink();
+  const [link] = useState(
+    () =>
+      new RemoteLink({
+        pairing: main.getSnapshot().pairing,
+        machineId,
+        random,
+        createSocket,
+        newId,
+        ...(demoMode ? { openSession: openDemoSession } : {}),
+      }),
+  );
+  const [machine] = useState<Machine>({ id: machineId, name });
+
+  useEffect(() => {
+    if (AppState.currentState !== "background") link.start();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") link.start();
+      else if (state === "background") link.pause();
+    });
+    return () => {
+      subscription.remove();
+      link.pause();
+    };
+  }, [link]);
+
+  return (
+    <MachineContext.Provider value={machine}>
+      <LinkContext.Provider value={link}>{children}</LinkContext.Provider>
+    </MachineContext.Provider>
+  );
+}
+
+/** The other machine this screen's chat runs on, or undefined for the desktop's own chats. */
+export function useMachine(): Machine | undefined {
+  return useContext(MachineContext);
+}
+
+/** Other machines and their chats, for the chat list. The same list until one of them changes. */
+export function useMachines(): readonly PhoneMachine[] | undefined {
+  const link = useLink();
+  return useSyncExternalStore(link.subscribe, link.getMachines);
+}
+
 export function useLink(): RemoteLink {
   const link = useContext(LinkContext);
   if (!link) throw new Error("useLink needs a LinkProvider");
@@ -82,23 +145,41 @@ export function useLinkStatus(): Pick<LinkSnapshot, "state" | "pairing"> {
   return { state, pairing };
 }
 
-const quiet = new WeakMap<RemoteLink, { seen: RuntimeProjection | undefined; kept: RuntimeProjection | undefined }>();
-
-/** The parts that change many times a second while an agent works, and that no list of chats shows. */
-const CHATTER = new Set(["messages", "activities", "lastSequence"]);
-
-function quietProjection(link: RemoteLink): RuntimeProjection | undefined {
-  const now = link.getSnapshot().projection;
-  const known = quiet.get(link);
-  if (known && known.seen === now) return known.kept;
-  const kept = known?.kept && now && sameLists(known.kept, now) ? known.kept : now;
-  quiet.set(link, { seen: now, kept });
-  return kept;
+/** The best-of runs the desktop shows. The same list until one of them changes. */
+export function useRunGroups(): LinkSnapshot["runs"] {
+  const link = useLink();
+  return useSyncExternalStore(link.subscribe, () => link.getSnapshot().runs);
 }
 
-function sameLists(before: RuntimeProjection, after: RuntimeProjection): boolean {
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof RuntimeProjection>;
-  return [...keys].every((key) => CHATTER.has(key) || before[key] === after[key]);
+const quiet = new WeakMap<RemoteLink, { feed: QuietFeed; shown: LinkSnapshot | undefined }>();
+
+function quietOf(link: RemoteLink) {
+  let known = quiet.get(link);
+  if (!known) {
+    known = { feed: new QuietFeed(), shown: undefined };
+    quiet.set(link, known);
+  }
+  return known;
+}
+
+/** The projection as lists see it, see `useQuietProjection`. */
+export function quietProjection(link: RemoteLink): RuntimeProjection | undefined {
+  return quietOf(link).feed.read(link.getSnapshot().projection);
+}
+
+function quietSnapshot(link: RemoteLink): LinkSnapshot {
+  const known = quietOf(link);
+  const next = { ...link.getSnapshot(), projection: quietProjection(link) };
+  const { shown } = known;
+  const same = shown && (Object.keys(next) as (keyof LinkSnapshot)[]).every((key) => shown[key] === next[key]);
+  if (!same) known.shown = next;
+  return known.shown ?? next;
+}
+
+/** `useLinkSnapshot` for a screen that shows no chat being written: it redraws only when something it lists changes. */
+export function useQuietSnapshot(): LinkSnapshot {
+  const link = useLink();
+  return useSyncExternalStore(link.subscribe, () => quietSnapshot(link));
 }
 
 /**
@@ -110,9 +191,15 @@ export function useQuietProjection(): RuntimeProjection | undefined {
   return useSyncExternalStore(link.subscribe, () => quietProjection(link));
 }
 
+/** What one working agent does right now. Redraws only the row it is in, and only when the words change. */
+export function useLiveLine(threadId: string): string | undefined {
+  const link = useLink();
+  return useSyncExternalStore(link.subscribe, () => liveLine(link.getSnapshot().projection, threadId));
+}
+
 /** "Connected", or what the link is doing instead, for headers. Counts down while offline. */
 export function useConnectionLabel(): string {
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const [now, setNow] = useState(Date.now);
   const offline = snapshot.state.kind === "offline";
   useEffect(() => {

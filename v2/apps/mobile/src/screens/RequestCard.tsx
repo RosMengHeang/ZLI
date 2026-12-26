@@ -1,4 +1,4 @@
-import { describeApproval, describeQuestions, type InputQuestion } from "@zli-v2/client-runtime";
+import { describeApproval, describeQuestions, type InputQuestion, type RequestChoice } from "@zli-v2/client-runtime";
 import type { ThreadRequestProjection } from "@zli-v2/contracts";
 import { useMemo, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
@@ -85,7 +85,22 @@ function Approval({
 }) {
   const palette = usePalette();
   const view = useMemo(() => describeApproval(provider, request.payload), [provider, request.payload]);
-  const sideBySide = view.choices.length === 2;
+  const [widerOpen, setWiderOpen] = useState(false);
+  const once = view.choices.filter((choice) => !choice.wider);
+  const refuse = once.find((choice) => !choice.allows);
+  const allow = once.find((choice) => choice.allows);
+  // One plain no and one plain yes answer most requests, so they sit together and the rest wait behind a tap.
+  const pair = refuse && allow && once.length === 2 ? [refuse, allow] : undefined;
+  const rest = pair ? view.choices.filter((choice) => choice.wider) : view.choices;
+  const button = (choice: RequestChoice) => (
+    <Button
+      label={choice.label}
+      variant={choice.tone}
+      busy={busy === choice.key}
+      disabled={busy !== undefined && busy !== choice.key}
+      onPress={() => onChoose(choice.key, choice.decision)}
+    />
+  );
   return (
     <View style={local.content}>
       <Text accessibilityRole="header" style={[local.title, { color: palette.text }]}>
@@ -112,19 +127,37 @@ function Approval({
           Nothing more came with this request. Check the last step in the chat before you answer.
         </Text>
       ) : null}
-      <View style={sideBySide ? local.choicesRow : local.choices}>
-        {view.choices.map((choice) => (
-          <View key={choice.key} style={sideBySide ? local.choiceFlex : null}>
-            <Button
-              label={choice.label}
-              variant={choice.tone}
-              busy={busy === choice.key}
-              disabled={busy !== undefined && busy !== choice.key}
-              onPress={() => onChoose(choice.key, choice.decision)}
-            />
-          </View>
-        ))}
-      </View>
+      {pair ? (
+        <View style={local.choicesRow}>
+          {pair.map((choice) => (
+            <View key={choice.key} style={local.choiceFlex}>
+              {button(choice)}
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {pair && rest.length > 0 ? (
+        <Tappable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: widerOpen }}
+          onPress={() => setWiderOpen((open) => !open)}
+          focusRadius={radius.sm}
+          style={({ pressed }) => [local.more, pressed ? { opacity: 0.6 } : null]}
+        >
+          <Text style={[local.moreText, { color: palette.muted }]}>{widerOpen ? "Fewer choices" : "More choices"}</Text>
+          <Icon name={widerOpen ? "chevronUp" : "chevronDown"} size={14} color={palette.muted} />
+        </Tappable>
+      ) : null}
+      {rest.length > 0 && (!pair || widerOpen) ? (
+        <View style={local.choices}>
+          {rest.map((choice) => (
+            <View key={choice.key} style={local.wider}>
+              {button(choice)}
+              {choice.detail ? <Text style={[local.widerText, { color: palette.muted }]}>{choice.detail}</Text> : null}
+            </View>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -373,7 +406,11 @@ const local = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   code: { fontFamily: mono, ...type.meta, lineHeight: 19 },
-  choices: { gap: space.sm, paddingTop: 2 },
+  choices: { gap: space.md, paddingTop: 2 },
+  wider: { gap: space.xs },
+  widerText: { ...type.caption, textAlign: "center" },
+  more: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs, minHeight: TAP },
+  moreText: { ...type.footnote, fontWeight: "500" },
   stepMeta: { alignItems: "flex-end", gap: 3 },
   stepCount: { ...type.caption, fontWeight: "600", fontVariant: ["tabular-nums"] },
   stepDots: { flexDirection: "row", alignItems: "center", gap: 5 },

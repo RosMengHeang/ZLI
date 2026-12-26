@@ -39,12 +39,12 @@ export function providerName(provider: string, providers: readonly ProviderDisco
   return providers?.find((entry) => entry.provider === provider)?.displayName ?? provider;
 }
 
-/** The name the person gave the agent, or its provider's name, as the desktop shows it. */
+/** The name the person gave the agent, the title ZLI gave its chat, or its provider's name. */
 export function agentTitle(
-  thread: Pick<ThreadProjection, "name" | "provider">,
+  thread: Pick<ThreadProjection, "name" | "chatTitle" | "provider">,
   providers: readonly ProviderDiscovery[] | undefined,
 ): string {
-  return thread.name?.trim() || providerName(thread.provider, providers);
+  return thread.name?.trim() || thread.chatTitle || providerName(thread.provider, providers);
 }
 
 /** Where a buddy's hidden chat shows, and who to name: the buddy, or the buddy and its group. */

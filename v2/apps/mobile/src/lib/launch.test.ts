@@ -2,7 +2,7 @@ import type { RpcResponse, RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { ids, sampleProjection } from "./fixtures.js";
-import { launchAgent, sendCommand } from "./launch.js";
+import { launchAgent, sendCommand, waitForProject } from "./launch.js";
 import type { LinkSnapshot } from "./link.js";
 
 function fakeLink(projection: RuntimeProjection, answer: (command: { type: string }) => RpcResponse | Error) {
@@ -206,5 +206,23 @@ describe("launchAgent", () => {
       ),
     ).resolves.toEqual({ error: "Choose a branch name for the new worktree." });
     expect(fake.sent).toEqual([]);
+  });
+});
+
+describe("waitForProject", () => {
+  it("finds the project at once, as it arrives, or not at all", async () => {
+    const projection = sampleProjection();
+    const project = projection.projects[0];
+    if (!project) throw new Error("fixture has a project");
+    const known = fakeLink(projection, () => accepted);
+    await expect(waitForProject(known.link, project.projectId)).resolves.toBe(project);
+
+    const added = fakeLink({ ...projection, projects: [] }, () => accepted);
+    const waiting = waitForProject(added.link, project.projectId);
+    added.publish(projection);
+    await expect(waiting).resolves.toBe(project);
+
+    const missing = fakeLink({ ...projection, projects: [] }, () => accepted);
+    await expect(waitForProject(missing.link, project.projectId, 20)).resolves.toBeUndefined();
   });
 });

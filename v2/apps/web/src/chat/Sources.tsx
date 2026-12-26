@@ -1,4 +1,4 @@
-import type { ThreadActivityProjection, ThreadActivitySource } from "@zli-v2/contracts";
+import { type Citation, hostOf, isPrivateHost, type Source } from "@zli-v2/client-runtime";
 import { createContext, useCallback, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -9,70 +9,22 @@ import { useAnchoredPlacement } from "../ui/anchoredPopup.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Icon } from "../ui/Icon.js";
 
-export type Source = ThreadActivitySource;
-
-/** A source the reply links to, numbered in the order the turn found it. */
-export type Citation = Source & { number: number; host: string };
-
-/** The site a page is on, without the "www." most sites put in front. */
-export function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./u, "");
-  } catch {
-    return url;
-  }
-}
-
-/** A pull request or issue on GitHub, Gitea, Bitbucket or GitLab, whatever part of its page the address is for. */
-const REQUEST_PATH =
-  /^\/[^/]+\/(?:[^/]+\/)*?[^/]+\/(?:-\/)?(pull|pulls|pull-requests|merge_requests|issues)\/(\d+)(?:\/|$)/u;
-
-/** What a bare address reads as: "PR #255" for a pull request, the whole address for anything else. */
-export function linkLabel(url: string): string {
-  const match = URL.canParse(url) ? REQUEST_PATH.exec(new URL(url).pathname) : null;
-  if (!match) return url;
-  if (match[1] === "issues") return `Issue #${match[2]}`;
-  return match[1] === "merge_requests" ? `MR !${match[2]}` : `PR #${match[2]}`;
-}
+export {
+  type Citation,
+  citationsFor,
+  hostOf,
+  isPrivateHost,
+  linkLabel,
+  type Source,
+  sourceKey,
+  turnSources,
+} from "@zli-v2/client-runtime";
 
 /** Sites whose logo ZLI has. GitHub's own icon is black and would vanish on a dark theme. */
 const SITE_LOGOS: ReadonlyMap<string, string> = new Map([
   ["github.com", "github"],
   ["gitlab.com", "gitlab"],
 ]);
-
-/** One form of an address for matching a reply's link to a source: no fragment, no trailing slash. */
-export function sourceKey(url: string): string {
-  try {
-    const parsed = new URL(url);
-    parsed.hash = "";
-    return parsed.toString().replace(/\/$/u, "");
-  } catch {
-    return url.replace(/#.*$/u, "").replace(/\/$/u, "");
-  }
-}
-
-/** Every page a turn's web steps looked at, each once, in the order they came up. */
-export function turnSources(activities: readonly ThreadActivityProjection[]): Source[] {
-  const seen = new Set<string>();
-  const sources: Source[] = [];
-  for (const activity of activities) {
-    if (activity.kind !== "web") continue;
-    for (const source of activity.urls ?? []) {
-      const key = sourceKey(source.url);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      sources.push(source);
-    }
-  }
-  return sources;
-}
-
-export function citationsFor(sources: readonly Source[]): ReadonlyMap<string, Citation> {
-  return new Map(
-    sources.map((source, index) => [sourceKey(source.url), { ...source, number: index + 1, host: hostOf(source.url) }]),
-  );
-}
 
 /** The sources of the turn a reply belongs to, so its links to them read as citations. */
 export const CitationContext = createContext<ReadonlyMap<string, Citation> | undefined>(undefined);
@@ -86,16 +38,6 @@ export function useOpenWebLink(): (href: string) => void {
       else window.open(href, "_blank", "noopener,noreferrer");
     },
     [bridge],
-  );
-}
-
-/** A host only this computer or network knows. Its name is never sent to the icon service. */
-export function isPrivateHost(host: string): boolean {
-  return (
-    !host.includes(".") ||
-    host.includes(":") ||
-    /^[\d.]+$/u.test(host) ||
-    /\.(?:local|localhost|internal|intranet|corp|home|lan|test|arpa)$/iu.test(host)
   );
 }
 

@@ -13,7 +13,7 @@ import { useState } from "react";
 import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { BUDDY_HEX } from "../lib/buddies.js";
 import { BUDDY_ACCESS, freeColor, freeLook, QUALITY_LEVELS } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
@@ -31,7 +31,7 @@ import { PixelBuddy } from "../ui/PixelBuddy.js";
 export function NewBuddyScreen() {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const team = (snapshot.projection?.buddies ?? []).filter((buddy) => !buddy.archived);

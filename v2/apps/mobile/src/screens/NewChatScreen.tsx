@@ -13,10 +13,10 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { type BranchTarget, branchChoices, filterBranches } from "../lib/branches.js";
-import { type LaunchStep, launchAgent, type Placement, sendCommand } from "../lib/launch.js";
+import { type LaunchStep, launchAgent, type Placement, sendCommand, waitForProject } from "../lib/launch.js";
 import {
   branchSuffix,
   checkoutWorktree,
@@ -53,7 +53,11 @@ type BranchRead =
   | { kind: "loaded"; result: GitBranchesResult }
   | { kind: "failed"; message: string };
 
-const stepLabels: Record<LaunchStep, string> = {
+/** What the desktop calls a chat outside every project. */
+const NO_PROJECT = "No project";
+
+const stepLabels: Record<LaunchStep | "opening-folder", string> = {
+  "opening-folder": "Opening the folder for chats without a project",
   "creating-worktree": "Making the worktree",
   "starting-agent": "Starting the agent",
 };
@@ -66,7 +70,7 @@ const stepLabels: Record<LaunchStep, string> = {
 export function NewChatScreen({ projectId }: { projectId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const chatText = useChatText();
   const insets = useSafeAreaInsets();
@@ -76,6 +80,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   const projects = projection?.projects ?? [];
 
   const [chosenProject, setChosenProject] = useState(projectId);
+  const [withoutProject, setWithoutProject] = useState(false);
   const [chosenTarget, setTarget] = useState<Target>();
   const [typedBranch, setBranch] = useState<string>();
   const suffix = useMemo(branchSuffix, []);
@@ -89,7 +94,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   const [sheet, setSheet] = useState<SheetKind>();
   const [query, setQuery] = useState("");
   const [branches, setBranches] = useState<Record<string, BranchRead>>({});
-  const [step, setStep] = useState<LaunchStep>();
+  const [step, setStep] = useState<LaunchStep | "opening-folder">();
   const [error, setError] = useState<string>();
   const drafts = usePhotoDrafts(setError);
   const clipboardImage = useClipboardImage(focused);
@@ -97,7 +102,11 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   useEffect(() => () => waiting.current?.abort(), []);
 
   // The project list can arrive after the screen opens, so an unpicked project follows the first one.
-  const project = projects.find((candidate) => candidate.projectId === chosenProject) ?? projects[0];
+  const canScratch = snapshot.capabilities.scratch;
+  const noProject = canScratch && (withoutProject || projects.length === 0);
+  const project = noProject
+    ? undefined
+    : (projects.find((candidate) => candidate.projectId === chosenProject) ?? projects[0]);
   const worktrees = project && projection ? readyWorktrees(projection, project) : [];
   const checkout = project && projection ? checkoutWorktree(projection, project) : undefined;
   const noGit = project?.git === false;
@@ -152,9 +161,8 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
         );
 
   // Without a pick, the chat works in the project folder when there is one, else on a new branch.
-  const target: Target = noGit
-    ? { kind: "checkout" }
-    : (chosenTarget ?? (checkout ? { kind: "checkout" } : { kind: "new" }));
+  const target: Target =
+    noGit || noProject ? { kind: "checkout" } : (chosenTarget ?? (checkout ? { kind: "checkout" } : { kind: "new" }));
   const defaultBranch = read?.kind === "loaded" ? read.result.defaultBranch : undefined;
   const newBranch = typedBranch ?? suggestedBranch(choice?.provider, () => suffix);
   const branchView = describeTarget(target, {
@@ -167,14 +175,16 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
 
   const online = snapshot.state.kind === "online";
   const starting = step !== undefined;
+  const canPick = projects.length + (canScratch ? 1 : 0) > 1;
   const hasPhotos = drafts.photos.length > 0;
-  const missing = !project
-    ? "Add a project on the desktop to start a chat."
-    : !providerEntry
-      ? "Install an agent on the desktop to start a chat."
-      : target.kind === "new" && !safeBranchName(newBranch)
-        ? "Name the new branch."
-        : undefined;
+  const missing =
+    !project && !noProject
+      ? "Add a project on the desktop to start a chat."
+      : !providerEntry
+        ? "Install an agent on the desktop to start a chat."
+        : target.kind === "new" && !safeBranchName(newBranch)
+          ? "Name the new branch."
+          : undefined;
   const canSend = online && !starting && !missing && (draft.trim().length > 0 || hasPhotos) && !drafts.attaching;
 
   const openBranches = () => {
@@ -184,7 +194,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   };
 
   const send = async () => {
-    if (!project || !providerEntry || !choice) return;
+    if (!(project || noProject) || !providerEntry || !choice) return;
     const text = draft.trim() || "Look at these photos.";
     const placement: Placement =
       target.kind === "new"
@@ -197,9 +207,21 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
     const controller = new AbortController();
     waiting.current = controller;
     setError(undefined);
+    let place = project;
+    if (!place) {
+      setStep("opening-folder");
+      const answer = await link.ensureScratch();
+      place = "projectId" in answer ? await waitForProject(link, answer.projectId) : undefined;
+      if (controller.signal.aborted) return;
+      if (!place) {
+        setStep(undefined);
+        setError("error" in answer ? answer.error : "The desktop did not open the folder for this chat. Try again.");
+        return;
+      }
+    }
     const outcome = await launchAgent(
       link,
-      { project, placement, provider: providerEntry.provider, model: choice.model, permissionMode },
+      { project: place, placement, provider: providerEntry.provider, model: choice.model, permissionMode },
       newId,
       setStep,
       controller.signal,
@@ -242,7 +264,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
           <>
             <IconButton
               icon="folder"
-              label={`Project, ${project?.name ?? "none"}`}
+              label={`Project, ${project?.name ?? (noProject ? NO_PROJECT : "none")}`}
               variant="plain"
               disabled={projects.length === 0 || starting}
               onPress={() => setSheet("project")}
@@ -259,14 +281,16 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
       />
       <ConnectionBanner />
       <ScrollView contentContainerStyle={local.content} keyboardShouldPersistTaps="handled">
-        {project ? (
+        {project || noProject ? (
           <View style={local.intro}>
-            <Text style={[local.introTitle, { color: palette.text }]}>What should we build in</Text>
+            <Text style={[local.introTitle, { color: palette.text }]}>
+              {project ? "What should we build in" : "What do you need?"}
+            </Text>
             <Tappable
               accessibilityRole="button"
-              accessibilityLabel={`Project, ${project.name}`}
+              accessibilityLabel={`Project, ${project?.name ?? NO_PROJECT}`}
               accessibilityHint="Picks another project"
-              disabled={starting || projects.length < 2}
+              disabled={starting || !canPick}
               onPress={() => setSheet("project")}
               focusRadius={radius.round}
               style={({ pressed }) => [
@@ -278,13 +302,19 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
                 <Icon name="folder" size={16} color={palette.text} />
               </View>
               <Text style={[local.projectName, { color: palette.text }]} numberOfLines={1}>
-                {project.name}
+                {project?.name ?? NO_PROJECT}
               </Text>
-              {projects.length > 1 ? <Icon name="chevronDown" size={16} color={palette.muted} /> : null}
+              {canPick ? <Icon name="chevronDown" size={16} color={palette.muted} /> : null}
             </Tappable>
-            <Text style={[local.projectPath, { color: palette.dim }]} numberOfLines={1}>
-              {project.path}
-            </Text>
+            {project ? (
+              <Text style={[local.projectPath, { color: palette.dim }]} numberOfLines={1}>
+                {project.path}
+              </Text>
+            ) : (
+              <Text style={[local.noProject, { color: palette.muted }]}>
+                {`The agent works in a folder ZLI keeps on ${snapshot.pairing.desktopName}, away from your code.`}
+              </Text>
+            )}
           </View>
         ) : (
           <EmptyState
@@ -324,7 +354,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
             {noGit ? null : <Icon name="chevronRight" size={14} color={palette.dim} />}
           </Tappable>
         ) : null}
-        {missing && project && !starting ? (
+        {missing && (project || noProject) && !starting ? (
           <Text style={[local.status, local.statusText, { color: palette.muted }]}>{missing}</Text>
         ) : null}
         <View
@@ -385,6 +415,19 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
 
       <Sheet visible={sheet === "project"} title="Project" onClose={close}>
         <ScrollView style={{ maxHeight: height * 0.6 }}>
+          {canScratch ? (
+            <SheetOption
+              icon="message"
+              label={NO_PROJECT}
+              description="A question or a small task, away from your code"
+              checked={noProject}
+              onPress={() => {
+                setWithoutProject(true);
+                setTarget(undefined);
+                close();
+              }}
+            />
+          ) : null}
           {projects.map((candidate) => (
             <SheetOption
               key={candidate.projectId}
@@ -393,6 +436,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
               description={candidate.path}
               checked={candidate.projectId === project?.projectId}
               onPress={() => {
+                setWithoutProject(false);
                 setChosenProject(candidate.projectId);
                 setTarget(undefined);
                 close();
@@ -559,6 +603,7 @@ const local = StyleSheet.create({
   },
   projectTile: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
   projectName: { ...type.headline, fontWeight: "600", flexShrink: 1 },
+  noProject: { ...type.meta, textAlign: "center" },
   projectPath: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, maxWidth: "100%" },
   where: {
     flexDirection: "row",

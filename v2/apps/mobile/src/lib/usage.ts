@@ -1,6 +1,7 @@
 import type { PlanLimitReading, PlanLimitsResult, PlanLimitWindow, UsageRange, UsageReport } from "@zli-v2/contracts";
 
 import type { RemoteLink } from "./link.js";
+import { groupBy } from "./listIndex.js";
 import type { Tone } from "./views.js";
 
 export type Read<T> = { kind: "loaded"; value: T } | { kind: "failed"; message: string };
@@ -43,6 +44,19 @@ export function windowLabel(window: Pick<PlanLimitWindow, "durationMinutes" | "s
               : undefined;
   if (length && window.scope) return `${length} · ${window.scope}`;
   return length ?? window.scope ?? "Plan";
+}
+
+/** A plan's own windows, then one group per pool it falls back to, such as Droid Core, shortest window first. */
+export function windowGroups(windows: readonly PlanLimitWindow[]): { title?: string; windows: PlanLimitWindow[] }[] {
+  const pools = groupBy(windows, (window) => (window.kind === "fallback" ? window.scope : undefined));
+  const own = windows.filter((window) => window.kind !== "fallback" || !window.scope);
+  return [
+    ...(own.length > 0 ? [{ windows: own }] : []),
+    ...[...pools].map(([title, pool]) => ({
+      title,
+      windows: pool.sort((left, right) => (left.durationMinutes ?? 0) - (right.durationMinutes ?? 0)),
+    })),
+  ];
 }
 
 /** Green with room to spare, amber close to the limit, red at it. */

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
   type FileChangeStatus,
@@ -21,6 +21,9 @@ import {
   MAX_PREVIEW_FILE_BYTES,
   MAX_SEARCH_RESULTS,
   previewMimeType,
+  VIDEO_CHUNK_BYTES,
+  type VideoChunkResult,
+  videoMimeType,
   WorktreeFilePath,
   withoutPrivateEnv,
 } from "@zli-v2/contracts";
@@ -295,6 +298,51 @@ export class FileService {
     const mimeType = previewMimeType(path);
     if (!mimeType?.startsWith("image/")) throw new FileServiceError(`ZLI shows image files only: ${path}`);
     if (!isAbsolute(path)) throw new FileServiceError(`Not an absolute path: ${path}`);
+    const target = await this.resolveShown(root, path, tempRoot);
+    if (!target) {
+      throw new FileServiceError("ZLI shows images from the worktree, the temp folder, or Droid's screenshots only.");
+    }
+    // The real file must be an image too, not a link named .png that points at something else.
+    if (!previewMimeType(target)?.startsWith("image/"))
+      throw new FileServiceError(`ZLI shows image files only: ${path}`);
+    const info = await stat(target);
+    if (info.isDirectory()) throw new FileServiceError(`That path is a folder: ${path}`);
+    if (info.size > MAX_PREVIEW_FILE_BYTES) {
+      throw new FileServiceError(`${path} is too large to preview. ZLI previews files up to 10 MB.`);
+    }
+    const bytes = await readFile(target);
+    return { path, size: bytes.length, version: sha256(bytes), mimeType, dataBase64: bytes.toString("base64") };
+  }
+
+  /** Reads one part of a video an agent named in its reply, from the same folders as readImage. */
+  async readVideo(root: string, path: string, offset: number, tempRoot: string = tmpdir()): Promise<VideoChunkResult> {
+    const target = await this.resolveShown(root, resolve(root, path), tempRoot);
+    if (!target) {
+      throw new FileServiceError("ZLI plays videos from the worktree, the temp folder, or Droid's recordings only.");
+    }
+    // Checked on the real file, so a link named .mp4 cannot point at something else.
+    const mimeType = videoMimeType(target);
+    if (!mimeType) throw new FileServiceError(`ZLI plays video files only: ${path}`);
+    const file = await open(target, "r");
+    try {
+      const info = await file.stat();
+      if (!info.isFile()) throw new FileServiceError(`That path is a folder: ${path}`);
+      const part = Buffer.alloc(Math.max(0, Math.min(VIDEO_CHUNK_BYTES, info.size - offset)));
+      const { bytesRead } = await file.read(part, 0, part.length, offset);
+      return {
+        mimeType,
+        size: info.size,
+        version: `${info.size}-${Math.round(info.mtimeMs)}`,
+        offset,
+        dataBase64: part.subarray(0, bytesRead).toString("base64"),
+      };
+    } finally {
+      await file.close();
+    }
+  }
+
+  /** The real path of a file an agent showed, or undefined when it is outside the folders agents save those in. */
+  private async resolveShown(root: string, path: string, tempRoot: string): Promise<string | undefined> {
     let target: string;
     try {
       target = await realpath(path);
@@ -309,19 +357,7 @@ export class FileService {
       await realpath(tempRoot).catch(() => tempRoot),
       ...(this.options.droidHomes ? await droidCaptureDirs(this.options.droidHomes) : []),
     ];
-    if (!allowed.some((base) => isInside(base, target))) {
-      throw new FileServiceError("ZLI shows images from the worktree, the temp folder, or Droid's screenshots only.");
-    }
-    // The real file must be an image too, not a link named .png that points at something else.
-    if (!previewMimeType(target)?.startsWith("image/"))
-      throw new FileServiceError(`ZLI shows image files only: ${path}`);
-    const info = await stat(target);
-    if (info.isDirectory()) throw new FileServiceError(`That path is a folder: ${path}`);
-    if (info.size > MAX_PREVIEW_FILE_BYTES) {
-      throw new FileServiceError(`${path} is too large to preview. ZLI previews files up to 10 MB.`);
-    }
-    const bytes = await readFile(target);
-    return { path, size: bytes.length, version: sha256(bytes), mimeType, dataBase64: bytes.toString("base64") };
+    return allowed.some((base) => isInside(base, target)) ? target : undefined;
   }
 
   /** The uncommitted changes to one file against HEAD. Untracked files show every line as added. */

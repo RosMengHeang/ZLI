@@ -1,7 +1,8 @@
-import { EnvironmentId, type RpcResponse } from "@zli-v2/contracts";
+import { EnvironmentId, type PhoneRunGroup, ProjectId, type RpcResponse } from "@zli-v2/contracts";
 import {
   failureMessage,
   generateKeyPair,
+  PhoneMachine,
   RemoteCloseCode,
   type RemoteCloseInfo,
   RemoteConnectError,
@@ -674,6 +675,120 @@ describe("the light feed", () => {
     expect(redraws).toBeLessThanOrEqual(2);
     link.pause();
   });
+
+  it("lists the desktop's best-of runs and starts, keeps and asks through it", async () => {
+    const { session, desktop } = fakeSession({ runs: true, scratch: true });
+    const link = makeLink(async () => session);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(link.getSnapshot().capabilities).toMatchObject({ runs: true, scratch: true });
+    expect(link.getSnapshot().runs).toBeUndefined();
+    expect(controls(desktop.sent)).toEqual([{ type: "gateway.runs.follow" }]);
+    const groups: PhoneRunGroup[] = [
+      {
+        groupId: "g1",
+        sourceSessionId: "source",
+        sourceThreadId: "1b4e28ba-2fa1-4d2b-883f-0016d3cca427",
+        label: "main",
+        prompt: "Fix the login form",
+        createdAt: "2026-12-02T10:00:00.000Z",
+        runs: [
+          {
+            number: 1,
+            sessionId: "run-1",
+            threadId: "1b4e28ba-2fa1-4d2b-883f-0016d3cca428",
+            state: "done",
+            provider: "codex",
+            agent: "Codex",
+            modelLabel: "Auto",
+            worktreeId: "w1",
+            branch: "main-run1",
+            deletesBranch: true,
+            files: 1,
+            additions: 2,
+            deletions: 0,
+          },
+          {
+            number: 2,
+            sessionId: "run-2",
+            state: "running",
+            agent: "Codex",
+            modelLabel: "Auto",
+            deletesBranch: true,
+            files: 0,
+            additions: 0,
+            deletions: 0,
+          },
+        ],
+      },
+    ];
+    desktop.update({ type: "gateway.runs", groups });
+    expect(link.getSnapshot().runs).toEqual(groups);
+
+    const started = link.startRuns("1b4e28ba-2fa1-4d2b-883f-0016d3cca427", "Fix it three ways", [
+      { provider: "codex" },
+      { provider: "codex" },
+      { provider: "codex" },
+    ]);
+    const request = desktop.sent.at(-1) as { type: string; requestId: string };
+    expect(request).toMatchObject({
+      type: "gateway.runs.start",
+      threadId: "1b4e28ba-2fa1-4d2b-883f-0016d3cca427",
+      prompt: "Fix it three ways",
+    });
+    desktop.update({ type: "gateway.runs.answer", requestId: request.requestId, answer: {} });
+    await expect(started).resolves.toEqual({});
+
+    const kept = link.keepRun("g1", "1b4e28ba-2fa1-4d2b-883f-0016d3cca428");
+    const keep = desktop.sent.at(-1) as { type: string; requestId: string };
+    expect(keep).toMatchObject({ type: "gateway.runs.keep", groupId: "g1" });
+    desktop.update({
+      type: "gateway.runs.answer",
+      requestId: keep.requestId,
+      answer: { error: "That run is still working." },
+    });
+    await expect(kept).resolves.toEqual({ error: "That run is still working." });
+
+    const scratch = link.ensureScratch();
+    const ensure = desktop.sent.at(-1) as { type: string; requestId: string };
+    expect(ensure).toMatchObject({ type: "gateway.scratch.ensure" });
+    desktop.update({
+      type: "gateway.scratch",
+      requestId: ensure.requestId,
+      answer: { projectId: ProjectId.parse("0d3c1f8a-6b1e-4a35-9c2f-4f6e2c1a9b99") },
+    });
+    await expect(scratch).resolves.toEqual({ projectId: "0d3c1f8a-6b1e-4a35-9c2f-4f6e2c1a9b99" });
+    link.pause();
+    await link.settled();
+  });
+
+  it("refuses runs and the no-project folder on an older desktop, and a dropped connection ends the wait", async () => {
+    const older = fakeSession();
+    const link = makeLink(async () => older.session);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(link.getSnapshot().runs).toBeUndefined();
+    await expect(
+      link.startRuns("1b4e28ba-2fa1-4d2b-883f-0016d3cca427", "Fix it", [{ provider: "codex" }, { provider: "codex" }]),
+    ).resolves.toMatchObject({ error: expect.stringContaining("Update ZLI") });
+    await expect(link.ensureScratch()).resolves.toMatchObject({ error: expect.stringContaining("Update ZLI") });
+    expect(controls(older.desktop.sent)).toEqual([]);
+    link.pause();
+    await link.settled();
+
+    const { session, desktop } = fakeSession({ runs: true });
+    const wired = makeLink(async () => session);
+    wired.start();
+    await until(() => wired.getSnapshot().state.kind === "online");
+    const lost = wired.startRuns("1b4e28ba-2fa1-4d2b-883f-0016d3cca427", "Fix it", [
+      { provider: "codex" },
+      { provider: "codex" },
+    ]);
+    desktop.close({ failure: "network", code: 1006 });
+    await expect(lost).resolves.toMatchObject({ error: expect.stringContaining("lost") });
+    wired.pause();
+    await wired.settled();
+  });
 });
 
 describe("explainRefusal", () => {
@@ -694,5 +809,179 @@ describe("explainRefusal", () => {
     expect(explainRefusal(invalid)).toBe(invalid);
     const accepted = { commandId: "c1", accepted: true, result: 1 } as RpcResponse;
     expect(explainRefusal(accepted)).toBe(accepted);
+  });
+});
+
+describe("RemoteLink machines", () => {
+  const machine: PhoneMachine = PhoneMachine.parse({
+    id: "demo-laptop",
+    name: "Laptop upstairs",
+    state: "connected",
+    chats: [
+      {
+        threadId: "aa000000-0000-4000-8000-000000000002",
+        title: "Add the dark theme",
+        provider: "claude-code",
+        project: "app",
+        branch: "feat/dark-theme",
+        status: "working",
+        needsYou: false,
+        text: "Editing src/theme.ts",
+        lastAt: "2026-12-01T08:00:00.000Z",
+      },
+      {
+        threadId: "aa000000-0000-4000-8000-000000000003",
+        title: "Draft the release notes",
+        provider: "codex",
+        project: "app",
+        branch: "main",
+        status: "waiting",
+        needsYou: true,
+        text: "Can I run the build? It writes to dist/.",
+        lastAt: "2026-12-01T07:40:00.000Z",
+      },
+    ],
+  });
+
+  it("follows the desktop's other machines without changing the snapshot the screens read", async () => {
+    const { session, desktop } = fakeSession({ machines: true });
+    const link = makeLink(async () => session);
+    const notified = vi.fn();
+    link.subscribe(notified);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(controls(desktop.sent)).toEqual([{ type: "gateway.machines.follow" }]);
+    const before = link.getSnapshot();
+    desktop.update({ type: "gateway.machines", machines: [machine] });
+    await until(() => link.getMachines() !== undefined);
+    expect(link.getMachines()).toEqual([machine]);
+    // A chat on another machine is not a change to this desktop's own state.
+    expect(link.getSnapshot()).toBe(before);
+    expect(notified).toHaveBeenCalled();
+    // The same list again keeps every object, so the rows that show it do not redraw.
+    const shown = link.getMachines();
+    desktop.update({
+      type: "gateway.machines",
+      machines: [{ ...machine, chats: machine.chats.map((chat) => ({ ...chat })) }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(link.getMachines()).toBe(shown);
+    link.pause();
+    await link.settled();
+  });
+
+  it("keeps the machines while it retries, and drops them once the desktop stops offering them", async () => {
+    let current = fakeSession({ machines: true });
+    const link = makeLink(async () => current.session);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    current.desktop.update({ type: "gateway.machines", machines: [machine] });
+    await until(() => link.getMachines() !== undefined);
+    current.desktop.close({ failure: "network", code: 1000 });
+    await until(() => link.getSnapshot().state.kind === "offline");
+    expect(link.getMachines()).toEqual([machine]);
+    current = fakeSession({});
+    await until(() => link.getSnapshot().state.kind === "online", 8_000);
+    expect(controls(current.desktop.sent)).toEqual([]);
+    expect(link.getMachines()).toBeUndefined();
+    link.pause();
+    await link.settled();
+  });
+
+  it("opens a chat on another machine without any of the main connection's controls", async () => {
+    const { session, desktop } = fakeSession({
+      machines: true,
+      slim: true,
+      switches: true,
+      runs: true,
+      push: true,
+    });
+    const onPairingChange = vi.fn();
+    const pushRegistration = vi.fn(async () => ({ token: "ExponentPushToken[abc]", platform: "ios" as const }));
+    const link = makeLink(async () => session, onPairingChange, { machineId: machine.id, pushRegistration });
+    link.setAway(true);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(controls(desktop.sent)).toEqual([
+      { type: "gateway.slim", threads: [] },
+      { type: "gateway.machine.open", machineId: machine.id },
+    ]);
+    // The main connection owns the pairing, the push token and the lists, so this one leaves them alone.
+    expect(link.getSnapshot().pairing).toEqual(pairing);
+    expect(onPairingChange).not.toHaveBeenCalled();
+    expect(pushRegistration).not.toHaveBeenCalled();
+    expect(link.getSnapshot().capabilities).toEqual({
+      browser: false,
+      previewTunnel: false,
+      runs: false,
+      scratch: false,
+    });
+    expect(link.getMachines()).toBeUndefined();
+    link.pause();
+    await link.settled();
+  });
+
+  it("closes with the desktop's own words when the machine goes away, and waits before trying again", async () => {
+    const { session, desktop } = fakeSession({ machines: true });
+    const link = makeLink(async () => session, vi.fn(), { machineId: machine.id });
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    desktop.update({
+      type: "gateway.machine.closed",
+      message: "The desktop lost its connection to Laptop upstairs.",
+    });
+    desktop.close({ failure: "unavailable", code: 1013 });
+    await until(() => link.getSnapshot().state.kind === "offline");
+    const { state } = link.getSnapshot();
+    expect(state).toMatchObject({
+      kind: "offline",
+      failure: "unavailable",
+      message: "The desktop lost its connection to Laptop upstairs.",
+    });
+    expect(state.kind === "offline" && state.retryAt).toBeGreaterThan(Date.now());
+    // The chat on screen stays while it reconnects.
+    expect(link.getSnapshot().projection).toBeDefined();
+    link.pause();
+    await link.settled();
+  });
+
+  it("says the desktop's words when it refuses the machine before the runtime hello", async () => {
+    const { session, desktop } = fakeSession({ machines: true });
+    const send = session.transport.send.bind(session.transport);
+    session.transport.send = (message: unknown) => {
+      if ((message as { type: string }).type === "gateway.machine.open") {
+        desktop.update({
+          type: "gateway.machine.closed",
+          message: "That computer is no longer in ZLI on the desktop.",
+        });
+        desktop.close({ failure: "unavailable", code: 1013 });
+        return;
+      }
+      send(message);
+    };
+    const link = makeLink(async () => session, vi.fn(), { machineId: machine.id });
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "offline");
+    expect(link.getSnapshot().state).toMatchObject({
+      kind: "offline",
+      message: "That computer is no longer in ZLI on the desktop.",
+    });
+    link.pause();
+    await link.settled();
+  });
+
+  it("refuses to open a machine chat on a desktop that does not show other computers, sending nothing", async () => {
+    const { session, desktop } = fakeSession({});
+    const link = makeLink(async () => session, vi.fn(), { machineId: machine.id });
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "offline");
+    expect(link.getSnapshot().state).toMatchObject({
+      kind: "offline",
+      message:
+        "The desktop does not show chats from other computers. Turn them on in its Settings, or update ZLI there.",
+    });
+    expect(controls(desktop.sent)).toEqual([]);
+    link.pause();
+    await link.settled();
   });
 });

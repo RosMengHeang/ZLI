@@ -50,6 +50,19 @@ describe("MobileAccessStore", () => {
     expect(await readFile(path, "utf8")).toContain("sealed:");
   });
 
+  it("keeps chats on other machines off until the person turns them on, also in a file saved before they existed", async () => {
+    const path = join(directory, "mobile.json");
+    await writeFile(path, JSON.stringify({ enabled: true, devices: [] }));
+    const store = new MobileAccessStore(path, codec, random);
+    await store.load();
+    expect(store.enabled).toBe(true);
+    expect(store.otherMachines).toBe(false);
+    await store.setOtherMachines(true);
+    const reloaded = new MobileAccessStore(path, codec, random);
+    await reloaded.load();
+    expect(reloaded.otherMachines).toBe(true);
+  });
+
   it("loads a fresh install without touching the keychain", async () => {
     const path = join(directory, "mobile.json");
     const store = new MobileAccessStore(

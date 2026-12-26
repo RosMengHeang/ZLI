@@ -9,6 +9,8 @@ import {
 } from "@zli-v2/contracts";
 import * as z from "zod";
 
+import { WindowRequests } from "./WindowRequests.js";
+
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 const Published = z.object({ switches: z.array(ChatSwitchSummary) });
@@ -29,28 +31,15 @@ export interface SwitchRelayOptions {
  */
 export class SwitchRelay {
   #switches: ChatSwitchSummary[] = [];
-  #nextId = 0;
-  readonly #waiting = new Map<number, (answer: ChatSwitchAnswer) => void>();
+  readonly #requests: WindowRequests<ChatSwitchAction, ChatSwitchAnswer>;
 
-  constructor(private readonly options: SwitchRelayOptions) {}
+  constructor(private readonly options: SwitchRelayOptions) {
+    this.#requests = new WindowRequests({ send: options.send, timeoutMs: options.timeoutMs ?? 10_000 });
+  }
 
   summary = (): ChatSwitchSummary[] => this.#switches;
 
-  /** Asks the window, which may be starting or reloading, so an answer that never comes is an error. */
-  act = (action: ChatSwitchAction): Promise<ChatSwitchAnswer> =>
-    new Promise((resolve) => {
-      this.#nextId += 1;
-      const requestId = this.#nextId;
-      const finish = (answer: ChatSwitchAnswer) => {
-        clearTimeout(timer);
-        this.#waiting.delete(requestId);
-        resolve(answer);
-      };
-      const silent = { error: "ZLI on the computer did not answer. Try again in a moment." };
-      const timer = setTimeout(() => finish(silent), this.options.timeoutMs ?? 10_000);
-      this.#waiting.set(requestId, finish);
-      if (!this.options.send({ requestId, action })) finish(silent);
-    });
+  act = (action: ChatSwitchAction): Promise<ChatSwitchAnswer> => this.#requests.ask(action);
 
   publish(input: unknown): void {
     this.#switches = Published.parse(input).switches;
@@ -59,7 +48,7 @@ export class SwitchRelay {
 
   answer(input: unknown): void {
     const { requestId, answer } = Answered.parse(input);
-    this.#waiting.get(requestId)?.(answer);
+    this.#requests.answer(requestId, answer);
   }
 
   /** A queued message's file, so it can go to another agent. Only for a path the runtime recorded on that message. */

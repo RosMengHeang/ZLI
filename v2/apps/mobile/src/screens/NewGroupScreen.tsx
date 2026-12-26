@@ -3,7 +3,7 @@ import { useState } from "react";
 import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { buddyRows } from "../lib/buddies.js";
 import { sendCommand } from "../lib/launch.js";
 import { useNavigation } from "../navigation.js";
@@ -20,7 +20,7 @@ import { Icon } from "../ui/Icon.js";
 export function NewGroupScreen() {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const rows = buddyRows(snapshot.projection);

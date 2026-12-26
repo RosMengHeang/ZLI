@@ -1,9 +1,10 @@
 import type { BuddyProjection } from "@zli-v2/contracts";
-import { Image, StyleSheet, View } from "react-native";
+import { Image, StyleSheet, Text, View } from "react-native";
 
 import { BUDDY_HEX } from "../lib/buddies.js";
 import type { Tone } from "../lib/views.js";
 import { usePalette } from "../theme.js";
+import { Icon } from "./Icon.js";
 import { lookOf, PixelBuddy, type PixelMood } from "./PixelBuddy.js";
 
 /** The mood a buddy's eyes show for the status its row reads. */
@@ -92,7 +93,80 @@ function FaceTile({ color, size, mood }: { color: string; size: number; mood: Pi
   );
 }
 
+/**
+ * A group in one square, as the desktop draws it: one face in the middle, two on the diagonal, three in a pyramid, four
+ * in a grid, and past that three faces and how many more.
+ */
+export function GroupMark({
+  members,
+  size = 46,
+}: {
+  members: readonly Pick<BuddyProjection, "buddyId" | "color" | "image" | "look">[];
+  size?: number;
+}) {
+  const palette = usePalette();
+  const count = members.length;
+  const shown = members.slice(0, count > 4 ? 3 : 4);
+  const place = Math.round(size * (count === 1 ? 0.56 : 0.37));
+  const gap = Math.round(size * 0.06);
+  const near = (size - place * 2 - gap) / 2;
+  const far = near + place + gap;
+  const middle = (size - place) / 2;
+  const spots =
+    count === 1
+      ? [{ left: middle, top: middle }]
+      : count === 2
+        ? [
+            { left: near, top: near },
+            { left: far, top: far },
+          ]
+        : count === 3
+          ? [
+              { left: middle, top: near },
+              { left: near, top: far },
+              { left: far, top: far },
+            ]
+          : [
+              { left: near, top: near },
+              { left: far, top: near },
+              { left: near, top: far },
+              { left: far, top: far },
+            ];
+  return (
+    <View
+      style={[
+        local.group,
+        {
+          width: size,
+          height: size,
+          borderRadius: size * 0.28,
+          backgroundColor: palette.raised,
+          borderColor: palette.border,
+        },
+      ]}
+    >
+      {count === 0 ? <Icon name="users" size={size * 0.44} color={palette.dim} /> : null}
+      {shown.map((buddy, index) => (
+        <View key={buddy.buddyId} style={[local.spot, spots[index]]}>
+          <BuddyFace buddy={buddy} size={place} />
+        </View>
+      ))}
+      {count > 4 ? (
+        <View style={[local.spot, local.more, spots[3], { width: place, height: place }]}>
+          <Text style={[local.moreText, { color: palette.muted }]} numberOfLines={1} allowFontScaling={false}>
+            {`+${count - 3}`}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const local = StyleSheet.create({
+  group: { alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth },
+  spot: { position: "absolute" },
+  more: { alignItems: "center", justifyContent: "center" },
+  moreText: { fontSize: 11, lineHeight: 14, fontWeight: "600" },
   tile: { alignItems: "center", justifyContent: "center" },
   eyes: { flexDirection: "row", alignItems: "center" },
   eye: { backgroundColor: "#16151a" },

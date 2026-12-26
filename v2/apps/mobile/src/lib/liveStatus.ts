@@ -2,7 +2,7 @@ import { type ApprovalView, buddyPlace, describeApproval, type RequestChoice } f
 import type { RuntimeProjection, ThreadProjection, ThreadRequestProjection } from "@zli-v2/contracts";
 
 import { branchLine, describeRequest, lastReply } from "./alerts.js";
-import { agentTitle } from "./views.js";
+import { chatName } from "./chatName.js";
 
 /**
  * A button on the lock screen, in the Dynamic Island, or on the Android notification. The system hands
@@ -139,7 +139,7 @@ export function liveStatus(
   const asked = request ? byThread(request) : undefined;
   if (request && asked) {
     const place = buddyPlace(projection, asked, request);
-    const agent = place?.title ?? agentTitle(asked, projection.providers);
+    const agent = place?.title ?? chatName(projection, asked);
     const described = describeRequest(asked, request);
     const answer = described.kind === "approval" ? liveAnswer(asked, request, room) : undefined;
     const actions = answer?.choices.map((choice) => answerAction(request, choice, answer.shown)) ?? [stopAction(asked)];
@@ -166,7 +166,7 @@ export function liveStatus(
   const waiting = needYou[0];
   if (waiting) {
     const place = buddyPlace(projection, waiting);
-    const agent = place?.title ?? agentTitle(waiting, projection.providers);
+    const agent = place?.title ?? chatName(projection, waiting);
     return {
       threadId: waiting.threadId,
       ...(place ? { page: place.page } : {}),
@@ -184,7 +184,7 @@ export function liveStatus(
   const busy = working.find((thread) => thread.threadId === featured) ?? [...working].sort(newestFirst)[0];
   if (!busy) return undefined;
   const place = buddyPlace(projection, busy);
-  const agent = place?.title ?? agentTitle(busy, projection.providers);
+  const agent = place?.title ?? chatName(projection, busy);
   return {
     threadId: busy.threadId,
     ...(place ? { page: place.page } : {}),

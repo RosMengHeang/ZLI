@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { type PullRequestRead, pullRequestWorktrees, readPullRequest, timeAgo } from "../lib/pullRequests.js";
 import type { Tone } from "../lib/views.js";
@@ -83,7 +83,7 @@ const byUpdate = (left: Row, right: Row) =>
  */
 export function PullRequestsScreen() {
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const online = snapshot.state.kind === "online";

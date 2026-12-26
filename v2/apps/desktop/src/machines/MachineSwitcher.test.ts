@@ -101,6 +101,18 @@ const command = (type: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("MachineSwitcher", () => {
+  it("lists its machines and tells when anything on one changed", async () => {
+    const { switcher, remotes } = await fixture();
+    expect(switcher.remotes()).toEqual([remotes[0]]);
+    const changed = vi.fn();
+    const stop = switcher.onMachineProjection(changed);
+    remotes[0]?.emitProjection({});
+    expect(changed).toHaveBeenCalledTimes(1);
+    stop();
+    remotes[0]?.emitProjection({});
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
   it("starts on this computer and labels it", async () => {
     const { switcher } = await fixture();
     expect(switcher.view().activeMachineId).toBe("local");

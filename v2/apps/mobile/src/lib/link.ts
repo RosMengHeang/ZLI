@@ -3,8 +3,12 @@ import {
   type ChatSwitchAction,
   type ChatSwitchAnswer,
   type ChatSwitchSummary,
+  type PhoneRunAction,
+  type PhoneRunAnswer,
+  type PhoneRunGroup,
   type RpcResponse,
   type RuntimeProjection,
+  type ScratchAnswer,
   ThreadId,
 } from "@zli-v2/contracts";
 import {
@@ -15,6 +19,7 @@ import {
   fromBase64Url,
   keyPairFromSecret,
   openRemoteSession,
+  type PhoneMachine,
   type RandomBytes,
   type RemoteCloseInfo,
   RemoteConnectError,
@@ -24,6 +29,7 @@ import {
   type ServerControl,
 } from "@zli-v2/remote-protocol";
 
+import { keepMachines } from "./machines.js";
 import { hostsToTry, type StoredPairing, samePairing, withReady } from "./pairingRecord.js";
 import type { PushRegistration } from "./push.js";
 import {
@@ -45,6 +51,11 @@ const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
 const RATE_LIMIT_DELAY_MS = 60_000;
 const HELLO_TIMEOUT_MS = 10_000;
 const SWITCH_TIMEOUT_MS = 15_000;
+const NO_MACHINES_MESSAGE =
+  "The desktop does not show chats from other computers. Turn them on in its Settings, or update ZLI there.";
+/** Longer than the desktop itself waits, so its own words about what went wrong arrive first. */
+const RUNS_TIMEOUT_MS = 70_000;
+const SCRATCH_TIMEOUT_MS = 20_000;
 /** The screen is redrawn for new events at most this often. */
 const PROJECTION_INTERVAL_MS = 100;
 /** A connection that drops sooner than this counts as a failed attempt, so a flapping desktop backs off. */
@@ -72,13 +83,22 @@ export type LinkSnapshot = {
   readonly projection: RuntimeProjection | undefined;
   /** Agent switches waiting on the desktop. Undefined when it is too old to take one from a phone. */
   readonly switches: readonly ChatSwitchSummary[] | undefined;
+  /** Best-of runs. Undefined when the desktop is too old to show them to a phone. */
+  readonly runs: readonly PhoneRunGroup[] | undefined;
   /** Goes up with every new connection, so screens know to attach terminals again. */
   readonly generation: number;
   readonly pairing: StoredPairing;
   /** How the current connection was made, so screens can say "away from home". */
   readonly route: RouteKind | undefined;
   /** Features the connected desktop advertised in gateway.ready. */
-  readonly capabilities: { readonly browser: boolean; readonly previewTunnel: boolean };
+  readonly capabilities: {
+    readonly browser: boolean;
+    readonly previewTunnel: boolean;
+    /** It starts and keeps best-of runs for a phone. */
+    readonly runs: boolean;
+    /** It has a project for chats without one. */
+    readonly scratch: boolean;
+  };
 };
 
 export type LinkOptions = {
@@ -94,6 +114,11 @@ export type LinkOptions = {
    * cannot receive push notifications, and then nothing is sent.
    */
   pushRegistration?: () => Promise<PushRegistration | undefined>;
+  /**
+   * Reach another machine's chats through the desktop instead of the desktop's own. Such a link lives beside the main
+   * one, so it leaves the pairing, push and what the main one follows alone.
+   */
+  machineId?: string;
   /** How often to look for the desktop on the LAN while online over the relay. Tests shorten it. */
   lanProbeMs?: number;
   /** How often to send a keepalive over the relay. Tests shorten it. */
@@ -132,12 +157,18 @@ export class RemoteLink {
   /** The current connection, when its desktop takes agent switches. */
   #switching: RemoteTransport | undefined;
   readonly #answers = new Map<string, (answer: ChatSwitchAnswer) => void>();
+  /** Requests about runs and the no-project folder that wait for the desktop's answer. */
+  readonly #asks = new Map<string, (answer: PhoneRunAnswer | ScratchAnswer) => void>();
   #away = false;
   /** The current connection, when its desktop sends the light feed. */
   #slim: RemoteTransport | undefined;
   /** The chat on screen, and the chats whose steps this connection already has. */
   #viewed: ThreadId | undefined;
   #loaded = new Set<string>();
+  /** Kept out of the snapshot, so a change on another machine redraws only what lists machines. */
+  #machines: readonly PhoneMachine[] | undefined;
+  /** Why the desktop ended this machine link, in its own words. */
+  #machineClosed: string | undefined;
   /** A projection newer than the snapshot, waiting for PROJECTION_INTERVAL_MS to pass. */
   #nextProjection: RuntimeProjection | undefined;
   #projectionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -156,14 +187,18 @@ export class RemoteLink {
       state: { kind: "paused" },
       projection: undefined,
       switches: undefined,
+      runs: undefined,
       generation: 0,
       pairing: options.pairing,
       route: undefined,
-      capabilities: { browser: false, previewTunnel: false },
+      capabilities: { browser: false, previewTunnel: false, runs: false, scratch: false },
     };
   }
 
   getSnapshot = (): LinkSnapshot => this.#snapshot;
+
+  /** Other machines the desktop is connected to, with their chats. Undefined when it does not show them. */
+  getMachines = (): readonly PhoneMachine[] | undefined => this.#machines;
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -272,6 +307,66 @@ export class RemoteLink {
     });
   }
 
+  /**
+   * Sends one message to several agents, each in its own worktree. The desktop starts them, so they run with the
+   * phone put away too.
+   */
+  startRuns(
+    threadId: string,
+    prompt: string,
+    runs: Extract<PhoneRunAction, { action: "start" }>["runs"],
+  ): Promise<PhoneRunAnswer> {
+    return this.#ask(this.#snapshot.capabilities.runs, RUNS_TIMEOUT_MS, (requestId) => ({
+      type: "gateway.runs.start",
+      requestId,
+      threadId,
+      prompt,
+      runs,
+    }));
+  }
+
+  /** Keeps one run and deletes the group's other runs with their worktrees and branches. */
+  keepRun(groupId: string, threadId: string): Promise<PhoneRunAnswer> {
+    return this.#ask(this.#snapshot.capabilities.runs, RUNS_TIMEOUT_MS, (requestId) => ({
+      type: "gateway.runs.keep",
+      requestId,
+      groupId,
+      threadId,
+    }));
+  }
+
+  /** The project for chats that belong to none of the person's projects. The desktop adds it when it is missing. */
+  ensureScratch(): Promise<ScratchAnswer> {
+    return this.#ask<ScratchAnswer>(this.#snapshot.capabilities.scratch, SCRATCH_TIMEOUT_MS, (requestId) => ({
+      type: "gateway.scratch.ensure",
+      requestId,
+    }));
+  }
+
+  #ask<Answer extends PhoneRunAnswer | ScratchAnswer>(
+    supported: boolean,
+    timeoutMs: number,
+    message: (requestId: string) => ClientControl,
+  ): Promise<Answer | { error: string }> {
+    const transport = this.#transport;
+    if (!transport || this.#snapshot.state.kind !== "online") {
+      return Promise.resolve({ error: "Not connected to the desktop." });
+    }
+    if (!supported) return Promise.resolve({ error: "Update ZLI on the desktop to do this from the phone." });
+    return new Promise((resolve) => {
+      const requestId = this.#options.newId();
+      const finish = (answer: PhoneRunAnswer | ScratchAnswer) => {
+        clearTimeout(timer);
+        this.#asks.delete(requestId);
+        // The desktop answers each kind of request with its own kind of answer.
+        resolve(answer as Answer | { error: string });
+      };
+      const timer = setTimeout(() => finish({ error: "The desktop did not answer." }), timeoutMs);
+      this.#asks.set(requestId, finish);
+      this.#sendControl(transport, message(requestId));
+    });
+  }
+
   attachTerminal(terminalId: string, afterSequence = 0): void {
     this.#client?.attachTerminal(terminalId, afterSequence);
   }
@@ -335,6 +430,13 @@ export class RemoteLink {
     this.#projectionTimer ??= setTimeout(() => this.#update({}), wait);
   }
 
+  #showMachines(machines: readonly PhoneMachine[] | undefined): void {
+    const next = machines && keepMachines(this.#machines, machines);
+    if (next === this.#machines) return;
+    this.#machines = next;
+    for (const listener of this.#listeners) listener();
+  }
+
   #update(patch: Partial<LinkSnapshot>): void {
     const projection = patch.projection ?? this.#nextProjection;
     clearTimeout(this.#projectionTimer);
@@ -369,10 +471,12 @@ export class RemoteLink {
           break;
         }
         // A relay can close with any code, so its "not paired" is shown but never trusted.
-        const stable = !relayBlocked && this.#now() - current.openedAt >= STABLE_CONNECTION_MS;
+        const ended = this.#machineClosed;
+        const stable = !relayBlocked && ended === undefined && this.#now() - current.openedAt >= STABLE_CONNECTION_MS;
         attempt = stable ? 0 : attempt + 1;
         if (stable) continue;
         failure = info?.failure ?? "network";
+        message = ended;
       } else {
         attempt += 1;
         failure = result.failure;
@@ -408,6 +512,7 @@ export class RemoteLink {
 
   async #connectOnce(): Promise<Attempt> {
     const pairing = this.#snapshot.pairing;
+    this.#machineClosed = undefined;
     const stop = new AbortController();
     this.#stopRace = stop;
     let won: Awaited<ReturnType<typeof raceRoutes>>;
@@ -442,9 +547,15 @@ export class RemoteLink {
       won.session.transport.close();
       return { kind: "stopped" };
     }
+    if (this.#options.machineId !== undefined && !won.session.ready.machines) {
+      won.session.transport.close();
+      return { kind: "failed", failure: "unavailable", message: NO_MACHINES_MESSAGE };
+    }
     // A runtime hello that fails after a win retries the whole race, not just the next host.
     const online = await this.#adopt(won.session, won.route, won.host);
-    return online ?? { kind: "failed", failure: "protocol" };
+    if (online) return online;
+    const ended = this.#machineClosed;
+    return ended ? { kind: "failed", failure: "unavailable", message: ended } : { kind: "failed", failure: "protocol" };
   }
 
   /** Opens one resume session. A LAN socket gets a short deadline to open, so a dead address is passed over quickly. */
@@ -470,7 +581,7 @@ export class RemoteLink {
    * or when it is not a relay connection.
    */
   async #probeLan(current: Online): Promise<Online | undefined> {
-    if (current.route !== "relay") return undefined;
+    if (current.route !== "relay" || this.#options.machineId !== undefined) return undefined;
     let open = true;
     const stop = new AbortController();
     void current.closed.then(() => {
@@ -536,6 +647,15 @@ export class RemoteLink {
       this.#sendControl(session.transport, { type: "gateway.slim", threads: this.#viewed ? [this.#viewed] : [] });
     }
 
+    const { machineId } = this.#options;
+    if (machineId !== undefined) {
+      // The desktop can refuse the machine before the runtime hello is answered, so this listens first.
+      session.transport.onUpdate?.((update) => {
+        if (update.type === "gateway.machine.closed") this.#machineClosed = update.message;
+      });
+      this.#sendControl(session.transport, { type: "gateway.machine.open", machineId });
+    }
+
     let client: RuntimeClient;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -582,7 +702,8 @@ export class RemoteLink {
     const stopTerminal = client.subscribeTerminal((message) => {
       for (const listener of this.#terminalListeners) listener(message);
     });
-    const pairing = withReady(this.#snapshot.pairing, session.ready, host, route);
+    const pairing =
+      machineId === undefined ? withReady(this.#snapshot.pairing, session.ready, host, route) : this.#snapshot.pairing;
     const pairingChanged = !samePairing(pairing, this.#snapshot.pairing);
     this.#update({
       state: host === undefined ? { kind: "online" } : { kind: "online", host },
@@ -590,8 +711,10 @@ export class RemoteLink {
       pairing,
       route,
       capabilities: {
-        browser: session.ready.browser === true,
-        previewTunnel: session.ready.previewTunnel === true,
+        browser: machineId === undefined && session.ready.browser === true,
+        previewTunnel: machineId === undefined && session.ready.previewTunnel === true,
+        runs: machineId === undefined && session.ready.runs === true,
+        scratch: machineId === undefined && session.ready.scratch === true,
       },
     });
     if (pairingChanged) this.#options.onPairingChange?.(pairing);
@@ -599,13 +722,23 @@ export class RemoteLink {
     this.#controls = undefined;
     const stopUpdates = session.transport.onUpdate?.((update) => {
       if (update.type === "gateway.switches") this.#update({ switches: update.switches });
-      else this.#answers.get(update.requestId)?.(update.answer);
+      else if (update.type === "gateway.switch.answer") this.#answers.get(update.requestId)?.(update.answer);
+      else if (update.type === "gateway.runs") this.#update({ runs: update.groups });
+      else if (update.type === "gateway.runs.answer" || update.type === "gateway.scratch")
+        this.#asks.get(update.requestId)?.(update.answer);
+      else if (update.type === "gateway.machines") this.#showMachines(update.machines);
     });
-    if (session.ready.switches) {
+    if (session.ready.switches && machineId === undefined) {
       this.#switching = session.transport;
       this.#sendControl(session.transport, { type: "gateway.switches.follow" });
     } else if (this.#snapshot.switches) this.#update({ switches: undefined });
-    if (session.ready.push) {
+    if (session.ready.runs && machineId === undefined)
+      this.#sendControl(session.transport, { type: "gateway.runs.follow" });
+    else if (this.#snapshot.runs) this.#update({ runs: undefined });
+    if (session.ready.machines && machineId === undefined)
+      this.#sendControl(session.transport, { type: "gateway.machines.follow" });
+    else this.#showMachines(undefined);
+    if (session.ready.push && machineId === undefined) {
       this.#controls = session.transport;
       if (this.#away) this.#sendControl(session.transport, { type: "gateway.away", away: true });
       void this.#sendPush(session.transport);
@@ -629,7 +762,9 @@ export class RemoteLink {
         stopTerminal();
         stopUpdates?.();
         if (this.#switching === session.transport) this.#switching = undefined;
-        for (const answer of [...this.#answers.values()]) answer({ error: "The connection to the desktop was lost." });
+        const lost = { error: "The connection to the desktop was lost." };
+        for (const answer of [...this.#answers.values()]) answer(lost);
+        for (const answer of [...this.#asks.values()]) answer(lost);
         client.close();
         if (this.#client === client) this.#client = undefined;
         if (this.#transport === session.transport) this.#transport = undefined;

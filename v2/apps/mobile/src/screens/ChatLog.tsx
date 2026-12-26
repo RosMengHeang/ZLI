@@ -1,3 +1,4 @@
+import { elapsedLabel } from "@zli-v2/client-runtime";
 import type { ThreadMessageProjection } from "@zli-v2/contracts";
 import { memo, type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -5,16 +6,25 @@ import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View } from 
 import { type AttachedContext, attachedText, splitAttachedContext } from "../lib/attachedContext.js";
 import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
 import { listTime } from "../lib/buddies.js";
-import { lastTurns, type TranscriptItem, turnEnds, turnStarts } from "../lib/transcript.js";
+import {
+  lastTurns,
+  sourcesByTurn,
+  type TranscriptItem,
+  type TurnSources,
+  turnEnds,
+  turnStarts,
+} from "../lib/transcript.js";
 import { isSwitchLine } from "../lib/views.js";
 import { mono, radius, space, type, useChatText, usePalette } from "../theme.js";
-import { ChatFiles } from "../ui/ChatFiles.js";
+import { ChatFiles, PictureGroup } from "../ui/ChatFiles.js";
 import { IconButton, ShimmerText, Tappable } from "../ui/components.js";
 import { useCopy } from "../ui/copy.js";
 import { Icon } from "../ui/Icon.js";
+import { CitationContext, SourcesRow } from "../ui/Links.js";
 import { Markdown } from "../ui/Markdown.js";
+import { VisualPage } from "../ui/VisualPage.js";
 import { SubAgentsCard } from "./SubAgentsCard.js";
-import { elapsedLabel, WorkBlock } from "./WorkBlock.js";
+import { WorkBlock } from "./WorkBlock.js";
 
 /** Turns a chat shows before the older ones fold under "Show earlier messages". */
 const TURNS_SHOWN = 3;
@@ -34,8 +44,8 @@ export function ChatLog({
   empty,
   nameOf,
   useReply,
-  topInset = 0,
-  bottomInset = 0,
+  onRegenerate,
+  onEdit,
 }: {
   threadId: string;
   worktreeId: string;
@@ -50,10 +60,10 @@ export function ChatLog({
   nameOf: (threadId: string) => string | undefined;
   /** Another thing to do with a reply, beside Copy. */
   useReply?: { label: string; onPress: (text: string) => void } | undefined;
-  /** Extra top padding so messages start clear of a floating header. */
-  topInset?: number;
-  /** Extra bottom padding so the latest message rests clear of a floating composer. */
-  bottomInset?: number;
+  /** Asks for the last message's answer again. Left out while that cannot be done. */
+  onRegenerate?: (() => void) | undefined;
+  /** Puts a sent message's words back in the message box. */
+  onEdit?: ((text: string) => void) | undefined;
 }) {
   const palette = usePalette();
   const [everything, setEverything] = useState(false);
@@ -67,6 +77,16 @@ export function ChatLog({
   const newestFirst = useMemo(() => [...folded.shown].reverse(), [folded]);
   const ends = useMemo(() => turnEnds(items), [items]);
   const starts = useMemo(() => turnStarts(items), [items]);
+  const sources = useMemo(() => sourcesByTurn(items), [items]);
+  const lastSaid = items.findLast((item) => item.kind === "message")?.key;
+  // Rows are memoized, so what they call must stay the same function.
+  const handlers = useRef({ onRegenerate, onEdit, onUse: useReply?.onPress });
+  handlers.current = { onRegenerate, onEdit, onUse: useReply?.onPress };
+  const [stable] = useState(() => ({
+    regenerate: () => handlers.current.onRegenerate?.(),
+    edit: (text: string) => handlers.current.onEdit?.(text),
+    use: (text: string) => handlers.current.onUse?.(text),
+  }));
   // The running turn's step line carries the live status, so it is not said twice.
   const lastWork = items.findLast((item) => item.kind === "work");
   const liveKey = running && lastWork?.kind === "work" && lastWork.work.running ? lastWork.key : undefined;
@@ -82,14 +102,7 @@ export function ChatLog({
 
   if (items.length === 0) {
     return (
-      <ScrollView
-        style={local.screen}
-        contentContainerStyle={[
-          local.transcript,
-          { paddingTop: space.md + topInset, paddingBottom: space.xl + bottomInset },
-        ]}
-        keyboardShouldPersistTaps="handled"
-      >
+      <ScrollView style={local.screen} contentContainerStyle={local.transcript} keyboardShouldPersistTaps="handled">
         {empty}
         {foot}
       </ScrollView>
@@ -140,7 +153,10 @@ export function ChatLog({
             copied={copied === item.key}
             onCopy={copy}
             useLabel={useReply?.label}
-            onUse={useReply?.onPress}
+            onUse={stable.use}
+            sources={item.message.turnId ? sources.get(item.message.turnId) : undefined}
+            onRegenerate={onRegenerate && item.key === lastSaid ? stable.regenerate : undefined}
+            onEdit={onEdit ? stable.edit : undefined}
           />
         );
     }
@@ -154,10 +170,7 @@ export function ChatLog({
         data={newestFirst}
         keyExtractor={(item) => item.key}
         renderItem={({ item }) => row(item)}
-        contentContainerStyle={[
-          local.transcript,
-          { paddingTop: space.md + bottomInset, paddingBottom: space.xl + topInset },
-        ]}
+        contentContainerStyle={local.transcript}
         keyboardShouldPersistTaps="handled"
         initialNumToRender={8}
         maxToRenderPerBatch={6}
@@ -169,10 +182,7 @@ export function ChatLog({
       />
       {scrolledUp ? (
         <View
-          style={[
-            local.jump,
-            { bottom: space.md + bottomInset, borderColor: palette.border, backgroundColor: palette.surface },
-          ]}
+          style={[local.jump, { borderColor: palette.border, backgroundColor: palette.surface }]}
           pointerEvents="box-none"
         >
           <IconButton
@@ -279,10 +289,16 @@ const UserBubble = memo(function UserBubble({
   message,
   worktreeId,
   time,
+  copied,
+  onCopy,
+  onEdit,
 }: {
   message: ThreadMessageProjection;
   worktreeId: string;
   time: string | undefined;
+  copied: boolean;
+  onCopy: (text: string, key: string) => void;
+  onEdit: ((text: string) => void) | undefined;
 }) {
   const palette = usePalette();
   const chatText = useChatText();
@@ -363,6 +379,26 @@ const UserBubble = memo(function UserBubble({
           </View>
         ) : null}
       </View>
+      {said ? (
+        <View style={[local.actions, local.askedActions]}>
+          <ReplyAction
+            icon={copied ? "check" : "copy"}
+            label={copied ? "Copied" : "Copy your message"}
+            bare
+            color={copied ? palette.tones.green.ink : palette.dim}
+            onPress={() => onCopy(said, message.messageId)}
+          />
+          {onEdit ? (
+            <ReplyAction
+              icon="pencil"
+              label="Edit and send again"
+              bare
+              color={palette.dim}
+              onPress={() => onEdit(said)}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 });
@@ -377,6 +413,9 @@ const Message = memo(function Message({
   onCopy,
   useLabel,
   onUse,
+  sources,
+  onRegenerate,
+  onEdit,
 }: {
   message: ThreadMessageProjection;
   worktreeId: string;
@@ -387,7 +426,11 @@ const Message = memo(function Message({
   copied: boolean;
   onCopy: (text: string, key: string) => void;
   useLabel: string | undefined;
-  onUse: ((text: string) => void) | undefined;
+  onUse: (text: string) => void;
+  /** The pages the message's turn looked at. */
+  sources: TurnSources | undefined;
+  onRegenerate: (() => void) | undefined;
+  onEdit: ((text: string) => void) | undefined;
 }) {
   const palette = usePalette();
   const chatText = useChatText();
@@ -399,7 +442,18 @@ const Message = memo(function Message({
   const text = message.text.trim() ? message.text : undefined;
 
   if (message.role === "user") {
-    return <UserBubble message={message} worktreeId={worktreeId} time={time} />;
+    return (
+      <PictureGroup>
+        <UserBubble
+          message={message}
+          worktreeId={worktreeId}
+          time={time}
+          copied={copied}
+          onCopy={onCopy}
+          onEdit={onEdit}
+        />
+      </PictureGroup>
+    );
   }
 
   if (message.role === "system") {
@@ -416,60 +470,59 @@ const Message = memo(function Message({
   const fromAgent = message.role === "agent";
 
   return (
-    <View style={[local.reply, fromAgent ? [local.agentQuote, { borderLeftColor: palette.borderStrong }] : null]}>
-      {fromAgent ? (
-        <Text style={[local.meta, local.from, { color: palette.muted }]}>{`From ${from ?? "another agent"}`}</Text>
-      ) : null}
-      {text ? (
-        <Markdown text={text} size={chatText} threadId={message.threadId} worktreeId={worktreeId} showImages />
-      ) : null}
-      {files}
-      {visual?.kind === "image" && visual.caption ? (
-        <Text style={[local.meta, { color: palette.muted }]}>{visual.caption}</Text>
-      ) : null}
-      {visual?.kind === "html" ? (
-        <View style={[local.page, { backgroundColor: palette.well }]}>
-          <Icon name="monitor" size={18} color={palette.muted} />
-          <View style={local.pageText}>
-            <Text style={[local.pageTitle, { color: palette.text }]} numberOfLines={2}>
-              {visual.title}
-            </Text>
-            <Text style={[local.meta, { color: palette.muted }]}>
-              An interactive page. See it in this chat on the desktop.
-            </Text>
-          </View>
-        </View>
-      ) : null}
-      {finished && text ? (
-        <View style={local.actions}>
-          <ReplyAction
-            icon={copied ? "check" : "copy"}
-            label={copied ? "Copied" : "Copy"}
-            color={copied ? palette.tones.green.ink : palette.muted}
-            onPress={() => onCopy(message.text, message.messageId)}
-          />
-          {useLabel && onUse ? (
-            <ReplyAction
-              icon="arrowUp"
-              label={useLabel}
-              color={palette.muted}
-              onPress={() => onUse(message.text.trim())}
-            />
+    <CitationContext.Provider value={sources?.citations}>
+      <PictureGroup>
+        <View style={[local.reply, fromAgent ? [local.agentQuote, { borderLeftColor: palette.borderStrong }] : null]}>
+          {fromAgent ? (
+            <Text style={[local.meta, local.from, { color: palette.muted }]}>{`From ${from ?? "another agent"}`}</Text>
+          ) : null}
+          {text ? (
+            <Markdown text={text} size={chatText} threadId={message.threadId} worktreeId={worktreeId} showImages />
+          ) : null}
+          {files}
+          {visual?.kind === "image" && visual.caption ? (
+            <Text style={[local.meta, { color: palette.muted }]}>{visual.caption}</Text>
+          ) : null}
+          {visual?.kind === "html" ? <VisualPage message={message} visual={visual} /> : null}
+          {finished && sources ? <SourcesRow sources={sources.sources} /> : null}
+          {finished && text ? (
+            <View style={local.actions}>
+              <ReplyAction
+                icon={copied ? "check" : "copy"}
+                label={copied ? "Copied" : "Copy"}
+                color={copied ? palette.tones.green.ink : palette.muted}
+                onPress={() => onCopy(message.text, message.messageId)}
+              />
+              {onRegenerate ? (
+                <ReplyAction icon="reload" label="Regenerate" color={palette.muted} onPress={onRegenerate} />
+              ) : null}
+              {useLabel ? (
+                <ReplyAction
+                  icon="arrowUp"
+                  label={useLabel}
+                  color={palette.muted}
+                  onPress={() => onUse(message.text.trim())}
+                />
+              ) : null}
+            </View>
           ) : null}
         </View>
-      ) : null}
-    </View>
+      </PictureGroup>
+    </CitationContext.Provider>
   );
 });
 
 function ReplyAction({
   icon,
   label,
+  bare = false,
   color,
   onPress,
 }: {
-  icon: "check" | "copy" | "arrowUp";
+  icon: "check" | "copy" | "arrowUp" | "reload" | "pencil";
   label: string;
+  /** The icon alone. The label is still read aloud. */
+  bare?: boolean;
   color: string;
   onPress: () => void;
 }) {
@@ -484,7 +537,7 @@ function ReplyAction({
       style={({ pressed }) => [local.action, pressed ? { backgroundColor: palette.raised } : null]}
     >
       <Icon name={icon} size={14} color={color} />
-      <Text style={[local.actionText, { color }]}>{label}</Text>
+      {bare ? null : <Text style={[local.actionText, { color }]}>{label}</Text>}
     </Tappable>
   );
 }
@@ -583,6 +636,7 @@ const local = StyleSheet.create({
     paddingLeft: space.md,
   },
   actions: { flexDirection: "row", gap: space.md },
+  askedActions: { alignSelf: "flex-end", marginTop: -space.xs, marginRight: space.xs },
   action: {
     flexDirection: "row",
     alignItems: "center",
@@ -607,7 +661,4 @@ const local = StyleSheet.create({
   meta: { ...type.meta },
   steered: { flexDirection: "row", alignItems: "center", gap: space.xs },
   steeredText: { ...type.caption },
-  page: { flexDirection: "row", gap: space.md, padding: space.md, borderRadius: radius.md },
-  pageText: { flex: 1, gap: 2 },
-  pageTitle: { ...type.footnote, fontWeight: "600" },
 });

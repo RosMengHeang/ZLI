@@ -65,6 +65,30 @@ describe("transcript", () => {
     expect(work?.kind === "work" && work.work.running).toBe(true);
   });
 
+  it("leaves a turn stopped before it replied above the message sent after it", () => {
+    const at = (time: string) => ({ createdAt: `2026-12-02T${time}Z` });
+    const items = transcript(
+      [
+        { ...message("ask", "user"), ...at("09:00:00") },
+        { ...message("again", "user"), ...at("09:05:00") },
+        message("r2", "assistant", "t2"),
+      ],
+      [
+        step("read", "t1", { startedAt: "2026-12-02T09:00:05Z", status: "running" }),
+        step("edit", "t2", { startedAt: "2026-12-02T09:05:05Z" }),
+      ],
+    );
+    expect(items.map((item) => item.key)).toEqual(["ask", "work:t1", "again", "work:t2", "r2"]);
+  });
+
+  it("places a stopped turn by the order of turns when messages have no time", () => {
+    const items = transcript(
+      [message("ask", "user"), message("again", "user"), message("r2", "assistant", "t2")],
+      [step("read", "t1"), step("edit", "t2")],
+    );
+    expect(items.map((item) => item.key)).toEqual(["ask", "work:t1", "again", "work:t2", "r2"]);
+  });
+
   it("counts steps, failures, and edited lines", () => {
     const items = transcript(
       [message("r", "assistant", "t")],

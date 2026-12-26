@@ -36,23 +36,23 @@ describe("projectSections", () => {
     const feature = section?.worktrees[0];
     expect(feature?.worktree.branch).toBe("feature/login");
     expect(feature?.agents.map((agent) => [agent.name, agent.status.label])).toEqual([
-      ["Claude Code", "Needs you"],
-      ["Codex", "Working"],
+      ["New chat", "Needs you"],
+      ["Fix the login form", "Working"],
     ]);
     expect(feature?.agents.map((agent) => agent.helpers)).toEqual([0, 0]);
     expect(feature?.shells.map((shell) => shell.terminalId)).toEqual([ids.shell]);
     expect(section?.worktrees[1]?.agents).toEqual([]);
   });
 
-  it("groups chats into Waiting for you, Working, and Done at the bottom", () => {
+  it("groups chats into Needs you, Working, and Done at the bottom", () => {
     const groups = activityGroups(sampleProjection());
     expect(groups.map((group) => [group.bucket, group.title, group.items.map((item) => item.agent.name)])).toEqual([
-      ["waiting", "Waiting for you", ["Claude Code"]],
-      ["working", "Working", ["Codex"]],
-      ["done", "Done", ["Codex"]],
+      ["waiting", "Needs you", ["New chat"]],
+      ["working", "Working", ["Fix the login form"]],
+      ["done", "Done", ["New chat"]],
     ]);
-    expect(groups[0]?.items[0]?.preview).toContain("rm -rf build");
-    expect(groups[1]?.items[0]?.preview).toBe("npm test");
+    expect(groups[0]?.items[0]?.line.text).toContain("rm -rf build");
+    expect(groups[1]?.items[0]?.line.text).toBe("npm test");
     expect(runningShells(sampleProjection()).map((entry) => entry.shell.terminalId)).toEqual([ids.shell]);
   });
 
@@ -327,9 +327,9 @@ describe("thread details", () => {
     expect(done?.items.map((item) => item.agent.thread.threadId)).not.toContain(ids.working);
   });
 
-  it("pairs requests with their agent", () => {
+  it("pairs requests with their chat", () => {
     expect(pendingRequests(sampleProjection()).map((pending) => [pending.request.requestId, pending.name])).toEqual([
-      ["r1", "Claude Code"],
+      ["r1", "New chat"],
     ]);
     expect(pendingRequests(sampleProjection(), ids.working)).toEqual([]);
     expect(pendingRequests(undefined)).toEqual([]);
@@ -425,6 +425,7 @@ describe("commands", () => {
   it("calls an agent by the name the person gave it", () => {
     const providers = sampleProjection().providers;
     expect(agentTitle({ provider: "codex", name: "Bob" }, providers)).toBe("Bob");
+    expect(agentTitle({ provider: "codex", chatTitle: "Login fix" }, providers)).toBe("Login fix");
     expect(agentTitle({ provider: "codex" }, providers)).toBe("Codex");
   });
 

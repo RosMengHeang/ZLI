@@ -37,6 +37,24 @@ export function reviewFor(
   return projection?.reviews?.find((review) => review.worktreeId === worktreeId);
 }
 
+const LINE_SUFFIX = /(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/u;
+
+/**
+ * The changed file a path in a reply means, when the phone can show its diff. Agents write paths from the worktree,
+ * from the disk's root, and as a bare name, often with a line number after it.
+ */
+export function changedFile(review: ReviewProjection | undefined, path: string): string | undefined {
+  if (!review) return undefined;
+  const wanted = path.trim().replace(LINE_SUFFIX, "").replaceAll("\\", "/").replace(/^\.\//u, "");
+  if (!wanted || wanted.endsWith("/")) return undefined;
+  const found =
+    review.files.find((file) => file.path === wanted) ??
+    review.files.find((file) => /^(?:\/|[a-z]:)/iu.test(wanted) && wanted.endsWith(`/${file.path}`));
+  const named = wanted.includes("/") ? [] : review.files.filter((file) => file.path.endsWith(`/${wanted}`));
+  const file = found ?? (named.length === 1 ? named[0] : undefined);
+  return file && !diffUnavailable(file, review) ? file.path : undefined;
+}
+
 /** Reads the changes again against the base the desktop already compares against, or the last commit. */
 export function refreshCommand(worktreeId: string, review: Pick<ReviewProjection, "baseRef"> | undefined) {
   return { type: "review.refresh" as const, worktreeId, baseRef: review?.baseRef ?? "HEAD" };

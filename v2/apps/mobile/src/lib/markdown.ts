@@ -4,6 +4,8 @@
  * inline images, and links inside them. Anything else stays as the text it was, so nothing an agent
  * wrote is lost.
  */
+import { linkLabel } from "@zli-v2/client-runtime";
+import { videoMimeType } from "@zli-v2/contracts";
 
 export type Inline =
   | { kind: "text"; text: string }
@@ -23,6 +25,7 @@ export type Block =
   | { kind: "heading"; level: number; inline: Inline[] }
   | { kind: "paragraph"; inline: Inline[] }
   | { kind: "image"; alt: string; src: string }
+  | { kind: "video"; src: string; title?: string }
   | { kind: "code"; language: string | undefined; text: string }
   | ListBlock
   | { kind: "quote"; blocks: Block[] }
@@ -33,11 +36,27 @@ const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/u;
 const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/u;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/u;
 const IMAGE = /^\s*!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)\s*$/u;
+const VIDEO_TAG = /^\s*<video\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>(?:.*<\/video>)?\s*$/iu;
+const INLINE_VIDEO_TAG = /<video\s(?:[^<>\n]*?\s)?src=(?:"[^"<>\n]+"|'[^'<>\n]+')[^<>\n]*>(?:[^<\n]*<\/video>)?/u;
 const ITEM = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/u;
 const TASK = /^\[([ xX])\]\s+(.*)$/su;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/u;
 const QUOTE = /^\s{0,3}>\s?(.*)$/u;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/u;
+
+/** Whether a file path or web address names a video the phone can try to play. */
+export function isVideoSource(src: string): boolean {
+  return videoMimeType(src.split(/[?#]/u)[0] ?? src) !== undefined;
+}
+
+/** The address and caption of a `<video>` tag, which some agents write to show a recording. */
+function videoTag(token: string): { src: string; title: string } {
+  const attribute = (name: string) => {
+    const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "iu").exec(token);
+    return (match?.[1] ?? match?.[2] ?? "").trim();
+  };
+  return { src: attribute("src"), title: attribute("label") || attribute("title") };
+}
 
 /** Strips `<...>` wrappers and optional Markdown title (`"title"` or `'title'`) from a link/image target. */
 function cleanTarget(raw: string): string {
@@ -211,7 +230,17 @@ export function parseMarkdown(source: string): Block[] {
     if (image) {
       flush();
       const rawSrc = cleanTarget(image[2] ?? "");
-      if (rawSrc) blocks.push({ kind: "image", alt: (image[1] ?? "").trim(), src: rawSrc });
+      const title = (image[1] ?? "").trim();
+      if (isVideoSource(rawSrc)) blocks.push({ kind: "video", src: rawSrc, ...(title ? { title } : {}) });
+      else if (rawSrc) blocks.push({ kind: "image", alt: (image[1] ?? "").trim(), src: rawSrc });
+      index += 1;
+      continue;
+    }
+
+    if (VIDEO_TAG.test(line)) {
+      flush();
+      const { src, title } = videoTag(line);
+      blocks.push({ kind: "video", src, ...(title ? { title } : {}) });
       index += 1;
       continue;
     }
@@ -236,7 +265,7 @@ export function parseMarkdown(source: string): Block[] {
         const header = rawHeader.map(parseInline);
         const rows: Inline[][][] = [];
         index += 2;
-        while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
+        while (index < lines.length && (lines[index] ?? "").includes("|") && !openFence(lines[index] ?? "")) {
           const rowCells = tableCells(lines[index] ?? "");
           rows.push(rawHeader.map((_, column) => parseInline(rowCells[column] ?? "")));
           index += 1;
@@ -273,6 +302,45 @@ export function parseMarkdown(source: string): Block[] {
   return blocks;
 }
 
+/** Blocks by the piece of text they came from, so a reply being written keeps the blocks that did not change. */
+export type ParsedPieces = ReadonlyMap<string, Block[]>;
+
+/**
+ * The same blocks as `parseMarkdown`, taking pieces already read from `known`. A reply grows at its end, so only its
+ * last piece is read again for each new word, and the earlier blocks keep their identity.
+ */
+export function parseGrowing(source: string, known: ParsedPieces): { blocks: Block[]; pieces: ParsedPieces } {
+  const pieces = new Map<string, Block[]>();
+  const blocks: Block[] = [];
+  for (const piece of splitPieces(source)) {
+    const parsed = pieces.get(piece) ?? known.get(piece) ?? parseMarkdown(piece);
+    pieces.set(piece, parsed);
+    blocks.push(...parsed);
+  }
+  return { blocks, pieces };
+}
+
+/** Cuts text at the blank lines that end every block: outside code, and not before a list item, which carries a list on. */
+function splitPieces(source: string): string[] {
+  const lines = source.replace(/\r\n?/gu, "\n").split("\n");
+  const pieces: string[] = [];
+  let from = 0;
+  let marker: string | undefined;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (marker !== undefined) {
+      if (closesFence(line, marker)) marker = undefined;
+      continue;
+    }
+    marker = openFence(line)?.marker;
+    if (marker !== undefined || line.trim() || ITEM.test(lines[index + 1] ?? "")) continue;
+    if (index > from) pieces.push(lines.slice(from, index).join("\n"));
+    from = index + 1;
+  }
+  if (from < lines.length) pieces.push(lines.slice(from).join("\n"));
+  return pieces;
+}
+
 type Rule = { pattern: RegExp; make: (match: RegExpExecArray) => { node: Inline; consumed: number } };
 
 const INLINE_RULES: Rule[] = [
@@ -294,6 +362,13 @@ const INLINE_RULES: Rule[] = [
       },
       consumed: match[0].length,
     }),
+  },
+  {
+    pattern: INLINE_VIDEO_TAG,
+    make: (match) => {
+      const { src, title } = videoTag(match[0]);
+      return { node: { kind: "image", alt: title, src }, consumed: match[0].length };
+    },
   },
   {
     pattern: /!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)/u,
@@ -338,7 +413,7 @@ const INLINE_RULES: Rule[] = [
     make: (match) => {
       const url = trimUrl(match[0]);
       return {
-        node: { kind: "link", url, children: [{ kind: "text", text: url }] },
+        node: { kind: "link", url, children: [{ kind: "text", text: linkLabel(url) }] },
         consumed: url.length,
       };
     },
@@ -376,9 +451,9 @@ function canonicalImageKey(raw: string): string {
     .replace(/\/+/gu, "/");
 }
 
-function isMentionableImagePath(candidate: string): boolean {
-  if (!candidate || /[*?{}<>|"\n]/u.test(candidate) || /^https?:\/\//iu.test(candidate)) return false;
-  if (!IMAGE_EXT.test(candidate)) return false;
+function isMentionablePath(candidate: string): boolean {
+  if (!candidate || /[*?{}<>|"\n]/u.test(candidate) || /^(?:https?|mailto|data):/iu.test(candidate)) return false;
+  if (!IMAGE_EXT.test(candidate) && !isVideoSource(candidate)) return false;
   const base = candidate.replaceAll("\\", "/").split("/").at(-1) ?? "";
   const dot = base.lastIndexOf(".");
   return dot > 0;
@@ -396,19 +471,19 @@ function listInlines(block: ListBlock): Inline[][] {
 }
 
 /**
- * Image paths an agent named in inline code without Markdown image syntax (e.g. ``Saved to `assets/out.png` ``),
- * skipping code blocks and images already embedded via `![alt](path)`. Matches desktop's `mentionedImages`.
+ * Picture and video files an agent named in inline code or linked (e.g. ``Saved to `assets/out.png` ``), skipping
+ * code blocks and files already embedded. Matches the desktop's `mentionedMedia`.
  */
-export function mentionedImages(blocks: readonly Block[]): string[] {
+export function mentionedMedia(blocks: readonly Block[]): string[] {
   const embedded = new Set<string>();
   const found: string[] = [];
   const seen = new Set<string>();
   const inspect = (inline: readonly Inline[]) => {
     walkInline(inline, (part) => {
       if (part.kind === "image" && part.src) embedded.add(canonicalImageKey(part.src));
-      else if (part.kind === "code") {
-        const candidate = part.text.trim();
-        if (isMentionableImagePath(candidate)) {
+      else if (part.kind === "code" || part.kind === "link") {
+        const candidate = (part.kind === "code" ? part.text : part.url).trim();
+        if (isMentionablePath(candidate)) {
           const key = canonicalImageKey(candidate);
           if (!seen.has(key)) {
             seen.add(key);
@@ -423,6 +498,7 @@ export function mentionedImages(blocks: readonly Block[]): string[] {
       case "code":
       case "rule":
         return;
+      case "video":
       case "image":
         if (block.src) embedded.add(canonicalImageKey(block.src));
         return;
@@ -457,8 +533,12 @@ export function plainText(inline: readonly Inline[]): string {
     .join("");
 }
 
+/** More than one line of a list can hold, so a long reply is not read whole for its first words. */
+const PREVIEW_SOURCE = 1_200;
+
 /** Markdown read down to one line of plain words, for a chat list's preview. */
-export function previewText(source: string): string {
+export function previewText(text: string): string {
+  const source = text.slice(0, PREVIEW_SOURCE);
   const words = (block: Block): string[] => {
     switch (block.kind) {
       case "heading":
@@ -477,6 +557,7 @@ export function previewText(source: string): string {
         return [block.text];
       case "table":
         return [block.header.map(plainText).join(" ")];
+      case "video":
       case "rule":
         return [];
     }

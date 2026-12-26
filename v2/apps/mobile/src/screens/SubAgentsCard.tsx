@@ -1,6 +1,7 @@
 import { memo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { useMachine } from "../LinkContext.js";
 import { type SubAgent, subAgentsLabel } from "../lib/subAgents.js";
 import { useNavigation } from "../navigation.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
@@ -16,7 +17,7 @@ const SHOWN = 3;
  * screen: its own chat, its terminal, or its task transcript.
  */
 export const SubAgentsCard = memo(function SubAgentsCard({
-  agents,
+  agents: listed,
   worktreeId,
 }: {
   agents: readonly SubAgent[];
@@ -25,6 +26,8 @@ export const SubAgentsCard = memo(function SubAgentsCard({
   const palette = usePalette();
   const navigation = useNavigation();
   const [all, setAll] = useState(false);
+  // A terminal on another machine cannot be opened from the phone.
+  const agents = useMachine() ? listed.filter((agent) => agent.kind !== "terminal") : listed;
   const open = (agent: SubAgent) => {
     if (agent.kind === "chat") navigation.push({ name: "agent", threadId: agent.id });
     else if (agent.kind === "terminal") navigation.push({ name: "terminal", terminalId: agent.id });
@@ -38,6 +41,7 @@ export const SubAgentsCard = memo(function SubAgentsCard({
   };
   const shown = all ? agents : agents.filter((agent, index) => agent.active || index < SHOWN);
   const hidden = agents.length - shown.length;
+  if (agents.length === 0) return null;
   return (
     <View style={[local.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
       <View style={local.head}>

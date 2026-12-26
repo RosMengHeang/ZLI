@@ -17,7 +17,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { Alert, KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { BUDDY_HEX, buddyRows } from "../lib/buddies.js";
 import { accessLabel, BUDDY_ACCESS, buddyStats, engineLabel, money, QUALITY_LEVELS, VOICES } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
@@ -53,7 +53,7 @@ type Run = (command: Record<string, unknown> & { type: string }, fallback: strin
 export function BuddyProfileScreen({ buddyId }: { buddyId: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>("activity");

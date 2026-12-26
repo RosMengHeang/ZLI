@@ -4,6 +4,7 @@ import { Alert, KeyboardAvoidingView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { chatName } from "../lib/chatName.js";
 import { addToDraft, chatDraftKey } from "../lib/drafts.js";
 import {
   askSideChat,
@@ -13,7 +14,7 @@ import {
   sideChatOf,
   startSideChat,
 } from "../lib/sideChat.js";
-import { agentTitle, pendingRequests, queuedMessages } from "../lib/views.js";
+import { pendingRequests, queuedMessages } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import { space, usePalette } from "../theme.js";
@@ -75,7 +76,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
     );
   }
 
-  const name = agentTitle(main, projection.providers);
+  const name = chatName(projection, main);
   const online = snapshot.state.kind === "online";
   const blocked = side ? undefined : sideChatBlocked(projection, main);
   const running = side?.status === "working";
@@ -136,6 +137,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
         liveLabel={running ? liveLabel : "Reading the conversation"}
         turnId={side?.activeTurnId}
         nameOf={() => undefined}
+        onEdit={(text) => addToDraft(`side:${mainId}`, text)}
         useReply={{
           label: "Use in chat",
           onPress: (text) => {

@@ -1,12 +1,13 @@
-import { useLink, useLinkStatus, useQuietProjection } from "../LinkContext.js";
+import { quietProjection, useLink, useMachine, useQuietProjection } from "../LinkContext.js";
 import { changeTotals, reviewFor, spokenTotals } from "../lib/changes.js";
 import { sendCommand } from "../lib/launch.js";
+import type { RemoteLink } from "../lib/link.js";
 import { newShellCommand } from "../lib/views.js";
-import { useNavigation } from "../navigation.js";
+import { type Navigation, useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import type { ToolAction } from "./ListActions.js";
 
-export type QuickTools = {
+type QuickTools = {
   changes?:
     | {
         files: number;
@@ -28,15 +29,16 @@ export type QuickTools = {
     | undefined;
 };
 
-/**
- * Structured quick tools for the chat screen's tool strip: uncommitted Changes (with live counts) and Terminal
- * (with whether a shell is already running).
- */
-export function useAgentQuickTools(threadId: string, onError: (message: string | undefined) => void): QuickTools {
-  const navigation = useNavigation();
-  const link = useLink();
-  const { state } = useLinkStatus();
-  const projection = useQuietProjection();
+type Reach = {
+  link: RemoteLink;
+  navigation: Navigation;
+  onError: (message: string | undefined) => void;
+};
+
+/** Uncommitted Changes (with live counts), Terminal (with whether a shell is already running), and Browser. */
+function quickTools({ link, navigation, onError }: Reach, threadId: string): QuickTools {
+  const { state } = link.getSnapshot();
+  const projection = quietProjection(link);
   const thread = projection?.threads.find((candidate) => candidate.threadId === threadId);
   const worktree = projection?.worktrees.find((candidate) => candidate.worktreeId === thread?.worktreeId);
   if (!projection || !thread || !worktree || worktree.status !== "ready") return {};
@@ -95,13 +97,27 @@ export function useAgentQuickTools(threadId: string, onError: (message: string |
   };
 }
 
+/** `useAgentTools` for a list: reads a chat's tools when its menu opens, so rows do not each follow them. */
+export function useToolsFor(onError: (message: string | undefined) => void): (threadId: string) => ToolAction[] {
+  const link = useLink();
+  const navigation = useNavigation();
+  // A phone reaches only the chat on another machine, not its files, shells or browser.
+  const elsewhere = useMachine() !== undefined;
+  return (threadId) => (elsewhere ? [] : agentTools({ link, navigation, onError }, threadId));
+}
+
 /**
  * An agent's tools for its "..." menu, as the desktop tile's Environment popover lists them: the changes in its
  * worktree, and a shell there (the running one, or a new one).
  */
 export function useAgentTools(threadId: string, onError: (message: string | undefined) => void): ToolAction[] {
-  const quick = useAgentQuickTools(threadId, onError);
-  const projection = useQuietProjection();
+  useQuietProjection();
+  return useToolsFor(onError)(threadId);
+}
+
+function agentTools(reach: Reach, threadId: string): ToolAction[] {
+  const quick = quickTools(reach, threadId);
+  const projection = quietProjection(reach.link);
   const thread = projection?.threads.find((candidate) => candidate.threadId === threadId);
   const worktree = projection?.worktrees.find((candidate) => candidate.worktreeId === thread?.worktreeId);
   if (!projection || !thread || !worktree) return [];
