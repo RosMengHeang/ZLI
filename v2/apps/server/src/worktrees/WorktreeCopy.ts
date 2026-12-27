@@ -1,5 +1,6 @@
-import { cp, glob, lstat, mkdir, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { type CopyOptions, constants } from "node:fs";
+import { chmod, copyFile, cp, glob, lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { repoPatternProblem } from "@zli-v2/contracts";
 
@@ -91,13 +92,57 @@ async function copyEntry(
   if (!isWithin(treeRoot, ancestor, true)) return "Its folder in the worktree resolves outside the worktree.";
   if (!(await lstat(ancestor)).isDirectory()) return "Its folder is a file in the worktree.";
   await mkdir(dirname(target), { recursive: true });
-  await cp(source, target, {
+  await copyTree(source, target, {
     recursive: true,
     errorOnExist: true,
     force: false,
     filter: async (path) => !(await lstat(path)).isSymbolicLink(),
   });
   return undefined;
+}
+
+/** Files copied at once. Node works on four files at a time for the whole app, so one place stays free for the rest. */
+const COPY_CONCURRENCY = 3;
+
+/**
+ * `cp` for a folder, but several files at a time: `cp` takes them one by one, and a node_modules has tens of
+ * thousands. Links and anything else that is not a plain file or folder still go through `cp`.
+ */
+export async function copyTree(source: string, target: string, options: CopyOptions): Promise<void> {
+  if (!(await lstat(source)).isDirectory()) return cp(source, target, options);
+  const folders: { target: string; mode: number }[] = [];
+  const waiting: (() => Promise<void>)[] = [];
+  const addFolder = (from: string, to: string) => async () => {
+    const { mode } = await lstat(from);
+    await mkdir(to);
+    folders.push({ target: to, mode });
+    for (const entry of await readdir(from, { withFileTypes: true })) {
+      const [inner, copy] = [join(from, entry.name), join(to, entry.name)];
+      if (entry.isDirectory()) waiting.push(addFolder(inner, copy));
+      else if (entry.isFile()) waiting.push(() => copyFile(inner, copy, constants.COPYFILE_EXCL));
+      else waiting.push(() => cp(inner, copy, options));
+    }
+  };
+  waiting.push(addFolder(source, target));
+  // Every started copy ends before a failure is reported, so removing the worktree does not race with one.
+  const running = new Set<Promise<void>>();
+  let failure: { error: unknown } | undefined;
+  while (running.size > 0 || (waiting.length > 0 && !failure)) {
+    while (!failure && running.size < COPY_CONCURRENCY) {
+      const next = waiting.pop();
+      if (!next) break;
+      const task = next()
+        .catch((error: unknown) => {
+          failure ??= { error };
+        })
+        .finally(() => running.delete(task));
+      running.add(task);
+    }
+    await Promise.race(running);
+  }
+  if (failure) throw failure.error;
+  // Last and from the inside out, since a folder can be read-only.
+  for (const folder of folders.reverse()) await chmod(folder.target, folder.mode);
 }
 
 /** The real location of the closest folder above `path` that exists, looking no higher than `stopAt`. */
