@@ -93,6 +93,54 @@ describe("BrowserStreamHost", () => {
     expect(fakeCdp.sent.filter((c) => c.method === "Page.stopScreencast")).toHaveLength(1);
   });
 
+  it("sends a slow viewer only the newest frame, and the last one even after the page stops changing", async () => {
+    vi.useFakeTimers();
+    try {
+      const fakeCdp = makeFakeCdp();
+      const host = new BrowserStreamHost(() => makeBackend(sampleTab, fakeCdp.cdp));
+      let behind = false;
+      const slow: string[] = [];
+      const fast: string[] = [];
+      const frames = (into: string[]) => (message: ServerControl) => {
+        if (message.type === "gateway.browser.frame") into.push(message.data);
+      };
+      const slowViewer = host.createSession(frames(slow), () => behind);
+      const fastViewer = host.createSession(frames(fast));
+      await slowViewer.subscribe(tabId);
+      await fastViewer.subscribe(tabId);
+      await vi.advanceTimersByTimeAsync(50);
+      slow.length = 0;
+      fast.length = 0;
+      const paint = async (data: string) => {
+        fakeCdp.emit("Page.screencastFrame", { data, sessionId: 1 });
+        await vi.advanceTimersByTimeAsync(50);
+      };
+
+      await paint("one");
+      behind = true;
+      await paint("two");
+      await paint("three");
+      await paint("four");
+      expect(slow).toEqual(["one"]);
+      expect(fast).toEqual(["one", "two", "three", "four"]);
+
+      behind = false;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(slow).toEqual(["one", "four"]);
+
+      behind = true;
+      await paint("five");
+      slowViewer.unsubscribe(tabId);
+      behind = false;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(slow).toEqual(["one", "four"]);
+      fastViewer.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("forwards pointer, wheel, and text input events to CDP", async () => {
     const fakeCdp = makeFakeCdp();
     const host = new BrowserStreamHost(() => makeBackend(sampleTab, fakeCdp.cdp));

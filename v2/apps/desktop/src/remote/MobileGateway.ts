@@ -110,6 +110,8 @@ export const PHONE_SOCKET_OPTIONS = { maxPayload: MAX_PHONE_FRAME_BYTES, perMess
 const STEPS_WAIT_MS = 2_000;
 const STEPS_POLL_MS = 20;
 const MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
+/** With this much waiting, about a frame of a browser page, the next frame waits so the phone does not fall behind. */
+const MAX_BROWSER_BUFFERED_BYTES = 128 * 1024;
 const MAX_UNAUTHENTICATED = 16;
 /** Relay connections share this smaller part of MAX_UNAUTHENTICATED, so strangers online cannot crowd out the LAN. */
 const MAX_UNAUTHENTICATED_RELAY = 4;
@@ -364,7 +366,10 @@ export class MobileGateway {
       }
       socket.send(slimThreads ? channel.seal(packJson(message)) : channel.sealJson(message));
     };
-    browserSession = options.browser?.createSession((msg) => sendSealed(msg));
+    browserSession = options.browser?.createSession(
+      (msg) => sendSealed(msg),
+      () => socket.bufferedAmount > MAX_BROWSER_BUFFERED_BYTES,
+    );
     tunnelSession = new PreviewTunnelSession({
       send: (msg) => sendSealed(msg),
       isEnabled: () => options.store.previewTunnel,
