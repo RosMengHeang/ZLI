@@ -77,7 +77,7 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
 import { parkableThreads } from "../db/StepParking.js";
 import { AgentServers } from "../devservers/agentServers.js";
-import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
+import { BackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
 import { ForgeService } from "../forges/ForgeService.js";
@@ -226,6 +226,7 @@ export class RpcServer {
   private readonly attachmentsDir: string | undefined;
   private readonly pullRequestService: PullRequestService;
   private readonly agentServers = new AgentServers();
+  private readonly backgroundCommands = new BackgroundCommands();
   private readonly gitChangesService: GitChangesService;
   private readonly issues: IssueSources;
   private readonly forges: ForgeService;
@@ -1189,7 +1190,7 @@ export class RpcServer {
       const [servers, background] = await Promise.all([
         // Without the ports or processes, ZLI cannot tell the chat's servers from other programs, so it names none.
         this.agentServers.find(projection, command.threadIds).catch(() => []),
-        findBackgroundCommands(projection, command.threadIds).catch(() => []),
+        this.backgroundCommands.find(projection, command.threadIds).catch(() => []),
       ]);
       send(client, {
         type: "response",
