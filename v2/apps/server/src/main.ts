@@ -341,9 +341,13 @@ export async function startRuntime(options: {
     return { ...(projectPath ? { projectPath } : {}), ...(worktree ? { worktreePath: worktree.path } : {}) };
   });
   const mcpOptions = {
-    mcpServers: async ({ worktreeId }: McpServerContext): Promise<McpServerSpec[]> => {
+    mcpServers: async ({ worktreeId, appsDirect }: McpServerContext): Promise<McpServerSpec[]> => {
       const projectPath = await projectPathFor(worktreeId).catch(() => undefined);
-      return mcpServers.specs({ ...(projectPath ? { projectPath } : {}), ...(worktreeId ? { worktreeId } : {}) });
+      return mcpServers.specs({
+        ...(projectPath ? { projectPath } : {}),
+        ...(worktreeId ? { worktreeId } : {}),
+        ...(appsDirect ? { appsDirect } : {}),
+      });
     },
     mcpConfigDir,
   };

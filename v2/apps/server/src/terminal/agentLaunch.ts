@@ -18,6 +18,7 @@ import {
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
 import { type ProjectFileProvider, projectMcpFile, projectMcpFileContents } from "../browser-tool/mcpSettingsFiles.js";
+import { liftAppsHeader } from "../mcp/ConnectedApps.js";
 import { type ConnectTool, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type EnvRefs, withoutCommandLineSecrets } from "./commandLineSecrets.js";
 
@@ -286,6 +287,11 @@ export type AgentMcpLaunchOptions = {
   connectTool?: ConnectTool;
 };
 
+/** Agents whose terminal gets the connected apps' relay token through its environment, never a file or a flag. */
+export function takesAppsDirectly(provider: ListedProviderKind): boolean {
+  return provider === "claude-code" || provider === "codex" || provider === "opencode";
+}
+
 /** Flags and environment that give one agent launch its MCP servers. A config file that cannot be written leaves its flag out. */
 export async function agentMcpLaunch(
   provider: ListedProviderKind,
@@ -301,6 +307,11 @@ export async function agentMcpLaunch(
       : provider === "opencode"
         ? { specs: [...all], env: {} }
         : liftSecretEnv(all);
+  if (provider === "claude-code") {
+    const apps = liftAppsHeader(lifted.specs);
+    lifted.specs = apps.specs;
+    Object.assign(lifted.env, apps.env);
+  }
   const specs = lifted.specs;
   const kind = mcpConfigFileKind(provider);
   let configFile: string | undefined;

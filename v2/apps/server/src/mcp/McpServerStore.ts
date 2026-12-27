@@ -45,7 +45,8 @@ export type ConnectTool = { command: string; script: string };
 
 /** Where an agent is about to start. Servers limited to some projects reach only agents in those projects. */
 /** `worktreeId`: whose agent this is, so the connected apps' relay knows whose calls they are. */
-export type McpSpecContext = { projectPath?: string; worktreeId?: string };
+/** `appsDirect`: see McpServerContext. Leave it out wherever the servers end up in a file as they are. */
+export type McpSpecContext = { projectPath?: string; worktreeId?: string; appsDirect?: boolean };
 
 /** A request about a server that cannot be done as asked, worth showing the person as is. */
 export class McpRequestError extends Error {}
@@ -369,14 +370,12 @@ export class McpServerStore {
         // On demand, agents reach these through ZLI's own server instead. Connected apps keep their own server: it
         // already finds tools by itself, and its relay needs each worktree's token to ask in the right chat.
         .filter((server) => this.loading === "upfront" || this.isAppsServer(server))
-        .map((server) =>
-          mcpLaunchSpec(
-            server,
-            this.isAppsServer(server)
-              ? { ...this.launchOptions(server), headerEnv: CONNECT_HEADERS_ENV }
-              : this.launchOptions(server),
-          ),
-        )
+        .map((server) => {
+          if (!this.isAppsServer(server)) return mcpLaunchSpec(server, this.launchOptions(server));
+          // Only a worktree's own token goes out directly. Turned-off tools still need the bridge to hide them.
+          if (context.appsDirect && server === apps && !hasHiddenTools(server)) return mcpLaunchSpec(server);
+          return mcpLaunchSpec(server, { ...this.launchOptions(server), headerEnv: CONNECT_HEADERS_ENV });
+        })
     );
   }
 

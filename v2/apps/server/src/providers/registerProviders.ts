@@ -16,11 +16,13 @@ import {
   type BrowserToolConfig,
   bindAgentCaller,
   codexServerConfig,
+  type McpServerContext,
   type McpServerSource,
   type McpServerSpec,
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
 import { FileService } from "../files/FileService.js";
+import { liftAppsHeader } from "../mcp/ConnectedApps.js";
 import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
 import { agentFolderTrust } from "../terminal/agentTrust.js";
@@ -244,9 +246,9 @@ export function createDynamicAcpAdapter(
   agent: SavedAcpAgent,
   options: ProviderRegistryOptions = {},
 ): AcpProviderAdapter {
-  const addedServers = async (worktreeId: string | undefined): Promise<readonly McpServerSpec[]> => {
+  const addedServers = async (context: McpServerContext): Promise<readonly McpServerSpec[]> => {
     try {
-      return (await options.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
+      return (await options.mcpServers?.(context)) ?? [];
     } catch {
       return [];
     }
@@ -271,7 +273,7 @@ export function createDynamicAcpAdapter(
     ...(agent.env ? { extraEnv: agent.env } : {}),
     ...(options.privateDir ? { privateDir: options.privateDir } : {}),
     ...(options.browserTool ? { browserTool: options.browserTool } : {}),
-    ...(options.mcpServers ? { mcpServers: (context) => addedServers(context.worktreeId) } : {}),
+    ...(options.mcpServers ? { mcpServers: addedServers } : {}),
     ...(options.metroEnv ? { metroEnv } : {}),
   });
 }
@@ -284,9 +286,9 @@ export function createProviderRegistry(
   const browserTool = options.browserTool;
   const writeMcpConfig = options.writeMcpConfig ?? writeAgentMcpConfig;
   const mcpConfigDir = browserTool?.mcpConfigDir ?? options.mcpConfigDir;
-  const addedServers = async (worktreeId: string | undefined): Promise<readonly McpServerSpec[]> => {
+  const addedServers = async (context: McpServerContext): Promise<readonly McpServerSpec[]> => {
     try {
-      return (await options.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
+      return (await options.mcpServers?.(context)) ?? [];
     } catch {
       return [];
     }
@@ -295,7 +297,8 @@ export function createProviderRegistry(
     worktreeId && threadId ? browserTool?.callerProof?.(worktreeId, threadId) : undefined;
   const allServers = async (worktreeId: string | undefined, cwd: string, proof?: string) => [
     ...(browserTool ? bindAgentCaller(await agentZliMcpServerSpecs(browserTool, worktreeId, cwd), proof) : []),
-    ...(await addedServers(worktreeId)),
+    // Every caller below passes headers over a pipe or in memory, or swaps them for environment references.
+    ...(await addedServers({ ...(worktreeId ? { worktreeId } : {}), appsDirect: true })),
   ];
   // Claude Code, Codex, and Droid take folder trust only from their settings files, so nothing is added to the launch.
   const trustFolder = async (
@@ -321,8 +324,11 @@ export function createProviderRegistry(
     const proof = proofFor(worktreeId, threadId);
     // Agents sharing a config file resolve their own credential in the launching process.
     const servers = liftSecretEnv(await allServers(worktreeId, cwd, proof ? `\${ZLI_AGENT_PROOF}` : undefined));
-    if (proof) servers.env.ZLI_AGENT_PROOF = proof;
-    return servers;
+    const apps = liftAppsHeader(servers.specs);
+    return {
+      specs: apps.specs,
+      env: { ...servers.env, ...apps.env, ...(proof ? { ZLI_AGENT_PROOF: proof } : {}) },
+    };
   };
   const projectServers = async (
     provider: "cursor-agent" | "droid",
@@ -471,7 +477,7 @@ export function createProviderRegistry(
           approveTool: isBuddyToolCall,
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
           ...(browserTool ? { browserTool } : {}),
-          ...(options.mcpServers ? { mcpServers: (context) => addedServers(context.worktreeId) } : {}),
+          ...(options.mcpServers ? { mcpServers: addedServers } : {}),
           ...(options.metroEnv ? { metroEnv } : {}),
         }),
     ),

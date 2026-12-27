@@ -55,7 +55,14 @@ export type McpHttpServerSpec = {
 export type McpServerSpec = McpStdioServerSpec | McpHttpServerSpec;
 
 /** Where an agent is about to start, so servers limited to some projects reach only agents there. */
-export type McpServerContext = { worktreeId?: string };
+export type McpServerContext = {
+  worktreeId?: string;
+  /**
+   * The caller can hand over an HTTP server's header without writing it to a file or a command line, so the connected
+   * apps come as the relay's address instead of a helper process for each agent.
+   */
+  appsDirect?: boolean;
+};
 
 /** MCP servers added in Settings, read at each launch so a change applies to the next agent. */
 export type McpServerSource = (
@@ -311,17 +318,21 @@ export function codexMcpArgs(spec: McpServerSpec): string[] {
 export function codexServerConfig(spec: McpServerSpec): Record<string, unknown> {
   if (isHttpSpec(spec)) {
     const headers = Object.keys(spec.headers).length > 0 ? { http_headers: { ...spec.headers } } : {};
-    return { [`mcp_servers.${spec.name}`]: { url: spec.url, ...headers } };
+    return { [`mcp_servers.${spec.name}`]: { url: spec.url, ...headers, ...codexToolTimeout(spec) } };
   }
   return {
     [`mcp_servers.${spec.name}`]: {
       command: spec.command,
       args: [...spec.args],
       env: { ...spec.env },
-      // The connected apps' relay can hold a call while the person answers its card: Codex waits for that answer.
-      ...(spec.name === "composio" ? { tool_timeout_sec: 900 } : {}),
+      ...codexToolTimeout(spec),
     },
   };
+}
+
+/** The connected apps' relay can hold a call while the person answers its card: Codex waits for that answer. */
+function codexToolTimeout(spec: McpServerSpec): { tool_timeout_sec?: number } {
+  return spec.name === "composio" ? { tool_timeout_sec: 900 } : {};
 }
 
 /** OpenCode inline config, merged into any OPENCODE_CONFIG_CONTENT the user already set. */

@@ -9,10 +9,10 @@ import {
 } from "@zli-v2/contracts";
 import * as z from "zod";
 
-import { writeFileAtomic } from "../browser-tool/browserTool.js";
+import { type McpServerSpec, writeFileAtomic } from "../browser-tool/browserTool.js";
 import { SecretBox } from "../secrets/SecretBox.js";
 import type { AppsUpstream } from "./AppsProxy.js";
-import { McpRequestError } from "./McpServerStore.js";
+import { liftHeaderEnv, McpRequestError } from "./McpServerStore.js";
 
 /** Composio's API. One project key makes one Tool Router session, whose MCP server every agent gets. */
 const API = "https://backend.composio.dev/api/v3.1";
@@ -485,4 +485,20 @@ function scrub(message: string, apiKey: string): string {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * For an agent whose servers go into a file with their headers as they are: the connected apps' relay token becomes an
+ * environment reference, so another worktree cannot read it there.
+ */
+export function liftAppsHeader(specs: readonly McpServerSpec[]): {
+  specs: McpServerSpec[];
+  env: Record<string, string>;
+} {
+  const apps = liftHeaderEnv(specs.filter((spec) => spec.name === CONNECTED_APPS_SERVER));
+  let next = 0;
+  return {
+    specs: specs.map((spec) => (spec.name === CONNECTED_APPS_SERVER ? (apps.specs[next++] ?? spec) : spec)),
+    env: apps.env,
+  };
 }
