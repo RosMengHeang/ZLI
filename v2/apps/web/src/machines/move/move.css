@@ -9,6 +9,10 @@
   flex-shrink: 1;
 }
 
+.move-dialog .segmented-item:first-child {
+  flex-shrink: 0;
+}
+
 .move-dialog .segmented {
   max-width: 100%;
 }
