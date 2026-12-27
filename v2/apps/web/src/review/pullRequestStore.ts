@@ -5,10 +5,11 @@ import type {
   ThreadActivityProjection,
   ThreadMessageProjection,
 } from "@zli-v2/contracts";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef } from "react";
 
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, shareUnchanged } from "../runtime/runtimeStore.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { type Dispatch, pullRequestStatus } from "./pullRequestClient.js";
 
 export type PullRequestEntry = {
@@ -76,7 +77,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function usePullRequestEntry(worktreeId: string | undefined): PullRequestEntry | undefined {
-  return useSyncExternalStore(subscribe, () => (worktreeId ? entries.get(worktreeId) : undefined));
+  return useExternalStore(subscribe, () => (worktreeId ? entries.get(worktreeId) : undefined));
 }
 
 /**
@@ -84,7 +85,7 @@ export function usePullRequestEntry(worktreeId: string | undefined): PullRequest
  * current for a worktree without an answer yet; read one worktree with usePullRequestEntry for those.
  */
 export function usePullRequestEntries(): ReadonlyMap<string, PullRequestEntry> {
-  return useSyncExternalStore(subscribe, pullRequestList);
+  return useExternalStore(subscribe, pullRequestList);
 }
 
 export function pullRequestList(): ReadonlyMap<string, PullRequestEntry> {

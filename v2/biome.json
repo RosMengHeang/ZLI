@@ -22,5 +22,27 @@
     "rules": {
       "preset": "recommended"
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/web/src/**", "!**/*.test.tsx", "!apps/web/src/runtime/useExternalStore.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "react": {
+                    "importNames": ["useSyncExternalStore"],
+                    "message": "Use useExternalStore from runtime/useExternalStore. A burst of store updates can crash the window with React error #185."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /**
  * The notification sounds. ZLI plays them itself, with the system notification kept silent: the built-in ones
@@ -77,7 +77,7 @@ export function clearCustomSound() {
 }
 
 export function useCustomSound(): CustomSound | null {
-  return useSyncExternalStore(
+  return useExternalStore(
     (listener) => {
       customListeners.add(listener);
       return () => customListeners.delete(listener);

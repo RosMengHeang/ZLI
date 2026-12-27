@@ -79,17 +79,19 @@ export function useOlderHistory(
     // Until older messages are asked for there are none to join, and setting state would draw the chat twice
     // for every streamed word.
     if (before === kept || !askedForOlder.current) return;
+    const present = new Set(kept.map((message) => message.messageId));
+    const head = kept[0]?.messageId;
+    const left: ThreadMessageProjection[] = [];
+    // Only messages from before the oldest kept one left by the cap; anything else was deleted on purpose.
+    for (const message of before) {
+      if (message.messageId === head) break;
+      if (!present.has(message.messageId)) left.push(message);
+    }
+    // Checked before setting state: an update after every streamed word, even one that changes nothing, makes a quick
+    // run of words fail as an endless loop (React error #185).
+    if (left.length === 0) return;
     setState((value) => {
       if (value.threadId !== threadId || value.older.length === 0) return value;
-      const present = new Set(kept.map((message) => message.messageId));
-      const head = kept[0]?.messageId;
-      const left: ThreadMessageProjection[] = [];
-      // Only messages from before the oldest kept one left by the cap; anything else was deleted on purpose.
-      for (const message of before) {
-        if (message.messageId === head) break;
-        if (!present.has(message.messageId)) left.push(message);
-      }
-      if (left.length === 0) return value;
       const held = new Set(value.older.map((message) => message.messageId));
       return { ...value, older: [...value.older, ...left.filter((message) => !held.has(message.messageId))] };
     });

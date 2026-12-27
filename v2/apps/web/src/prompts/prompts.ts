@@ -1,5 +1,5 @@
 import type { PluginPrompt, SharedPrompt } from "@zli-v2/contracts";
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 const STORAGE_KEY = "zli.prompts.v1";
 const MAX_PERSONAL_PROMPTS = 200;
@@ -77,7 +77,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function usePersonalPrompts(): PersonalPrompt[] {
-  return useSyncExternalStore(subscribe, read, () => []);
+  return useExternalStore(subscribe, read, () => []);
 }
 
 /** Adds a prompt, or replaces the one with the same id. Names and text are trimmed to the stored limits. */
