@@ -12,6 +12,7 @@ import {
   buildAgentArgs,
   mcpConfigFileKind,
   mcpLaunchArgs,
+  takesAppsDirectly,
 } from "./agentLaunch.js";
 
 describe("buildAgentArgs", () => {
@@ -255,6 +256,32 @@ describe("mcpLaunchArgs", () => {
     expect(args).toContain("mcp_servers.linear.env_http_headers={ Authorization = 'ZLI_MCP_HEADER_1' }");
     expect(env.ZLI_MCP_HEADER_1).toBe("secret-header");
   });
+
+  it.each(["claude-code", "codex", "opencode"] as const)(
+    "hands %s the connected apps' relay with its token only in the environment",
+    async (provider) => {
+      const files: string[] = [];
+      const apps = {
+        transport: "http" as const,
+        name: "composio",
+        url: "http://127.0.0.1:4000/composio",
+        headers: { Authorization: "Bearer secret-relay" },
+      };
+      const { args, env } = await agentMcpLaunch(provider, [apps], {
+        worktreeId: "wt-1",
+        configDir: "/mcp",
+        env: {},
+        writeMcpConfig: async (_dir, _kind, _id, specs) => {
+          files.push(JSON.stringify(specs));
+          return "/mcp/file.json";
+        },
+      });
+      expect(takesAppsDirectly(provider)).toBe(true);
+      expect(files.join("") + args.join("\n")).not.toContain("secret-relay");
+      expect(JSON.stringify(env)).toContain("secret-relay");
+      expect(readEnvOverrides(env, "wt-1")).toEqual(env);
+    },
+  );
 
   it("leaves a server with values out of Codex and Goose when there is no bridge to hand them over", async () => {
     const secret = { ...added, env: { TOKEN: "secret-env" } };

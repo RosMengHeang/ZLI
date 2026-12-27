@@ -29,6 +29,7 @@ import {
   agentMcpLaunch,
   agentModeEnv,
   buildAgentArgs,
+  takesAppsDirectly,
   type WorktreeFileWriter,
 } from "./agentLaunch.js";
 import { type AgentFolderTrustLaunch, agentFolderTrust, trustedProject } from "./agentTrust.js";
@@ -298,7 +299,7 @@ export class TerminalReactor {
       : shared && tools.toolHost
         ? await agentZliMcpServerSpecs(tools, worktreeId, worktreePath)
         : zliMcpServerSpecs(tools, worktreeId);
-    const added = this.options.mcpServers ? await this.addedMcpServers(worktreeId) : [];
+    const added = this.options.mcpServers ? await this.addedMcpServers(worktreeId, provider) : [];
     if (provider === "codex" && builtins[0]?.transport === "http") {
       const bearer = builtins[0].headers.Authorization?.slice("Bearer ".length);
       if (bearer) {
@@ -318,9 +319,9 @@ export class TerminalReactor {
     return { file, args: [...args, ...mcp.args], env: { ...modeEnv, ...mcp.env } };
   }
 
-  private async addedMcpServers(worktreeId: string): Promise<readonly McpServerSpec[]> {
+  private async addedMcpServers(worktreeId: string, provider: ListedProviderKind): Promise<readonly McpServerSpec[]> {
     try {
-      return (await this.options.mcpServers?.({ worktreeId })) ?? [];
+      return (await this.options.mcpServers?.({ worktreeId, appsDirect: takesAppsDirectly(provider) })) ?? [];
     } catch {
       return [];
     }

@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Readable, Transform } from "node:stream";
+import { pipeline, Readable, Transform } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 
 import { appsCallReads } from "./appsPolicy.js";
+import { SIGN_IN_CODE, signInMessage } from "./bridge/mcpBridge.js";
 
 /** Where agents reach the connected apps: the real Composio address and the key that goes with it. */
 export type AppsUpstream = { url: string; headers: Readonly<Record<string, string>> };
@@ -28,6 +29,21 @@ const MAX_BODY = 4 * 1024 * 1024;
 const REQUEST_HEADERS = ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
 const RESPONSE_HEADERS = ["content-type", "mcp-session-id", "cache-control"];
 
+/** How many Composio sessions the relay can restart, and the largest `initialize` it keeps to do so. */
+const MAX_SESSIONS = 500;
+const MAX_INITIALIZE = 64 * 1024;
+const RENEW_TIMEOUT_MS = 30_000;
+const FAILURE_CODE = -32000;
+
+/** One agent's Composio session: who opened it and how, and the id Composio knows it by now. */
+type AppsSession = {
+  caller: string;
+  initialize: Buffer;
+  headers: Record<string, string>;
+  current: string;
+  renewing?: Promise<boolean> | undefined;
+};
+
 const UNKNOWN_CALLER =
   "This call was not performed: it changes something in the person's apps, and ZLI could not tell which chat it came " +
   "from to ask them. Don't retry. Tell the person in one line what you wanted to do, so they can do it or ask you again.";
@@ -48,6 +64,8 @@ export class AppsProxy {
   /** Token digest → the worktree it was made for ("" for the shared one, which may only read). */
   readonly #tokens = new Map<string, string>();
   readonly #byWorktree = new Map<string, string>();
+  /** By the session id the agent holds, which stays the same when Composio's own changes. */
+  readonly #sessions = new Map<string, AppsSession>();
   #server: Server | undefined;
   #port: number | undefined;
 
@@ -92,7 +110,14 @@ export class AppsProxy {
     this.#port = undefined;
     this.#tokens.clear();
     this.#byWorktree.clear();
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    this.#sessions.clear();
+    if (server) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        // An agent keeps a stream open for as long as it runs, which would hold up quitting.
+        server.closeAllConnections();
+      });
+    }
   }
 
   /** The address and header an agent in `worktreeId` gets, once started. Without a worktree: read-only. */
@@ -148,7 +173,7 @@ export class AppsProxy {
         return;
       }
     }
-    await this.forward(request, response, upstream, body);
+    await this.forward(request, response, upstream, body, caller);
   }
 
   /**
@@ -233,6 +258,7 @@ export class AppsProxy {
     response: ServerResponse,
     upstream: AppsUpstream,
     body: Buffer | undefined,
+    caller: string,
   ): Promise<void> {
     const headers: Record<string, string> = {};
     for (const name of REQUEST_HEADERS) {
@@ -242,27 +268,111 @@ export class AppsProxy {
     const abort = new AbortController();
     request.on("close", () => abort.abort());
     response.on("close", () => abort.abort());
-    const upstreamResponse = await (this.options.fetch ?? fetch)(upstream.url, {
-      method: request.method ?? "POST",
-      headers: { ...headers, ...upstream.headers },
-      ...(body ? { body: new Uint8Array(body) } : {}),
-      redirect: "error",
-      signal: abort.signal,
-    });
+    const message = body ? parseFrame(body) : undefined;
+    const held = headers["mcp-session-id"];
+    const known = held ? this.#sessions.get(held) : undefined;
+    const session = known?.caller === caller ? known : undefined;
+    const send = () =>
+      (this.options.fetch ?? fetch)(upstream.url, {
+        method: request.method ?? "POST",
+        headers: { ...headers, ...(session ? { "mcp-session-id": session.current } : {}), ...upstream.headers },
+        ...(body ? { body: new Uint8Array(body) } : {}),
+        redirect: "error",
+        signal: abort.signal,
+      });
+    let upstreamResponse: Response;
+    try {
+      const sentTo = session?.current;
+      upstreamResponse = await send();
+      if (upstreamResponse.status === 404 && body && session && sentTo) {
+        // Composio turned the message away with the session, so sending it again cannot run it twice.
+        await upstreamResponse.body?.cancel().catch(() => undefined);
+        if (!(await this.renew(session, sentTo, upstream))) {
+          answerFailure(response, message, "Composio ended the session and could not start a new one.");
+          return;
+        }
+        upstreamResponse = await send();
+      }
+    } catch (cause) {
+      if (abort.signal.aborted) return;
+      if (message?.id === undefined) throw cause;
+      answerFailure(response, message, "Composio could not be reached.");
+      return;
+    }
+    if (request.method === "DELETE" && held && session) this.#sessions.delete(held);
+    if (upstreamResponse.status === 401) {
+      // An agent takes a 401 as its cue to open a sign-in page of its own, which cannot help with a key kept in ZLI.
+      await upstreamResponse.body?.cancel().catch(() => undefined);
+      answerFailure(response, message, signInMessage("Composio"), SIGN_IN_CODE);
+      return;
+    }
+    const opened = upstreamResponse.headers.get("mcp-session-id");
+    if (upstreamResponse.ok && body && opened && message?.method === "initialize" && body.length <= MAX_INITIALIZE) {
+      this.remember(opened, { caller, initialize: body, headers, current: opened });
+    }
     const out: Record<string, string> = {};
     for (const name of RESPONSE_HEADERS) {
       const value = upstreamResponse.headers.get(name);
       if (value) out[name] = value;
     }
+    // The agent goes on using the id it was given.
+    if (session && held && out["mcp-session-id"]) out["mcp-session-id"] = held;
     response.writeHead(upstreamResponse.status, out);
     if (!upstreamResponse.body) {
       response.end();
       return;
     }
+    // A stream can stay quiet for minutes, and the agent waits for its headers.
+    response.flushHeaders();
     // Composio can repeat a request header back in an error, so the key is cut out of everything the agent reads.
-    Readable.fromWeb(upstreamResponse.body as WebReadableStream)
-      .pipe(keyScrubber(secretsOf(upstream)))
-      .pipe(response);
+    pipeline(
+      Readable.fromWeb(upstreamResponse.body as WebReadableStream),
+      keyScrubber(secretsOf(upstream)),
+      response,
+      // Either side hanging up ends the other; there is nobody left to tell.
+      () => undefined,
+    );
+  }
+
+  private remember(id: string, session: AppsSession): void {
+    this.#sessions.set(id, session);
+    if (this.#sessions.size <= MAX_SESSIONS) return;
+    const oldest = this.#sessions.keys().next().value;
+    if (oldest !== undefined) this.#sessions.delete(oldest);
+  }
+
+  /** Opens a new Composio session in place of `expired`, once for every call that found it gone. */
+  private renew(session: AppsSession, expired: string, upstream: AppsUpstream): Promise<boolean> {
+    if (session.current !== expired) return Promise.resolve(true);
+    session.renewing ??= this.reopen(session, upstream)
+      .catch(() => false)
+      .finally(() => {
+        session.renewing = undefined;
+      });
+    return session.renewing;
+  }
+
+  private async reopen(session: AppsSession, upstream: AppsUpstream): Promise<boolean> {
+    const post = async (body: string, headers: Record<string, string>) => {
+      const response = await (this.options.fetch ?? fetch)(upstream.url, {
+        method: "POST",
+        headers: { ...session.headers, ...headers, ...upstream.headers },
+        body,
+        redirect: "error",
+        signal: AbortSignal.timeout(RENEW_TIMEOUT_MS),
+      });
+      return { response, text: await response.text() };
+    };
+    const { response, text } = await post(session.initialize.toString("utf8"), {});
+    const id = response.headers.get("mcp-session-id");
+    if (!response.ok || !id) return false;
+    const version = (mcpReply(text) as { result?: { protocolVersion?: unknown } } | undefined)?.result?.protocolVersion;
+    await post(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), {
+      "mcp-session-id": id,
+      ...(typeof version === "string" ? { "mcp-protocol-version": version } : {}),
+    });
+    session.current = id;
+    return true;
   }
 
   /** The worktree a token was made for ("" for the shared one), or undefined for no valid token. */
@@ -270,6 +380,40 @@ export class AppsProxy {
     const token = /^Bearer ([0-9a-f]{64})$/u.exec(header ?? "")?.[1];
     return token ? this.#tokens.get(digest(token)) : undefined;
   }
+}
+
+/** The id and method of a single JSON-RPC message, or undefined for a batch. */
+function parseFrame(body: Buffer): { id?: string | number; method?: string } | undefined {
+  let message: unknown;
+  try {
+    message = JSON.parse(body.toString("utf8"));
+  } catch {
+    return undefined;
+  }
+  if (typeof message !== "object" || message === null || Array.isArray(message)) return undefined;
+  const { id, method } = message as { id?: unknown; method?: unknown };
+  return {
+    ...(typeof id === "string" || typeof id === "number" ? { id } : {}),
+    ...(typeof method === "string" ? { method } : {}),
+  };
+}
+
+/**
+ * Ends a request Composio did not answer: a request gets a JSON-RPC error the agent can show, a notification is
+ * accepted, and a stream or a goodbye is "not offered", which MCP clients take quietly.
+ */
+function answerFailure(
+  response: ServerResponse,
+  message: { id?: string | number } | undefined,
+  text: string,
+  code = FAILURE_CODE,
+): void {
+  if (message?.id !== undefined) {
+    const reply = { jsonrpc: "2.0", id: message.id, error: { code, message: text } };
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
+    return;
+  }
+  response.writeHead(message ? 202 : 405).end();
 }
 
 /** A tool result the model reads: nothing ran, and why. */

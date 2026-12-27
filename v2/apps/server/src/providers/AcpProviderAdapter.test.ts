@@ -67,6 +67,7 @@ describe("AcpProviderAdapter", () => {
     const cwd = "C:\\repo with spaces";
     const worktreeId = "wt-1";
     const added = { name: "extra", command: "custom", args: [], env: {} };
+    const asked: unknown[] = [];
     const adapter = new AcpProviderAdapter({
       ...config,
       provider: "devin",
@@ -80,7 +81,10 @@ describe("AcpProviderAdapter", () => {
         mcpConfigDir: "mcp",
         toolHost: { endpoint: async () => endpoint },
       },
-      mcpServers: async () => [added],
+      mcpServers: async (context) => {
+        asked.push(context);
+        return [added];
+      },
     });
     try {
       await adapter.startSession({ threadId, cwd, worktreeId });
@@ -99,6 +103,11 @@ describe("AcpProviderAdapter", () => {
       expect(await servers(false)).toMatchObject([
         ...names.map((name) => ({ name, command: "ZLI.exe" })),
         { ...added, env: [] },
+      ]);
+      // Without HTTP support the connected apps still need the bridge.
+      expect(asked).toEqual([
+        { worktreeId, appsDirect: true },
+        { worktreeId, appsDirect: false },
       ]);
     } finally {
       start.mockRestore();

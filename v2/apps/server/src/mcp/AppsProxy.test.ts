@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { type ClientRequest, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -251,5 +251,112 @@ describe("keyScrubber", () => {
       await ended;
       expect(Buffer.concat(out).toString()).toBe("start [key] middle [key][key] end");
     }
+  });
+
+  describe("in place of the bridge", () => {
+    const rpc = (method: string, id?: number) => ({ jsonrpc: "2.0", ...(id === undefined ? {} : { id }), method });
+
+    /** Composio with sessions that can be ended, answering each call with the session it came in on. */
+    async function startSessions() {
+      const live = new Set<string>();
+      const log: string[] = [];
+      let opened = 0;
+      let refuse = 0;
+      const fetch = (async (_url: string, init: RequestInit = {}) => {
+        const session = new Headers(init.headers).get("mcp-session-id") ?? "";
+        const { id, method } = JSON.parse(Buffer.from(init.body as Uint8Array).toString());
+        log.push(`${method} ${session}`.trim());
+        if (refuse) return new Response("no", { status: refuse });
+        if (method === "initialize") {
+          const next = `s${++opened}`;
+          live.add(next);
+          return Response.json(
+            { jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18" } },
+            { headers: { "mcp-session-id": next } },
+          );
+        }
+        if (!live.has(session)) return new Response("gone", { status: 404 });
+        if (id === undefined) return new Response(null, { status: 202 });
+        return Response.json({ jsonrpc: "2.0", id, result: { session } }, { headers: { "mcp-session-id": session } });
+      }) as typeof globalThis.fetch;
+      const proxy = new AppsProxy({ upstream: () => ({ url: "https://c.dev/mcp", headers: { "x-api": "k" } }), fetch });
+      proxies.push(proxy);
+      await proxy.start();
+      const agent = proxy.endpoint("wt-a");
+      if (!agent) throw new Error("no endpoint");
+      const refuseWith = (status: number) => {
+        refuse = status;
+      };
+      return { proxy, agent, live, log, refuseWith };
+    }
+
+    it("starts an ended session again once for all waiting calls, and the agent keeps its id", async () => {
+      const { agent, live, log } = await startSessions();
+      const first = await send(agent.url, agent.headers, rpc("initialize", 1));
+      const held = { ...agent.headers, "mcp-session-id": String(first.headers["mcp-session-id"]) };
+      live.clear();
+      log.length = 0;
+      const answers = await Promise.all([2, 3, 4].map((id) => send(agent.url, held, rpc("tools/list", id))));
+      for (const [index, answer] of answers.entries()) {
+        expect(JSON.parse(answer.body)).toEqual({ jsonrpc: "2.0", id: index + 2, result: { session: "s2" } });
+        expect(answer.headers["mcp-session-id"]).toBe("s1");
+      }
+      expect(log.filter((line) => line.startsWith("initialize"))).toHaveLength(1);
+      expect(log).toContain("notifications/initialized s2");
+    });
+
+    it("never restarts a session for another worktree, and lets its 404 through", async () => {
+      const { proxy, agent, live, log } = await startSessions();
+      await send(agent.url, agent.headers, rpc("initialize", 1));
+      live.clear();
+      log.length = 0;
+      const other = { ...proxy.endpoint("wt-b")?.headers, "mcp-session-id": "s1" };
+      expect((await send(agent.url, other, rpc("tools/list", 2))).status).toBe(404);
+      expect(log).toEqual(["tools/list s1"]);
+    });
+
+    it("says what to do when Composio wants a sign-in, instead of a 401 that opens one", async () => {
+      const { agent, refuseWith } = await startSessions();
+      refuseWith(401);
+      const answer = await send(agent.url, agent.headers, rpc("tools/list", 5));
+      expect(answer.status).toBe(200);
+      expect(JSON.parse(answer.body)).toMatchObject({
+        id: 5,
+        error: { code: -32001, message: expect.stringContaining("Open ZLI Settings") },
+      });
+      expect((await send(agent.url, agent.headers, rpc("notifications/initialized"))).status).toBe(202);
+      // Anything else reaches the agent in Composio's own words.
+      refuseWith(400);
+      expect(await send(agent.url, agent.headers, rpc("tools/list", 6))).toMatchObject({ status: 400, body: "no" });
+    });
+
+    it("stops at once while an agent holds a stream open, and outlives an agent that hangs up on one", async () => {
+      const fetch = (async (_url: string, init: RequestInit = {}) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init.signal?.addEventListener("abort", () => controller.error(new Error("aborted")));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )) as typeof globalThis.fetch;
+      const proxy = new AppsProxy({ upstream: () => ({ url: "https://c.dev/mcp", headers: {} }), fetch });
+      proxies.push(proxy);
+      await proxy.start();
+      const agent = proxy.endpoint("wt-a");
+      if (!agent) throw new Error("no endpoint");
+      // The headers arrive although the stream has said nothing yet.
+      const open = () =>
+        new Promise<ClientRequest>((resolve) => {
+          const req = httpRequest(agent.url, { headers: agent.headers }, () => resolve(req));
+          req.on("error", () => undefined);
+          req.end();
+        });
+      (await open()).destroy();
+      await open();
+      const started = performance.now();
+      await proxy.stop();
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
   });
 });
