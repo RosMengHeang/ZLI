@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /**
  * Side questions: short chats that read a chat's conversation but never write back to it. Their sessions stay
@@ -57,7 +57,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useSideChatIds(): ReadonlySet<string> {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     () => {
       read();

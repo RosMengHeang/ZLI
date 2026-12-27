@@ -6,13 +6,13 @@ import {
   type RuntimeProjection,
   redactSecrets,
 } from "@zli-v2/contracts";
-import { useSyncExternalStore } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { checkpointBefore, checkpointContext } from "../chat/checkpoint.js";
 import { latestSummary, summaryContext } from "../chat/compaction.js";
 import { currentMachine } from "../runtime/machine.js";
 import type { RuntimeStore } from "../runtime/runtimeStore.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { takeoverContext } from "./handoff.js";
 import { readProjectBranch } from "./projectBranch.js";
 
@@ -64,8 +64,8 @@ if (store)
     .catch(() => undefined);
 
 export function useChatSwitch(threadId: string): { waiting: ChatSwitch | undefined; running: boolean } {
-  const waiting = useSyncExternalStore(chatSwitches.subscribe, () => chatSwitches.get(threadId));
-  const running = useSyncExternalStore(chatSwitches.subscribe, () => chatSwitches.isRunning(threadId));
+  const waiting = useExternalStore(chatSwitches.subscribe, () => chatSwitches.get(threadId));
+  const running = useExternalStore(chatSwitches.subscribe, () => chatSwitches.isRunning(threadId));
   return { waiting, running };
 }
 

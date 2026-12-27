@@ -1,6 +1,6 @@
 import type { ListedProviderKind, ProviderUpdateInfo } from "@zli-v2/contracts";
-import { useEffect, useSyncExternalStore } from "react";
-
+import { useEffect } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { checkProviderUpdates, type Dispatch, updateProvider } from "../welcome/welcomeClient.js";
 
 export type AgentUpdateNote = {
@@ -47,7 +47,7 @@ function subscribe(listener: () => void): () => void {
 
 /** One list for Settings and the sidebar, so an update started in one shows in the other. */
 export function useAgentUpdates(): AgentUpdatesState {
-  return useSyncExternalStore(subscribe, () => state);
+  return useExternalStore(subscribe, () => state);
 }
 
 /** Agents with a newer version that ZLI can install itself. */

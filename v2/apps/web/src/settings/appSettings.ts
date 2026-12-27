@@ -6,7 +6,7 @@ import {
   type PlanLimitProvider,
 } from "@zli-v2/contracts";
 import { isThemeId } from "@zli-v2/ui/themes";
-import { useSyncExternalStore } from "react";
+
 import {
   type BackdropStyle,
   clampIntensity,
@@ -19,6 +19,7 @@ import {
   normalizeHex,
 } from "../chat/backdrop.js";
 import { DEFAULT_AUTO_COMPACT_AT } from "../chat/compaction.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import type { SessionMode } from "../sessions/sessions.js";
 import { parseTeammates, type Teammate } from "../teammates/teammates.js";
 import { type CustomTheme, parseCustomThemes, SYSTEM_THEME } from "../theme/customThemes.js";
@@ -471,7 +472,7 @@ export function subscribeAppSettings(listener: () => void): () => void {
 }
 
 export function useAppSettings(): AppSettings {
-  return useSyncExternalStore(subscribeAppSettings, readAppSettings, () => DEFAULT_SETTINGS);
+  return useExternalStore(subscribeAppSettings, readAppSettings, () => DEFAULT_SETTINGS);
 }
 
 export function updateAppSettings(change: (current: AppSettings) => AppSettings): AppSettings {

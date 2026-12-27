@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /** A file, or lines of it, waiting in a chat's composer to go out with the next message. */
 export type CodeReference = {
@@ -49,7 +49,7 @@ export function codeReferencesFor(threadId: string): readonly CodeReference[] {
 }
 
 export function useCodeReferences(threadId: string): readonly CodeReference[] {
-  return useSyncExternalStore(subscribe, () => codeReferencesFor(threadId));
+  return useExternalStore(subscribe, () => codeReferencesFor(threadId));
 }
 
 /** `app.ts:12-18`, `app.ts:12`, or `app.ts`. */

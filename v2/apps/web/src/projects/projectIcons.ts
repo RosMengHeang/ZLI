@@ -1,6 +1,7 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 
 import { type Dispatch, listFiles, readFileData } from "../files/fileClient.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /**
  * A project's own icon: the favicon or app icon in its files, found once and remembered, so the sidebar can show
@@ -127,7 +128,7 @@ export function useProjectIcon(
   worktreeId: string | undefined,
 ): string | undefined {
   loadStored();
-  const icon = useSyncExternalStore(subscribe, () => entries.get(projectId)?.icon);
+  const icon = useExternalStore(subscribe, () => entries.get(projectId)?.icon);
   useEffect(() => {
     if (worktreeId) void lookUp(dispatch, projectId, worktreeId);
   }, [dispatch, projectId, worktreeId]);

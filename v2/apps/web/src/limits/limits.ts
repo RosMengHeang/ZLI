@@ -12,10 +12,11 @@ import {
   UseResetResult,
   WEEKLY_WINDOW,
 } from "@zli-v2/contracts";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
@@ -604,7 +605,7 @@ export function resetPlanLimitsStore(): void {
 
 /** The readings already loaded, without asking for new ones. Empty until the sidebar card reads them. */
 export function useKnownPlanLimits(): readonly PlanLimitReading[] {
-  const state = useSyncExternalStore(subscribe, () => shared);
+  const state = useExternalStore(subscribe, () => shared);
   return state.status === "loading" ? NO_READINGS : state.readings;
 }
 const NO_READINGS: readonly PlanLimitReading[] = [];
@@ -652,7 +653,7 @@ export function nextPollDelay(outcome: LoadOutcome, errorStreak: number, now: nu
  */
 export function usePlanLimits(reloadKey?: string): PlanLimitsState {
   const { bridge, dispatch } = useRuntime();
-  const state = useSyncExternalStore(subscribe, () => shared);
+  const state = useExternalStore(subscribe, () => shared);
   const lastReloadKey = useRef(reloadKey);
   const inTurn = useRuntimeSelector(chatsInTurn);
   const lastInTurn = useRef(inTurn);

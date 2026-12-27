@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /**
  * Which shells were started in the right panel's terminal. The drawer at the bottom lists every other shell, so the
@@ -35,7 +35,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function usePanelTerminals(): ReadonlySet<string> {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     () => ids,
     () => ids,
