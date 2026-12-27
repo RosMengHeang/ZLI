@@ -53,6 +53,7 @@ import {
 } from "../forges/remotes.js";
 import { GIT_BASE_ENV } from "../git/GitProcess.js";
 import { parseStatusZ } from "./gitStatus.js";
+import { LinkedPullRequests, type Share } from "./linkedPullRequests.js";
 import { assertRef } from "./ReviewService.js";
 
 export type ProcessResult = { code: number; stdout: string; stderr: string };
@@ -179,6 +180,7 @@ export class PullRequestService {
   private ghReadyUntil = 0;
   private readonly knownHosts: KnownHosts;
   private readonly drivers: Record<"gitlab" | "gitea", ForgeDriver>;
+  private readonly linked: LinkedPullRequests;
 
   constructor(
     private readonly runner: ProcessRunner = runProcess,
@@ -189,6 +191,7 @@ export class PullRequestService {
       gitlab: options.drivers?.gitlab ?? new GitLabDriver(runner),
       gitea: options.drivers?.gitea ?? new GiteaDriver(runner),
     };
+    this.linked = new LinkedPullRequests(runner);
   }
 
   /**
@@ -415,14 +418,18 @@ export class PullRequestService {
   }
 
   /** As isProjectRepository, but undefined when Git or gh could not tell, as when offline. */
-  private async projectRepositoryVerdict(cwd: string, repo: string): Promise<boolean | undefined> {
+  private async projectRepositoryVerdict(
+    cwd: string,
+    repo: string,
+    share: Share = (_name, work) => work(),
+  ): Promise<boolean | undefined> {
     const wanted = githubRepo(`https://${repo}`);
-    const remotes = await this.git(["remote", "-v"], cwd);
+    const remotes = await share("remotes", () => this.git(["remote", "-v"], cwd));
     const urls = remotes.stdout.split(/\r?\n/u).flatMap((line) => line.split(/\s+/u)[1] ?? []);
     if (!wanted || remotes.code !== 0) return undefined;
     if (urls.some((url) => githubRepo(url) === wanted)) return true;
     // gh also knows a renamed repository's current name and which repository an SSH alias stands for.
-    const viewed = await this.gh(["repo", "view", "--json", "url,parent"], cwd);
+    const viewed = await share("repo", () => this.gh(["repo", "view", "--json", "url,parent"], cwd));
     const own = viewed.code === 0 ? parseJson(viewed.stdout) : undefined;
     const url = pathIn(own, ["url"]);
     if (typeof url !== "string") return undefined;
@@ -958,28 +965,35 @@ export class PullRequestService {
   }
 
   /**
-   * Reads each pull request by its link, a few at a time; one GitHub cannot read is left out. An agent also links
-   * pull requests of other projects it read about, so those are not read but named as `elsewhere`.
+   * Reads each pull request by its link, together with those other chats ask for at the same time; one GitHub cannot
+   * read is left out. An agent also links pull requests of other projects it read about, so those are not read but
+   * named as `elsewhere`.
    */
   async lookup(input: PullRequestInput, urls: readonly string[]): Promise<PullRequestLookupResult> {
     const cwd = input.worktreePath;
+    const share = await this.linked.prepare(cwd);
     const repoOf = (url: string) => url.replace(/^https:\/\//u, "").replace(/\/pull\/\d+$/u, "");
     const repos = [...new Set(urls.map(repoOf))];
     const verdicts = new Map(
       await Promise.all(
         repos.map(
-          async (repo) => [repo, await this.projectRepositoryVerdict(cwd, repo).catch(() => undefined)] as const,
+          async (repo) => [repo, await this.projectRepositoryVerdict(cwd, repo, share).catch(() => undefined)] as const,
         ),
       ),
     );
     const own = urls.filter((url) => verdicts.get(repoOf(url)) === true);
-    const found: (PullRequestInfo | undefined)[] = [];
-    for (let start = 0; start < own.length; start += 4) {
-      const batch = own.slice(start, start + 4);
-      found.push(...(await Promise.all(batch.map((url) => this.view(cwd, url).catch(() => undefined)))));
+    const read = await this.linked.read(cwd, own);
+    const found = new Map(own.map((url, index) => [url, read[index] ? pullRequestOf(read[index]) : undefined]));
+    const alone = own.filter((_, index) => read[index] === undefined);
+    for (let start = 0; start < alone.length; start += 4) {
+      const batch = alone.slice(start, start + 4);
+      const views = await Promise.all(batch.map((url) => this.view(cwd, url).catch(() => undefined)));
+      batch.forEach((url, index) => {
+        found.set(url, views[index]);
+      });
     }
     return PullRequestLookupResult.parse({
-      pullRequests: found.filter((entry): entry is PullRequestInfo => entry !== undefined),
+      pullRequests: own.map((url) => found.get(url)).filter((entry) => entry !== undefined),
       elsewhere: urls.filter((url) => verdicts.get(repoOf(url)) === false),
     });
   }
