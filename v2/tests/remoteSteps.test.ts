@@ -398,7 +398,7 @@ describe("a paired computer", () => {
           type: "browser.updated",
           tab: {
             browserTabId: id(90),
-            profileId: "p",
+            profileId: id(91),
             worktreeId: SHARED,
             url: "https://salaries.example",
             title: "",
