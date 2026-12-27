@@ -2,7 +2,7 @@
 
 import type { MobileAccessStatus } from "@zli-v2/contracts";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
@@ -11,7 +11,13 @@ import { countdown, deviceDetail, newlyPaired, qrPath } from "./mobileAccessView
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-afterEach(() => {
+const roots: Root[] = [];
+
+afterEach(async () => {
+  // A section left mounted keeps its one-second clock, and a tick during a later test can hold back its updates.
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.replaceChildren();
   delete (window as { zli?: ZliBridge }).zli;
 });
@@ -144,6 +150,7 @@ async function render() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  roots.push(root);
   await act(async () => root.render(<MobileAccessSection />));
   return container;
 }

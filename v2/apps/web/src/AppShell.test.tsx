@@ -1649,6 +1649,8 @@ describe("Welcome setup", () => {
   const welcome = () => document.querySelector(".welcome-screen");
 
   it("opens on a fresh install, steps through the views, and stays away once skipped", async () => {
+    // The dialog loads lazily, which can take a slow runner longer than waitFor allows.
+    await import("./welcome/WelcomeDialog.js");
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let container: HTMLElement;
     try {
