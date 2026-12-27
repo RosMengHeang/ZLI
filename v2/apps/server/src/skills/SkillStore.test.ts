@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, open, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import type { ProjectId } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { GitProcess } from "../git/GitProcess.js";
+import { WorktreeAgentFiles } from "../worktrees/WorktreeAgentFiles.js";
 import { runSkillCommand } from "./runSkillCommand.js";
 import { SkillStore } from "./SkillStore.js";
 import {
@@ -36,12 +38,25 @@ async function setup(fetchImpl?: typeof fetch) {
   await mkdir(worktree, { recursive: true });
   const worktrees = [worktree];
   const prepared: string[] = [];
+  const agentFiles = new WorktreeAgentFiles({ statePath: join(data, "worktree-files.json") });
+  const gitProcess = new GitProcess();
+  const gitRuns: string[] = [];
+  const countedGit = {
+    run: (...args: Parameters<GitProcess["run"]>) => {
+      gitRuns.push(args[1].cwd);
+      return gitProcess.run(...args);
+    },
+  } as GitProcess;
   const options = {
     libraryDir: join(data, "skills"),
     statePath: join(data, "skills.json"),
     home,
     env: {},
-    sync: (skills: ReadonlyArray<{ name: string; path: string }>, owned: SkillOwnership) =>
+    sync: (
+      skills: ReadonlyArray<{ name: string; path: string }>,
+      owned: SkillOwnership,
+      { quick }: { quick: boolean },
+    ) =>
       syncSkillCopies(
         skills,
         owned,
@@ -52,16 +67,20 @@ async function setup(fetchImpl?: typeof fetch) {
             root: folder,
             prepare: async (names: readonly string[]) => {
               prepared.push(...names.map((name) => `${dir}/${name}`));
+              await agentFiles.hide(
+                folder,
+                names.map((name) => `${dir}/${name}/`),
+              );
             },
           })),
         ),
-        { rootOf: worktreeRootOf },
+        { rootOf: worktreeRootOf, quick, git: countedGit },
       ),
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   };
   const store = new SkillStore(options);
   await store.load();
-  return { root, home, data, project, worktree, worktrees, prepared, options, store };
+  return { root, home, data, project, worktree, worktrees, prepared, gitRuns, options, store };
 }
 
 const review = { name: "review", description: "Review a diff for bugs.", instructions: "# Review\n\nRead the diff." };
@@ -231,6 +250,192 @@ describe("SkillStore", () => {
     expect(JSON.parse(await readFile(options.statePath, "utf8")).copies).toEqual({});
     // The library itself stays.
     expect((await restarted.list()).skills.map((skill) => skill.name)).toEqual(["review"]);
+  });
+
+  describe("a quick sync", () => {
+    const audit = { name: "audit", description: "Audit a change.", instructions: "# Audit" };
+    const skillsDir = join(".claude", "skills");
+
+    /** Two worktrees with two skills each, then a third one, as when a new chat starts. */
+    async function withNewWorktree() {
+      const context = await setup();
+      const other = join(context.root, "repo-worktrees", "other");
+      const added = join(context.root, "repo-worktrees", "added");
+      context.worktrees.push(other);
+      await initRepository(context.worktree);
+      const template = join(context.root, "template");
+      await cp(context.worktree, template, { recursive: true });
+      await cp(template, other, { recursive: true });
+      await context.store.save({ kind: "user" }, undefined, review);
+      await context.store.save({ kind: "user" }, undefined, audit);
+      return {
+        ...context,
+        other,
+        added,
+        add: async () => {
+          await cp(template, added, { recursive: true });
+          context.worktrees.push(added);
+          context.gitRuns.length = 0;
+        },
+      };
+    }
+
+    async function files(folder: string): Promise<Record<string, string>> {
+      const entries = await readdir(folder, { recursive: true, withFileTypes: true });
+      const found: Record<string, string> = {};
+      for (const entry of entries) {
+        const path = join(entry.parentPath, entry.name);
+        const key = path.slice(folder.length + 1).replaceAll("\\", "/");
+        if (!entry.isFile() || (/(^|\/)\.git\//u.test(key) && !key.endsWith(".git/info/exclude"))) continue;
+        found[key] = await readFile(path, "utf8");
+      }
+      return found;
+    }
+
+    it("fills the new worktree without starting git in the ones that are up to date", async () => {
+      const { store, added, other, add, gitRuns } = await withNewWorktree();
+      const before = await files(other);
+      await add();
+      await store.syncCopies({ quick: true });
+      expect(await readdir(join(added, ".agents", "skills"))).toEqual(["audit", "review"]);
+      expect(await readdir(join(added, skillsDir))).toEqual(["audit", "review"]);
+      expect(await git(added, "status", "--porcelain")).toBe("");
+      expect(await files(other)).toEqual(before);
+      expect(gitRuns).toEqual([]);
+    });
+
+    type Context = Awaited<ReturnType<typeof withNewWorktree>>;
+    const changes: Record<string, (context: Context) => Promise<void>> = {
+      "a skill edited in the library by hand": ({ data }) =>
+        appendFile(join(data, "skills", "review", "SKILL.md"), "More.\n"),
+      "a file added to a skill by hand": ({ data }) =>
+        writeFile(join(data, "skills", "review", "notes.md"), "Notes.\n"),
+      "a skill added to the library by hand": async ({ data }) => {
+        await mkdir(join(data, "skills", "extra"));
+        await writeFile(join(data, "skills", "extra", "SKILL.md"), "---\nname: extra\ndescription: More.\n---\n");
+      },
+      "a skill removed from the library by hand": ({ data }) => rm(join(data, "skills", "audit"), { recursive: true }),
+      "a copy deleted in another worktree": ({ other }) => rm(join(other, skillsDir, "review"), { recursive: true }),
+      "every copy cleaned out of another worktree": async ({ other }) => {
+        await git(other, "clean", "-fdx");
+      },
+      "a copy edited in another worktree": ({ other }) =>
+        writeFile(join(other, skillsDir, "review", "SKILL.md"), "Mine.\n"),
+      "a copy edited in another worktree, then its skill updated": async ({ other, data }) => {
+        await writeFile(join(other, skillsDir, "review", "SKILL.md"), "Mine.\n");
+        await appendFile(join(data, "skills", "review", "SKILL.md"), "More.\n");
+      },
+      "a copy another worktree's repository now tracks, then its skill updated": async ({ other, data }) => {
+        await git(other, "add", "-f", ".claude/skills/review");
+        await git(other, "commit", "-m", "keep it");
+        await appendFile(join(data, "skills", "review", "SKILL.md"), "More.\n");
+      },
+      "a skill of the same name in the new worktree": async ({ added }) => {
+        await mkdir(join(added, skillsDir, "review"), { recursive: true });
+        await writeFile(join(added, skillsDir, "review", "SKILL.md"), "Theirs.\n");
+      },
+      "a skills folder that became a link": async ({ root, other }) => {
+        const outside = join(root, "outside");
+        await rm(join(other, ".claude"), { recursive: true });
+        await mkdir(outside);
+        await symlink(outside, join(other, ".claude"), "junction");
+      },
+      "a copy that became a link": async ({ root, other }) => {
+        const outside = join(root, "outside");
+        await mkdir(outside);
+        await writeFile(join(outside, "SKILL.md"), "Outside.\n");
+        await rm(join(other, skillsDir, "review"), { recursive: true });
+        await symlink(outside, join(other, skillsDir, "review"), "junction");
+      },
+      "an emptied exclude file": ({ other }) => writeFile(join(other, ".git", "info", "exclude"), ""),
+      "a worktree that is gone": async ({ other, worktrees }) => {
+        worktrees.splice(worktrees.indexOf(other), 1);
+      },
+    };
+    it.each(Object.keys(changes))("leaves the same files as a full one after %s", async (change) => {
+      const results = [];
+      for (const quick of [true, false]) {
+        const context = await withNewWorktree();
+        await changes[change]?.(context);
+        await context.add();
+        await context.store.syncCopies({ quick });
+        const afterSync = await files(context.root);
+        // What a quick sync did not notice must not make a later full one change or remove the person's files.
+        await context.store.save({ kind: "user" }, "review", { ...review, description: "Updated." });
+        const afterUpdate = await files(context.root);
+        await context.store.removeCopies();
+        const relevant = (all: Record<string, string>) =>
+          Object.fromEntries(Object.entries(all).filter(([path]) => !/^data\/[\w-]+\.json$/u.test(path)));
+        results.push([afterSync, afterUpdate, await files(context.root)].map(relevant));
+      }
+      expect(results[0]).toEqual(results[1]);
+      expect(Object.keys(results[0]?.[0] ?? {}).some((path) => path.includes("added/.claude/skills"))).toBe(true);
+    });
+
+    it("tries a copy that failed again", async () => {
+      const { store, added, add } = await withNewWorktree();
+      await add();
+      await writeFile(join(added, ".claude"), "in the way");
+      await store.syncCopies({ quick: true });
+      expect((await store.list()).sync.outcomes).toMatchObject([{ path: join(added, skillsDir), status: "failed" }]);
+      await rm(join(added, ".claude"));
+      await store.syncCopies({ quick: true });
+      expect(await readdir(join(added, skillsDir))).toEqual(["audit", "review"]);
+      expect((await store.list()).sync.outcomes).toEqual([]);
+    });
+
+    it("updates a copy that was locked during the update", async () => {
+      const { store, data, other, add } = await withNewWorktree();
+      const copy = join(other, skillsDir, "review", "SKILL.md");
+      const locked = await open(copy, "r");
+      await store.save({ kind: "user" }, "review", { ...review, description: "Updated." });
+      await locked.close();
+      await add();
+      await store.syncCopies({ quick: true });
+      expect(await readFile(copy, "utf8")).toBe(await readFile(join(data, "skills", "review", "SKILL.md"), "utf8"));
+    });
+
+    it("keeps listing a skill that is in the way", async () => {
+      const { store, worktree, options, gitRuns } = await setup();
+      await mkdir(join(worktree, skillsDir, "review"), { recursive: true });
+      await store.save({ kind: "user" }, undefined, review);
+      const conflict = [{ path: join(worktree, skillsDir), status: "unchanged", conflicts: ["review"] }];
+      expect((await store.list()).sync.outcomes).toMatchObject(conflict);
+      gitRuns.length = 0;
+      const restarted = new SkillStore(options);
+      await restarted.load();
+      await restarted.syncCopies({ quick: true });
+      expect((await restarted.list()).sync.outcomes).toMatchObject(conflict);
+      expect(gitRuns).toEqual([]);
+    });
+
+    it("becomes a full one when a full one is asked for while it waits", async () => {
+      for (const order of [
+        [true, false],
+        [false, true],
+      ]) {
+        const { store, other, gitRuns, add } = await withNewWorktree();
+        await add();
+        await Promise.all(order.map((quick) => store.syncCopies({ quick })));
+        expect(gitRuns).toContain(join(other, skillsDir));
+        gitRuns.length = 0;
+        await store.syncCopies({ quick: true });
+        expect(gitRuns).toEqual([]);
+      }
+    });
+
+    it("finishes copies a crash cut short", async () => {
+      const { store, added, options, add } = await withNewWorktree();
+      await add();
+      // Recorded before the copy, with only the temporary folder written.
+      await store.syncCopies({ quick: true });
+      await rm(join(added, skillsDir, "review"), { recursive: true });
+      await mkdir(join(added, skillsDir, ".zli-0123456789ab.tmp"));
+      const restarted = new SkillStore(options);
+      await restarted.load();
+      await restarted.syncCopies({ quick: true });
+      expect(await readFile(join(added, skillsDir, "review", "SKILL.md"), "utf8")).toBe(reviewFile);
+    });
   });
 
   it("removes the copies older versions made in the home folder, and nothing else there", async () => {

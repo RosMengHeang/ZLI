@@ -42,6 +42,7 @@ import { formatSkillMarkdown, parseSkillMarkdown } from "./skillMarkdown.js";
 export type SkillCopySync = (
   skills: ReadonlyArray<{ name: string; path: string }>,
   owned: SkillOwnership,
+  options: { quick: boolean },
 ) => Promise<{ outcomes: SkillSyncOutcome[]; owned: Record<string, Record<string, string>> }>;
 
 export type ProjectRef = { projectId: ProjectId; path: string };
@@ -71,6 +72,7 @@ export class SkillStore {
   private owned: Record<string, Record<string, string>> = {};
   private copies: Record<string, Record<string, string>> = {};
   private pendingSync: Promise<void> | undefined;
+  private pendingQuick = true;
   private outcomes: SkillSyncOutcome[] = [];
   private problem: string | undefined;
   private queue: Promise<unknown> = Promise.resolve();
@@ -292,12 +294,18 @@ export class SkillStore {
     });
   }
 
-  /** Brings the copies in worktrees in line with the library, for example after a worktree was added. */
-  syncCopies(): Promise<void> {
+  /**
+   * Brings the copies in worktrees in line with the library. `quick` is for after a worktree was added or removed:
+   * it reads only the folders where a skill is missing or out of date.
+   */
+  syncCopies(options: { quick?: boolean } = {}): Promise<void> {
+    if (!options.quick) this.pendingQuick = false;
     if (this.pendingSync) return this.pendingSync;
     const run = this.serialize(async () => {
+      const quick = this.pendingQuick;
       this.pendingSync = undefined;
-      await this.sync();
+      this.pendingQuick = true;
+      await this.sync({ quick });
     });
     this.pendingSync = run;
     return run;
@@ -403,7 +411,7 @@ export class SkillStore {
     await this.sync();
   }
 
-  private async sync(options: { remove?: boolean } = {}): Promise<void> {
+  private async sync(options: { remove?: boolean; quick?: boolean } = {}): Promise<void> {
     const sync = this.options.sync;
     if (!sync) return;
     let skills: Array<{ name: string; path: string }> = [];
@@ -418,7 +426,7 @@ export class SkillStore {
     }
     let result: Awaited<ReturnType<SkillCopySync>>;
     try {
-      result = await sync(skills, this.copies);
+      result = await sync(skills, this.copies, { quick: options.quick === true });
     } catch {
       return;
     }
