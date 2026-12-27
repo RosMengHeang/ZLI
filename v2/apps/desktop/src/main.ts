@@ -59,6 +59,7 @@ import { leaveAppImage } from "./app/appImageEnvironment.js";
 import { CrashReporter } from "./app/CrashReporter.js";
 import { busyAgentCount, QuitController, quitWarning } from "./app/QuitController.js";
 import { bringToFront, claimSingleInstance } from "./app/SingleInstance.js";
+import { TrayHide } from "./app/TrayHide.js";
 import { BrowserAutomation } from "./browser/BrowserAutomation.js";
 import { createBrowserControlActions } from "./browser/BrowserControlActions.js";
 import { BrowserControlServer } from "./browser/BrowserControlServer.js";
@@ -233,6 +234,7 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
   },
 };
 let browserManager: BrowserManager | undefined;
+let trayHide: TrayHide | undefined;
 let runPreviews: RunPreviews | undefined;
 /** Apps of other machines, drawn over their pages. Kept apart so Compare's list does not close them. */
 let machinePreviews: MachinePreviewPages | undefined;
@@ -274,7 +276,10 @@ const openInIcons = new Map<string, Promise<string | undefined>>();
 const OPEN_IN_TTL_MS = 60_000;
 
 // app.exit skips before-quit and will-quit, whose shutdown would stop the daemon the first copy still uses.
-const firstInstance = claimSingleInstance(app, () => mainWindow);
+const firstInstance = claimSingleInstance(app, () => {
+  trayHide?.cancel();
+  return mainWindow;
+});
 if (!firstInstance) app.exit(0);
 // Before the profile opens, and only with the lock: a second launch must not delete caches the first copy is using.
 else trimCodeCaches(app.getPath("sessionData"), appBuildId());
@@ -444,6 +449,8 @@ async function main(): Promise<void> {
     if (process.platform !== "linux") hideOrQuit();
     else void linuxTrayShown().then((shown) => (shown ? hideOrQuit() : app.quit()));
   });
+  trayHide = new TrayHide(electronWindow, (shown) => browserManager?.setWindowShown(shown));
+  electronWindow.on("show", () => trayHide?.cancel());
   let showUpdates: ShowUpdates | undefined;
   tray = new TrayController({
     createTray: () =>
@@ -451,8 +458,8 @@ async function main(): Promise<void> {
         // Packaged builds carry only the square icon.
         (process.platform === "darwin" ? appIcon("icon.png") : undefined) ?? appIcon("icon-square.png"),
       ),
-    showWindow: () => bringToFront(electronWindow),
-    hideWindow: () => electronWindow.hide(),
+    showWindow: () => showMainWindow(),
+    hideWindow: () => trayHide?.start(),
     checkForUpdates: () => showUpdates?.(),
     quit: () => app.quit(),
     command: (command) =>
@@ -663,7 +670,7 @@ async function main(): Promise<void> {
         : join(app.getPath("userData"), "update-settings.json"),
       openExternal: openExternalUrl,
       prepareToInstall: () => quitController.stop(),
-      showWindow: () => bringToFront(electronWindow),
+      showWindow: () => showMainWindow(),
       log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
     }).catch((error: unknown) => {
       console.error("Update checks could not start", error);
@@ -1637,10 +1644,15 @@ const quitController = new QuitController({
 
 app.on("before-quit", (event) => quitController.beforeQuit(event));
 
-app.on("activate", () => bringToFront(mainWindow));
+app.on("activate", showMainWindow);
 
 // ZLI has one window, and nothing reopens it once destroyed, so closing all windows quits on every platform.
 app.on("window-all-closed", () => app.quit());
+
+function showMainWindow(): void {
+  trayHide?.cancel();
+  bringToFront(mainWindow);
+}
 
 async function confirmQuit(busyCount: number): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {
