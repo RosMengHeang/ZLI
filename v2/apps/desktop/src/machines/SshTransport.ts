@@ -66,7 +66,7 @@ export function openSshTransport(input: {
       clearTimeout(timer);
       reject(error);
     };
-    const transport: RuntimeTransport = {
+    const transport: RuntimeTransport & { parkedSteps?: boolean } = {
       send(message) {
         if (closed) return;
         child.stdin?.write(`${JSON.stringify(message)}\n`);
@@ -96,7 +96,7 @@ export function openSshTransport(input: {
         return;
       }
       if (!preface) {
-        const record = value as { zliRemote?: unknown; state?: unknown; environmentId?: unknown };
+        const record = value as { zliRemote?: unknown; state?: unknown; environmentId?: unknown; steps?: unknown };
         if (record?.zliRemote === undefined) return;
         if (record.zliRemote !== 1) {
           fail(new Error("The host runs another version of ZLI's launcher. Update it on the host."));
@@ -105,6 +105,7 @@ export function openSshTransport(input: {
         }
         if (record.state === "running" && typeof record.environmentId === "string") {
           preface = { state: "running", environmentId: record.environmentId };
+          if (record.steps === true) transport.parkedSteps = true;
           settled = true;
           clearTimeout(timer);
           resolve({ transport, preface });

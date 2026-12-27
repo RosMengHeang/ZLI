@@ -100,6 +100,7 @@ describe("runBridge", () => {
       zliRemote: 1,
       state: "running",
       environmentId: state.environmentId,
+      steps: true,
     });
     expect(JSON.parse(sent[0] ?? "").token).toBe(state.token);
     listeners.message?.(JSON.stringify({ type: "hello" }));

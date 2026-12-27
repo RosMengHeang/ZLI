@@ -258,6 +258,7 @@ export class RpcServer {
   private readonly pendingClients = new Set<WebSocket>();
   /** Clients that read quiet chats' steps when they need them, with the chats whose steps each was not sent. */
   private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
+  private readonly keepsStepsClients = new WeakSet<WebSocket>();
   /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
   private readonly sentProviders = new WeakMap<WebSocket, string>();
   /** Terminals whose snapshot is still in the client's socket. */
@@ -377,7 +378,7 @@ export class RpcServer {
   async sendParkedSteps(): Promise<void> {
     const { parkedThreads } = await this.engine.projectionAndParked();
     for (const client of this.clients) {
-      const without = this.parkedStepsClients.get(client);
+      const without = this.keepsStepsClients.has(client) ? undefined : this.parkedStepsClients.get(client);
       if (without && parkedThreads.some((threadId) => !without.has(threadId)))
         void this.sendProjection(client, this.lastProviders).catch(() => undefined);
     }
@@ -1628,6 +1629,8 @@ export class RpcServer {
       case "subscribe": {
         if (message.data.parkedSteps) this.parkedStepsClients.set(client, new Set());
         else this.parkedStepsClients.delete(client);
+        if (message.data.keepsSteps) this.keepsStepsClients.add(client);
+        else this.keepsStepsClients.delete(client);
         const unsubscribe = this.engine.subscribe((envelope) => {
           // The client folds this step in, so it holds some of the chat's steps from here on.
           if (envelope.event.type === "thread.activity.updated")
