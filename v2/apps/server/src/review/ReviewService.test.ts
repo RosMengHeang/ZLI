@@ -252,6 +252,42 @@ describe("ReviewService", () => {
     }
   });
 
+  it("shows the start of a large untracked text file and knows a large binary one", async () => {
+    const fixture = await createRepository();
+    try {
+      // Multi-byte text, so the read's end falls inside a character. It must not show in what is kept.
+      const line = "日本語のログ 🎉\n";
+      const text = line.repeat(Math.ceil((3 * 1024 * 1024) / Buffer.byteLength(line)));
+      await writeFile(join(fixture.worktreePath, "server.log"), text, "utf8");
+      const video = Buffer.alloc(3 * 1024 * 1024, 0x61);
+      video[100] = 0;
+      await writeFile(join(fixture.worktreePath, "video.mp4"), video);
+      const service = new ReviewService(fixture.git);
+      const open = (path: string) =>
+        service.diff({
+          worktreeId: WORKTREE_ID,
+          worktreePath: fixture.worktreePath,
+          repositoryPath: fixture.repositoryPath,
+          branch: "feature/ui",
+          baseRef: "main",
+          path,
+        });
+
+      const log = await open("server.log");
+      expect(log.diff).toMatchObject({ binary: false, truncated: true });
+      expect(log.diff?.patch).toBe(`Untracked file: server.log\n\n${text}`.slice(0, 200_000));
+
+      const binary = await open("video.mp4");
+      expect(binary.diff).toMatchObject({
+        binary: true,
+        truncated: false,
+        patch: "Untracked binary file: video.mp4",
+      });
+    } finally {
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
   it("does not read an untracked symlink target outside the worktree", async () => {
     const fixture = await createRepository();
     try {

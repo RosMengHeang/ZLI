@@ -659,7 +659,8 @@ async function resolveWritable(root: string, path: string): Promise<string> {
   throw new FileServiceError("That file is outside the worktree.");
 }
 
-async function readHead(target: string, length: number): Promise<Buffer> {
+/** The first `length` bytes of a file, or all of a shorter one. */
+export async function readHead(target: string, length: number): Promise<Buffer> {
   const handle = await open(target, "r");
   try {
     const buffer = Buffer.alloc(length);
