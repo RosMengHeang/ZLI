@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -37,7 +37,8 @@ function github(override: Gh = () => undefined) {
   return { runner, count: (line: string) => calls.filter((call) => call.startsWith(line)).length };
 }
 
-const root = mkdtempSync(join(tmpdir(), "zli-pr-burst-"));
+// Git writes long folder names, and the temporary folder can be a short one (RUNNER~1).
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), "zli-pr-burst-")));
 const repo = join(root, "repo");
 const other = join(root, "other");
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
