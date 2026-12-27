@@ -157,12 +157,7 @@ export function githubRepo(url: string): string | undefined {
   const path =
     /^[a-z][a-z0-9+.-]*:\/\/[^/]*\/(.+)$/iu.exec(url.trim())?.[1] ?? /^[^:/\\]+:(.+)$/u.exec(url.trim())?.[1];
   const repo = /^\/*([^/\s]+\/[^/\s]+?)(?:\.git)?\/*$/u.exec(path ?? "")?.[1];
-  return host && repo ? `${githubHost(host)}/${repo.toLowerCase()}` : undefined;
-}
-
-/** The host GitHub's API knows a remote's host as. */
-export function githubHost(host: string): string {
-  return GITHUB_HOSTS.has(host) ? "github.com" : host;
+  return host && repo ? `${GITHUB_HOSTS.has(host) ? "github.com" : host}/${repo.toLowerCase()}` : undefined;
 }
 
 const YAML_KEY = /^["']?([^\s"'#:][^"':]*)["']?:\s*$/u;
