@@ -22,6 +22,7 @@ import { ProjectionEntries } from "../db/ProjectionEntries.js";
 import { packJson, type StoredJson, unpackJson } from "../db/storedJson.js";
 import { type LogCorrelation, StructuredLogger } from "../diagnostics/StructuredLogger.js";
 import { DomainError, decide } from "./decider.js";
+import { REPLAYED_BY_EARLIER_VERSIONS, SKIPPED_BY_EARLIER_VERSIONS } from "./earlierVersions.js";
 import { type HistoryRequest, MessageHistory } from "./MessageHistory.js";
 import { createEmptyProjection, projectEvent } from "./projector.js";
 import { type NamedReactor, type Reactor, type ReactorContext, ReactorRunner } from "./ReactorRunner.js";
@@ -58,39 +59,6 @@ const FULL_SNAPSHOT_EVERY_MS = 6 * 60 * 60_000;
  * it opens the database, which takes it about 4 ms each on a large account, and the log keeps them as plain text.
  */
 const FULL_SNAPSHOT_MAX_BEHIND = 1_000;
-/**
- * The events versions before `projection_snapshot` (up to 0.1.24) replay to the same chats. They skip types added
- * since, such as `thread.imported`, and refuse to open the database over a known type holding a value they do not
- * know, such as a newer provider. So a stop that leaves any other event to replay writes the full snapshot.
- */
-const REPLAYED_BY_EARLIER_VERSIONS = [
-  "thread.message.appended",
-  "thread.activity.updated",
-  "thread.status.changed",
-  "thread.usage.recorded",
-  "thread.checkpoint.recorded",
-  "thread.send.requested",
-  "thread.queued",
-  "thread.queue.removed",
-  "thread.queue.prioritized",
-  "thread.titled",
-  "thread.renamed",
-  "thread.provider-session.recorded",
-  "thread.served-model.recorded",
-  "thread.suggestion.changed",
-  "thread.request.requested",
-  "thread.request.resolved",
-  "thread.respond.requested",
-  "thread.resume.requested",
-  "terminal.activity.changed",
-  "terminal.status.changed",
-  "worktree.status.changed",
-  "worktree.branch.changed",
-  "review.refresh.requested",
-  "review.updated",
-  "devserver.detected",
-  "devserver.stopped",
-];
 /** How many log entries one compression batch looks through, so finding the next long ones never takes long. */
 const SCAN_EVENTS = 5_000;
 /** The newest events stay plain text: support bundles and reconnecting clients of any version read them. */
@@ -491,13 +459,42 @@ export class Engine {
 
   /** Whether an earlier version shows the same chats from the last full snapshot and the events after it. */
   private earlierVersionsCanReplay(projection: RuntimeProjection): boolean {
+    if (this.fullSnapshotSequence === 0) return false;
     if (projection.lastSequence - this.fullSnapshotSequence > this.fullSnapshotMaxBehind) return false;
+    const replayed = [...REPLAYED_BY_EARLIER_VERSIONS, ...SKIPPED_BY_EARLIER_VERSIONS];
     const other = this.database.raw
       .prepare(
-        `SELECT 1 FROM events WHERE sequence > ? AND event_type NOT IN (${REPLAYED_BY_EARLIER_VERSIONS.map(() => "?").join(", ")}) LIMIT 1`,
+        `SELECT 1 FROM events WHERE sequence > ? AND event_type NOT IN (${replayed.map(() => "?").join(", ")}) LIMIT 1`,
       )
-      .get(this.fullSnapshotSequence, ...REPLAYED_BY_EARLIER_VERSIONS);
-    return other === undefined;
+      .get(this.fullSnapshotSequence, ...replayed);
+    return other === undefined && !this.turnEndClosedSteps(projection);
+  }
+
+  /**
+   * Whether a turn that ended since the last full snapshot left steps running, which its end then closed. Earlier
+   * versions do not close them, and would show them running for good.
+   */
+  private turnEndClosedSteps(projection: RuntimeProjection): boolean {
+    const rows = this.database.raw
+      .prepare("SELECT event_json FROM events WHERE sequence > ? AND event_type = 'thread.status.changed'")
+      .all(this.fullSnapshotSequence) as Array<{ event_json: StoredJson }>;
+    const ends = new Map<string, Set<string>>();
+    for (const row of rows) {
+      const { event, occurredAt } = JSON.parse(unpackJson(row.event_json)) as RuntimeEventEnvelope;
+      if (event.type !== "thread.status.changed" || !["idle", "failed", "stopped"].includes(event.status)) continue;
+      ends.set(event.threadId, (ends.get(event.threadId) ?? new Set()).add(occurredAt));
+    }
+    // A step closed this way ends at the moment the turn did.
+    const closed = (step: ThreadActivityProjection) =>
+      step.completedAt !== undefined && ends.get(step.threadId)?.has(step.completedAt) === true;
+    return (
+      (projection.activities ?? []).some(closed) ||
+      this.parkedThreads(projection).some(
+        (threadId) =>
+          ends.has(threadId) &&
+          (JSON.parse(`[${this.parked.json(threadId)}]`) as ThreadActivityProjection[]).some(closed),
+      )
+    );
   }
 
   async waitForReactors(): Promise<void> {
@@ -691,15 +688,15 @@ export class Engine {
     const lean = this.database.raw.prepare("SELECT revision FROM projection_snapshot WHERE snapshot_id = 1").get() as
       | { revision: number }
       | undefined;
-    // The newer of the two. After an earlier version ran on this database, its full snapshot is the newer one;
-    // its lists are inline, and the entry rows are written again from it on the next save. Only the one used is
-    // read: the full one is every chat's history in one value.
-    const newest =
-      lean && (!full || lean.revision >= full.revision)
-        ? "SELECT snapshot_json AS json FROM projection_snapshot WHERE snapshot_id = 1"
-        : "SELECT projection_json AS json FROM projection_state WHERE projection_id = 1";
+    // The full one is newer only after an earlier version ran on this database. Its projection lacks what that
+    // version does not know, so the lean one and the events after it are used while the log still has them all.
+    // Only the one used is read: the full one is every chat's history in one value.
+    const useLean = lean && (!full || lean.revision >= full.revision || this.logReaches(lean.revision, full.revision));
+    const newest = useLean
+      ? "SELECT snapshot_json AS json FROM projection_snapshot WHERE snapshot_id = 1"
+      : "SELECT projection_json AS json FROM projection_state WHERE projection_id = 1";
     // Which steps are parked is known only next to the snapshot it was saved with.
-    if (lean && (!full || lean.revision >= full.revision)) this.parked.load(lean.revision);
+    if (useLean) this.parked.load(lean.revision);
     const json = (this.database.raw.prepare(newest).get() as { json: string } | undefined)?.json;
     const stored = json
       ? this.entries.load(JSON.parse(json) as RuntimeProjection, this.parked.ranges())
@@ -717,6 +714,14 @@ export class Engine {
     this.fullSnapshotAt = Date.now();
     this.noteHistoryGaps(projection);
     return projection;
+  }
+
+  /** Whether the log has every event after `from`, up to at least `to`. */
+  private logReaches(from: number, to: number): boolean {
+    const row = this.database.raw
+      .prepare("SELECT COUNT(*) AS count, MAX(sequence) AS last FROM events WHERE sequence > ?")
+      .get(from) as { count: number; last: number | null };
+    return row.last !== null && row.last >= to && row.count === row.last - from;
   }
 
   /** On the first start with the message archive, lists the chats that may have dropped messages before it. */
@@ -762,6 +767,7 @@ export class Engine {
 
   /** A transaction that keeps the saved-entry state in step with whether it committed. */
   private transact<T>(callback: () => T): T {
+    const { snapshotSequence, fullSnapshotSequence } = this;
     try {
       const result = this.database.transaction(callback);
       this.entries.commit();
@@ -769,6 +775,9 @@ export class Engine {
       return result;
     } catch (error) {
       this.entries.discard();
+      // Trimming and compression go by these, and must not touch events no stored snapshot includes.
+      this.snapshotSequence = snapshotSequence;
+      this.fullSnapshotSequence = fullSnapshotSequence;
       throw error;
     } finally {
       this.saving = undefined;

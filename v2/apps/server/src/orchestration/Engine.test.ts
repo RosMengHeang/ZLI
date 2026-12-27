@@ -387,11 +387,102 @@ describe("durable environment engine", () => {
         expect(readAsEarlierVersion(engine.database).messages).toHaveLength(61);
       });
 
-      it("writes the whole snapshot when an event could be one the earlier version cannot replay", async () => {
+      it("leaves a new chat to replay, but not an event the earlier version may refuse", async () => {
         const engine = await stopped();
+        const full = revision(engine, "projection_state");
         await startChat(engine, "00000000-0000-4000-8000-0000000000a3");
         await engine.flushProjection();
+        expect(revision(engine, "projection_state")).toBe(full);
+        expect(readAsEarlierVersion(engine.database).threads).toHaveLength(2);
+
+        const { projects } = await engine.projection();
+        await send(engine, {
+          type: "project.notes.set",
+          projectId: projects[0]?.projectId,
+          notes: { commands: "test" },
+        });
+        await engine.flushProjection();
         expect(revision(engine, "projection_state")).toBe((await engine.projection()).lastSequence);
+      });
+
+      it.each([false, true])("writes the whole snapshot when a turn's end closed a step (parked: %s)", async (park) => {
+        const engine = await stopped();
+        const activity = { activityId: "step", threadId, kind: "command", title: "npm test", status: "running" };
+        await send(engine, { type: "thread.activity", activity });
+        await engine.flushProjection();
+        expect(revision(engine, "projection_state")).toBeLessThan((await engine.projection()).lastSequence);
+        await send(engine, { type: "thread.status", threadId, status: "stopped" });
+        if (park) expect(await engine.parkSteps(() => [threadId])).toBe(1);
+        await engine.flushProjection();
+        expect(revision(engine, "projection_state")).toBe((await engine.projection()).lastSequence);
+      });
+
+      it("keeps what the earlier version dropped once this version opens the database again", async () => {
+        const engine = await stopped();
+        const fork = "00000000-0000-4000-8000-0000000000a4";
+        await send(engine, {
+          type: "thread.start",
+          threadId: fork,
+          worktreeId,
+          provider: "codex",
+          cwd: "/repos/zli",
+          shareWorktree: true,
+          forkOf: threadId,
+        });
+        await engine.flushProjection();
+        const current = await engine.projection();
+        const { lastSequence } = current;
+        // The earlier version titles the chat, without the fields it does not know, and saves its whole snapshot.
+        const event = { type: "thread.titled" as const, threadId: fork as never, title: "Titled there" };
+        const added = {
+          protocolVersion: 1 as const,
+          sequence: lastSequence + 1,
+          eventId: "00000000-0000-4000-8000-0000000000ec",
+          occurredAt: new Date().toISOString(),
+          event,
+        };
+        engine.database.execute(
+          "INSERT INTO events (sequence, event_id, command_id, event_type, event_version, event_json, occurred_at) VALUES (?, ?, NULL, ?, 1, ?, ?)",
+          [added.sequence, added.eventId, event.type, JSON.stringify(added), added.occurredAt],
+        );
+        const theirs = {
+          ...current,
+          lastSequence: added.sequence,
+          threads: current.threads.map(({ forkOf: _, ...thread }) => thread),
+        };
+        engine.database.execute("UPDATE projection_state SET revision = ?, projection_json = ?", [
+          added.sequence,
+          JSON.stringify(theirs),
+        ]);
+        const forkIn = async (from: Engine) =>
+          (await from.projection()).threads.find((thread) => thread.threadId === fork);
+        expect(await forkIn(reopen(engine))).toMatchObject({ forkOf: threadId, chatTitle: "Titled there" });
+
+        // With part of the log trimmed there, only its snapshot has everything.
+        engine.database.execute("DELETE FROM events WHERE sequence = ?", [lastSequence]);
+        engine.database.execute("UPDATE projection_snapshot SET revision = ?", [lastSequence - 1]);
+        expect(await forkIn(reopen(engine))).not.toHaveProperty("forkOf");
+      });
+
+      it("neither trims nor compresses events the last stored snapshot lacks", async () => {
+        const engine = await stopped();
+        const full = revision(engine, "projection_state");
+        const plain = () =>
+          engine.database.raw.prepare("SELECT typeof(event_json) AS kind FROM events WHERE sequence > ?").all(full);
+        await say(engine, "y".repeat(2_000));
+        await engine.flushProjection();
+        engine.database.raw.exec(
+          "CREATE TEMP TRIGGER full_disk BEFORE UPDATE ON main.projection_state BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        const future = new Date(Date.now() + 60_000);
+        await expect(engine.trimHistory(future, [])).rejects.toThrow("disk full");
+        await engine.compressStoredEvents(1_000);
+        expect(plain()).toEqual([{ kind: "text" }]);
+        expect(readAsEarlierVersion(engine.database).messages).toHaveLength(2);
+
+        engine.database.raw.exec("DROP TRIGGER temp.full_disk");
+        await engine.trimHistory(future, []);
+        expect(readAsEarlierVersion(engine.database).messages).toHaveLength(2);
       });
     });
 
