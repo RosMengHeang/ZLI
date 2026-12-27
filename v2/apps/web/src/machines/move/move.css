@@ -2,6 +2,27 @@
   outline: none;
 }
 
+/* A computer's name can be longer than the dialog is wide: it is cut short, so Cancel stays in reach. */
+.move-dialog .dialog-footer > .btn-primary,
+.move-dialog .segmented-item {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.move-dialog .segmented {
+  max-width: 100%;
+}
+
+.move-dialog .segmented-label {
+  overflow: hidden;
+  line-height: normal;
+  text-overflow: ellipsis;
+}
+
+.move-dialog .dialog-footer > .btn-primary > span {
+  line-height: normal;
+}
+
 .move-machines {
   display: flex;
   flex-direction: column;
