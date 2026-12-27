@@ -34,6 +34,8 @@ const MAX_SESSIONS = 500;
 const MAX_INITIALIZE = 64 * 1024;
 const RENEW_TIMEOUT_MS = 30_000;
 const FAILURE_CODE = -32000;
+/** Agents give up on a request that stays silent (Claude Code after 60 seconds), so a slow call says it is alive. */
+const STILL_WORKING_MS = 15_000;
 
 /** One agent's Composio session: who opened it and how, and the id Composio knows it by now. */
 type AppsSession = {
@@ -75,6 +77,7 @@ export class AppsProxy {
       /** Asks the person about a call that changes something. Without it, such calls are refused. */
       decide?: (call: AppsCall) => Promise<AppsVerdict>;
       fetch?: typeof fetch;
+      stillWorkingMs?: number;
     },
   ) {}
 
@@ -173,7 +176,24 @@ export class AppsProxy {
         return;
       }
     }
-    await this.forward(request, response, upstream, body, caller);
+    const stop = this.keepAlive(request, response, body);
+    try {
+      await this.forward(request, response, upstream, body, caller);
+    } finally {
+      stop();
+    }
+  }
+
+  /** Opens the answer to a slow tool call early, as an event stream with a comment now and then. */
+  private keepAlive(request: IncomingMessage, response: ServerResponse, body: Buffer | undefined): () => void {
+    if (!body || !request.headers.accept?.includes("text/event-stream")) return () => undefined;
+    if (parseFrame(body)?.method !== "tools/call") return () => undefined;
+    const timer = setInterval(() => {
+      if (response.destroyed) return;
+      if (!response.headersSent) response.writeHead(200, EVENT_STREAM);
+      response.write(": still working\n\n");
+    }, this.options.stillWorkingMs ?? STILL_WORKING_MS);
+    return () => clearInterval(timer);
   }
 
   /**
@@ -306,6 +326,14 @@ export class AppsProxy {
       answerFailure(response, message, signInMessage("Composio"), SIGN_IN_CODE);
       return;
     }
+    const streamed = upstreamResponse.headers.get("content-type")?.toLowerCase().includes("text/event-stream");
+    if (response.headersSent && !(upstreamResponse.ok && streamed)) {
+      // The answer already began as an event stream, so a plain one is wrapped to fit.
+      const text = withoutKey(await upstreamResponse.text().catch(() => ""), upstream);
+      if (upstreamResponse.ok && text.trim()) response.end(sseMessage(text));
+      else answerFailure(response, message, `Composio answered HTTP ${upstreamResponse.status}. ${text}`.trim());
+      return;
+    }
     const opened = upstreamResponse.headers.get("mcp-session-id");
     if (upstreamResponse.ok && body && opened && message?.method === "initialize" && body.length <= MAX_INITIALIZE) {
       this.remember(opened, { caller, initialize: body, headers, current: opened });
@@ -317,7 +345,7 @@ export class AppsProxy {
     }
     // The agent goes on using the id it was given.
     if (session && held && out["mcp-session-id"]) out["mcp-session-id"] = held;
-    response.writeHead(upstreamResponse.status, out);
+    if (!response.headersSent) response.writeHead(upstreamResponse.status, out);
     if (!upstreamResponse.body) {
       response.end();
       return;
@@ -382,6 +410,13 @@ export class AppsProxy {
   }
 }
 
+const EVENT_STREAM = { "content-type": "text/event-stream", "cache-control": "no-cache" };
+
+function sseMessage(text: string): string {
+  const lines = text.split(/\r?\n/u).map((line) => `data: ${line}\n`);
+  return `event: message\n${lines.join("")}\n`;
+}
+
 /** The id and method of a single JSON-RPC message, or undefined for a batch. */
 function parseFrame(body: Buffer): { id?: string | number; method?: string } | undefined {
   let message: unknown;
@@ -409,8 +444,9 @@ function answerFailure(
   code = FAILURE_CODE,
 ): void {
   if (message?.id !== undefined) {
-    const reply = { jsonrpc: "2.0", id: message.id, error: { code, message: text } };
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
+    const reply = JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code, message: text } });
+    if (response.headersSent) response.end(sseMessage(reply));
+    else response.writeHead(200, { "content-type": "application/json" }).end(reply);
     return;
   }
   response.writeHead(message ? 202 : 405).end();

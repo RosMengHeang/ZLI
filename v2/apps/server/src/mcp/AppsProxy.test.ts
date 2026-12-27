@@ -330,6 +330,41 @@ describe("keyScrubber", () => {
       expect(await send(agent.url, agent.headers, rpc("tools/list", 6))).toMatchObject({ status: 400, body: "no" });
     });
 
+    it("keeps a slow call alive, and ends it with Composio's answer whatever form that takes", async () => {
+      const answers: (() => Response)[] = [
+        () => Response.json({ jsonrpc: "2.0", id: 7, result: { said: "json ck_secret_1" } }),
+        () =>
+          new Response('data: {"jsonrpc":"2.0","id":7,"result":{"said":"stream"}}\n\n', {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        () => new Response("busy", { status: 503 }),
+        () => new Response("no", { status: 401 }),
+      ];
+      const fetch = (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        return answers.shift()?.() ?? new Response(null, { status: 500 });
+      }) as typeof globalThis.fetch;
+      const upstream = () => ({ url: "https://c.dev/mcp", headers: { "x-api": "ck_secret_1" } });
+      const proxy = new AppsProxy({ upstream, fetch, stillWorkingMs: 20 });
+      proxies.push(proxy);
+      await proxy.start();
+      const agent = proxy.endpoint("wt-a");
+      if (!agent) throw new Error("no endpoint");
+      const streaming = { ...agent.headers, accept: "application/json, text/event-stream" };
+      const slow = async () => {
+        const answer = await send(agent.url, streaming, call("COMPOSIO_SEARCH_TOOLS", {}));
+        expect(answer).toMatchObject({ status: 200, headers: { "content-type": "text/event-stream" } });
+        expect(answer.body.startsWith(": still working\n\n")).toBe(true);
+        const events = answer.body.split("\n").filter((line) => line.startsWith("data: "));
+        expect(events).toHaveLength(1);
+        return JSON.parse(events[0]?.slice(6) ?? "");
+      };
+      expect(await slow()).toEqual({ jsonrpc: "2.0", id: 7, result: { said: "json [key]" } });
+      expect(await slow()).toEqual({ jsonrpc: "2.0", id: 7, result: { said: "stream" } });
+      expect(await slow()).toMatchObject({ id: 7, error: { message: "Composio answered HTTP 503. busy" } });
+      expect(await slow()).toMatchObject({ id: 7, error: { code: -32001 } });
+    });
+
     it("stops at once while an agent holds a stream open, and outlives an agent that hangs up on one", async () => {
       const fetch = (async (_url: string, init: RequestInit = {}) =>
         new Response(
