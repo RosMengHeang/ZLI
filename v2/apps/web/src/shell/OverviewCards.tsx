@@ -852,18 +852,12 @@ export function RunningBody({
 }) {
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
-    setStopping((current) => {
-      if (current.size === 0) return current;
-      const liveIds = new Set(entries.filter((entry) => entry.status !== "exited").map((entry) => entry.id));
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of current) {
-        if (liveIds.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : current;
-    });
-  }, [entries]);
+    const liveIds = new Set(entries.filter((entry) => entry.status !== "exited").map((entry) => entry.id));
+    // The entries are a new array on most renders. Setting state for each one, even to the same ids, leaves React an
+    // update after every render, and a quick run of renders then fails as an endless loop (error #185).
+    if ([...stopping].every((id) => liveIds.has(id))) return;
+    setStopping((current) => new Set([...current].filter((id) => liveIds.has(id))));
+  }, [entries, stopping]);
   const [problem, setProblem] = useState<{ id: string; message: string }>();
   const stop = (entry: RunningEntry) => {
     setProblem(undefined);
