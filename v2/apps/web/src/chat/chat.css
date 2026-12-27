@@ -314,7 +314,7 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 @container tile (max-width: 520px) {
   .chat-column { padding: 0 var(--zli-space-3); }
   .chat-log > .chat-column { gap: var(--zli-space-3); padding-top: var(--zli-space-3); }
-  .chat-message p, .markdown, .composer textarea { font-size: var(--zli-text-base); }
+  .chat-message p, .markdown, .composer textarea, .composer .composer-mentions { font-size: var(--zli-text-base); }
   .chat-message-user { max-width: 92%; }
 }
 /* A narrow tile keeps every control and drops words instead: the level names first, then the model name. */

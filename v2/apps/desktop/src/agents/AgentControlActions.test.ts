@@ -1574,16 +1574,13 @@ describe("sub-agents", () => {
       agent: { provider: "codex", accountId: "acct-work" },
     });
 
-    const beforeUsual = h.sent.length;
-    await h.dispatch("agentstart", {
-      cwd: "/work/app",
-      provider: "codex",
-      prompt: "Use default login",
-      account: "usual",
-    });
-    const usualCommands = h.sent.slice(beforeUsual);
-    expect(usualCommands.some((command) => command.type === "accounts.list")).toBe(false);
-    expect(usualCommands.find((command) => command.type === "thread.start")).toMatchObject({ accountId: "usual" });
+    for (const account of ["usual", "Usual login"]) {
+      const beforeUsual = h.sent.length;
+      await h.dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "Use default login", account });
+      const usualCommands = h.sent.slice(beforeUsual);
+      expect(usualCommands.some((command) => command.type === "accounts.list")).toBe(false);
+      expect(usualCommands.find((command) => command.type === "thread.start")).toMatchObject({ accountId: "usual" });
+    }
 
     const beforeBad = h.sent.length;
     await expect(

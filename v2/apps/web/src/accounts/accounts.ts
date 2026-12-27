@@ -228,9 +228,10 @@ export function resetAccountsStore(): void {
 }
 
 /** The saved accounts as the window last read them, without asking the runtime; empty until something loads them. */
+export const savedAccounts = (): readonly Account[] => (shared.status === "ready" ? shared.result.accounts : EMPTY);
+
 export function useSavedAccounts(): readonly Account[] {
-  const state = useExternalStore(subscribe, () => shared);
-  return state.status === "ready" ? state.result.accounts : EMPTY;
+  return useExternalStore(subscribe, savedAccounts);
 }
 
 /** One list for the whole window, so the New agent dialog sees an account the moment Settings adds it. */

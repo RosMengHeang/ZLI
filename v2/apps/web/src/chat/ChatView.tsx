@@ -138,6 +138,7 @@ import { conversationMarkdown, downloadText, exportFileName } from "./exportChat
 import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { createLiveTimeline } from "./liveTimeline.js";
+import { buildModelCatalog } from "./modelMentions.js";
 import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
 import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
@@ -1585,9 +1586,11 @@ export function ChatView({
     const team = (projection.buddies ?? []).filter(
       (buddy) => !buddy.archived && !callable.some((person) => agentNameKey(person.name) === agentNameKey(buddy.name)),
     );
+    const modelNames = buildModelCatalog(projection.providers).models.map((model) => model.label);
     const asked = leadingMentions(
       text,
       team.map((buddy) => buddy.name),
+      modelNames,
     );
     if (asked.names.length > 0 && worktree) {
       if (delegation === "solo") {
@@ -1637,10 +1640,11 @@ export function ChatView({
       callable.some((person) => agentNameKey(person.name) === agentNameKey(name))
         ? undefined
         : peers.find((peer) => agentNameKey(nameOfThread(peer)) === agentNameKey(name));
-    const { names, rest } = leadingMentions(text, [
-      ...callable.map((person) => person.name),
-      ...peers.map((peer) => nameOfThread(peer)),
-    ]);
+    const { names, rest } = leadingMentions(
+      text,
+      [...callable.map((person) => person.name), ...peers.map((peer) => nameOfThread(peer))],
+      modelNames,
+    );
     if (names.length === 0) {
       if (chatSwitches.hold(threadId, { text, ...(attachments.length > 0 ? { files: attachments } : {}) })) {
         setEditing(undefined);

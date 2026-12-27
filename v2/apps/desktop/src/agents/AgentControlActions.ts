@@ -822,7 +822,8 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     }
     if (input.account !== undefined) {
       const requested = input.account.trim();
-      if (requested.toLowerCase() === USUAL_LOGIN_ACCOUNT_ID) {
+      // "Usual login" is what the person's own lists call it.
+      if ([USUAL_LOGIN_ACCOUNT_ID, "usual login"].includes(requested.toLowerCase())) {
         accountId = USUAL_LOGIN_ACCOUNT_ID;
       } else {
         const { accounts, problem } = AccountListResult.parse(await run({ type: "accounts.list" }));
