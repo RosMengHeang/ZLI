@@ -1,7 +1,7 @@
 import { type AddressInfo, createServer } from "node:net";
 
 import type { ServerControl } from "@zli-v2/remote-protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PreviewTunnelSession } from "./PreviewTunnelHost.js";
 
@@ -40,6 +40,69 @@ describe("PreviewTunnelSession", () => {
     ).toBe("echo:ping");
 
     session.dispose();
+  });
+
+  it("stops reading while the phone is behind, then delivers everything in order", async () => {
+    const file = Buffer.alloc(8 * 1024 * 1024, "0123456789abcdef-");
+    const server = createServer((socket) => socket.end(file));
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const received: Buffer[] = [];
+    let closed: string | undefined;
+    let waiting = 0;
+    let most = 0;
+    const session = new PreviewTunnelSession({
+      send: (message) => {
+        if (message.type === "gateway.tunnel.closed") closed = message.reason;
+        if (message.type !== "gateway.tunnel.data") return;
+        received.push(Buffer.from(message.data, "base64"));
+        waiting += message.data.length;
+        most = Math.max(most, waiting);
+      },
+      isEnabled: () => true,
+      waitingBytes: () => waiting,
+    });
+    session.open("s1", (server.address() as AddressInfo).port);
+
+    await vi.waitFor(() => expect(waiting).toBeGreaterThanOrEqual(512 * 1024));
+    const held = waiting;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(waiting).toBe(held);
+    expect(closed).toBeUndefined();
+
+    const drain = setInterval(() => {
+      waiting = 0;
+    }, 1);
+    await vi.waitFor(() => expect(closed).toBe("eof"), { timeout: 10_000 });
+    clearInterval(drain);
+    expect(Buffer.concat(received).equals(file)).toBe(true);
+    expect(most).toBeLessThan(1024 * 1024);
+    session.dispose();
+  });
+
+  it("lets go of a paused stream when the phone leaves", async () => {
+    let left = false;
+    const server = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.on("close", () => {
+        left = true;
+      });
+      socket.write(Buffer.alloc(8 * 1024 * 1024));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const waitingBytes = vi.fn(() => 1024 * 1024);
+    const send = vi.fn();
+    const session = new PreviewTunnelSession({ send, isEnabled: () => true, waitingBytes });
+    session.open("s1", (server.address() as AddressInfo).port);
+    await vi.waitFor(() => expect(waitingBytes.mock.calls.length).toBeGreaterThan(3));
+
+    session.dispose();
+    const checks = waitingBytes.mock.calls.length;
+    await vi.waitFor(() => expect(left).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(waitingBytes.mock.calls.length).toBe(checks);
   });
 
   it("refuses with reason disabled when Preview tunnel is off", () => {

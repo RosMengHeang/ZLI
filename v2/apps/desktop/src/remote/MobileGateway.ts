@@ -394,6 +394,7 @@ export class MobileGateway {
     tunnelSession = new PreviewTunnelSession({
       send: (msg) => sendSealed(msg),
       isEnabled: () => options.store.previewTunnel,
+      waitingBytes: () => socket.bufferedAmount,
       ...(options.dialLoopback ? { dial: options.dialLoopback } : {}),
     });
     this.#tunnels.add(tunnelSession);

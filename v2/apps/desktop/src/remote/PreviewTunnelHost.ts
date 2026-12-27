@@ -5,6 +5,9 @@ import type { ServerControl, TunnelCloseReason } from "@zli-v2/remote-protocol";
 const CONNECT_TIMEOUT_MS = 5_000;
 const MAX_STREAMS_PER_SESSION = 64;
 const MAX_CHUNK_BYTES = 48 * 1024;
+/** With this much waiting for the phone, the streams stop reading until some of it has gone. */
+const HIGH_WATER_BYTES = 512 * 1024;
+const DRAIN_CHECK_MS = 10;
 
 export type TunnelSink = (message: ServerControl) => void;
 
@@ -19,12 +22,22 @@ export class PreviewTunnelSession {
   readonly #send: TunnelSink;
   readonly #isEnabled: () => boolean;
   readonly #dial: DialLoopback;
+  readonly #waitingBytes: () => number;
   readonly #streams = new Map<string, Socket>();
+  readonly #paused = new Set<Socket>();
+  #drainCheck: ReturnType<typeof setInterval> | undefined;
   #disposed = false;
 
-  constructor(options: { send: TunnelSink; isEnabled: () => boolean; dial?: DialLoopback }) {
+  constructor(options: {
+    send: TunnelSink;
+    isEnabled: () => boolean;
+    /** How much is waiting to go out to the phone. */
+    waitingBytes?: () => number;
+    dial?: DialLoopback;
+  }) {
     this.#send = options.send;
     this.#isEnabled = options.isEnabled;
+    this.#waitingBytes = options.waitingBytes ?? (() => 0);
     this.#dial = options.dial ?? ((host, port) => createConnection({ host, port }));
   }
 
@@ -72,6 +85,24 @@ export class PreviewTunnelSession {
     this.#disposed = true;
     for (const socket of this.#streams.values()) socket.destroy();
     this.#streams.clear();
+    this.#paused.clear();
+    clearInterval(this.#drainCheck);
+  }
+
+  /** A local server is far faster than a phone's connection, so what it sends would pile up here. */
+  #pauseWhileBehind(socket: Socket): void {
+    if (this.#waitingBytes() < HIGH_WATER_BYTES) return;
+    socket.pause();
+    if (this.#paused.size === 0) this.#drainCheck = setInterval(() => this.#resumeWhenDrained(), DRAIN_CHECK_MS);
+    this.#paused.add(socket);
+  }
+
+  #resumeWhenDrained(): void {
+    if (this.#waitingBytes() >= HIGH_WATER_BYTES) return;
+    clearInterval(this.#drainCheck);
+    const paused = [...this.#paused];
+    this.#paused.clear();
+    for (const socket of paused) socket.resume();
   }
 
   #connect(streamId: string, port: number, host: "127.0.0.1" | "::1", allowIpv6Fallback: boolean): void {
@@ -105,6 +136,7 @@ export class PreviewTunnelSession {
         const slice = chunk.subarray(offset, offset + MAX_CHUNK_BYTES);
         this.#send({ type: "gateway.tunnel.data", streamId, data: slice.toString("base64") });
       }
+      this.#pauseWhileBehind(socket);
     });
 
     socket.once("error", (error: NodeJS.ErrnoException) => {
