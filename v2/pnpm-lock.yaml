@@ -284,6 +284,9 @@ importers:
       '@types/ws':
         specifier: 8.18.1
         version: 8.18.1
+      '@zli-v2/client-runtime':
+        specifier: workspace:*
+        version: link:../../packages/client-runtime
 
   apps/web:
     dependencies:
