@@ -83,6 +83,15 @@ export class FileService {
     }
   }
 
+  /** The list with its version, or only the version when the asker already holds that very list. */
+  async listSince(root: string, known?: string): Promise<FileListResult> {
+    const { files, truncated } = await this.list(root);
+    const version = createHash("sha256")
+      .update(JSON.stringify([truncated, files]))
+      .digest("hex");
+    return version === known ? { files: [], truncated, version, unchanged: true } : { files, truncated, version };
+  }
+
   private async listGit(root: string): Promise<FileListResult> {
     // allSettled, not all: an early failure must still wait for the other git processes. On Windows a running
     // process holds its working folder open, so returning early leaves the folder locked.

@@ -1,4 +1,4 @@
-import type { FileListEntry, RuntimeProjection } from "@zli-v2/contracts";
+import type { FileListEntry, FileListResult, RuntimeProjection } from "@zli-v2/contracts";
 import {
   createContext,
   type PropsWithChildren,
@@ -28,6 +28,8 @@ export type FileIndex = {
   paths: ReadonlySet<string>;
   basenames: ReadonlyMap<string, readonly string[]>;
   truncated: boolean;
+  /** The host's name for this list. Absent from older hosts. */
+  version: string | undefined;
   loadedAt: number;
 };
 
@@ -109,25 +111,20 @@ export function FileIndexProvider({
       }
       const root = rootsRef.current.get(worktreeId);
       if (root === undefined) return Promise.resolve(undefined);
-      const request = listFiles(dispatch, worktreeId)
+      const held = cached?.root === root ? cached : undefined;
+      const request = listFiles(dispatch, worktreeId, held?.version)
         .then((result) => {
-          const paths = new Set(result.files.map((entry) => entry.path));
-          const index: FileIndex = {
-            worktreeId,
-            root,
-            entries: result.files,
-            paths,
-            basenames: indexBasenames(paths),
-            truncated: result.truncated,
-            loadedAt: Date.now(),
-          };
+          const index = result.unchanged && held ? held : indexOf(worktreeId, root, result);
+          index.loadedAt = Date.now();
           setIndexes((current) => {
             // The worktree went away while its list loaded: do not bring its entries back.
             if (!rootsRef.current.has(worktreeId)) return current;
             const previous = current.get(worktreeId);
+            if (previous === index) return current;
             // Keep the same object when nothing changed so consumers skip re-rendering.
             if (previous && sameEntries(previous.entries, index.entries) && previous.root === root) {
               previous.loadedAt = index.loadedAt;
+              previous.version = index.version;
               return current;
             }
             const next = new Map(current);
@@ -188,12 +185,27 @@ export function FileIndexProvider({
   return <FileIndexContext.Provider value={value}>{children}</FileIndexContext.Provider>;
 }
 
+function indexOf(worktreeId: string, root: string, { files, truncated, version }: FileListResult): FileIndex {
+  const paths = new Set(files.map((entry) => entry.path));
+  return {
+    worktreeId,
+    root,
+    entries: files,
+    paths,
+    basenames: indexBasenames(paths),
+    truncated,
+    version,
+    loadedAt: Date.now(),
+  };
+}
+
 function sameEntries(left: readonly FileListEntry[], right: readonly FileListEntry[]): boolean {
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index];
     const b = right[index];
     if (a?.path !== b?.path || a?.status !== b?.status) return false;
+    if (a?.additions !== b?.additions || a?.deletions !== b?.deletions) return false;
   }
   return true;
 }

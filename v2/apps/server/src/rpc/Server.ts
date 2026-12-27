@@ -1108,7 +1108,7 @@ export class RpcServer {
   private async runFileCommand(root: string, command: FileCommand): Promise<unknown> {
     switch (command.type) {
       case "files.list":
-        return FileListResult.parse(await this.fileService.list(root));
+        return FileListResult.parse(await this.fileService.listSince(root, command.known));
       case "files.read":
         return FileReadResult.parse(await this.fileService.read(root, command.path));
       case "files.readData":
