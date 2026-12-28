@@ -9,6 +9,7 @@ import { usePrefs } from "../PrefsContext.js";
 import { GUTTER, mono, space, type, usePalette } from "../theme.js";
 import { Header, Row, Section, StatusText, Tappable } from "../ui/components.js";
 import { Icon, type IconName } from "../ui/Icon.js";
+import { useUpdateStatus } from "../useAppUpdates.js";
 import { useLinkPart } from "../useLinkPart.js";
 import { THEME_NAMES } from "./SettingsPages.js";
 
@@ -21,6 +22,7 @@ export function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { prefs } = usePrefs();
+  const updateReady = useUpdateStatus().state === "ready";
   const desktopName = useLinkPart((link) => link.pairing.desktopName);
   const loaded = useLinkPart((link) => link.projection !== undefined);
   const providers = useLinkPart((link) => link.projection?.providers) ?? [];
@@ -87,7 +89,12 @@ export function SettingsScreen() {
         </Section>
 
         <Section>
-          <PageRow icon="info" title="About" subtitle="ZLI Remote, version and build" onPress={() => open("about")} />
+          <PageRow
+            icon="info"
+            title="About"
+            subtitle={updateReady ? "Update ready" : "Version and updates"}
+            onPress={() => open("about")}
+          />
         </Section>
       </ScrollView>
     </View>
