@@ -3,6 +3,7 @@ import { keepNotes } from "./memoryGuard.js";
 
 import { PermissionMode, ProviderKind, ThreadAttachmentUpload, type ThreadProjection } from "./provider.js";
 import { jobSpend } from "./teamWork.js";
+import { DEFAULT_WATCH, Follow, Report, Watch } from "./watch.js";
 
 /**
  * Buddies are named helpers that take jobs. Each job runs as its own chat in its own worktree; the
@@ -347,6 +348,8 @@ export const BuddyMessage = z.object({
   asks: z.literal("focus").optional(),
   /** On an unanswered "buddy" message: the agent that needs a new sign-in, so the chat offers to open its settings. */
   signIn: z.string().min(1).max(60).optional(),
+  /** On a "buddy" message: ZLI's report on the person's chats. It answers nothing the person asked. */
+  report: Report.optional(),
 });
 export type BuddyMessage = z.infer<typeof BuddyMessage>;
 
@@ -841,6 +844,8 @@ export const BuddySettings = z.object({
   aboutMe: z.array(AboutNote).max(MAX_ABOUT_NOTES).optional(),
   /** How new teams run. Left out: DEFAULT_TEAM_DEFAULTS. */
   team: TeamDefaults.optional(),
+  /** The Primary's watch over the person's chats. Left out: DEFAULT_WATCH. */
+  watch: Watch.optional(),
 });
 export type BuddySettings = z.infer<typeof BuddySettings>;
 export const DEFAULT_BUDDY_SETTINGS: BuddySettings = { paused: false, quality: "balanced" };
@@ -998,6 +1003,24 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddies.pause") }),
   z.object({ type: z.literal("buddies.resume") }),
   z.object({ type: z.literal("buddies.quality"), quality: BuddyQuality }),
+  z.object({ type: z.literal("buddies.watch.set"), on: z.boolean() }),
+  z.object({ type: z.literal("buddies.watch.offered") }),
+  z.object({ type: z.literal("buddies.watch.mute"), threadId: Id, muted: z.boolean() }),
+  z.object({ type: z.literal("buddies.follow.set"), follow: Follow.omit({ at: true }) }),
+  z.object({ type: z.literal("buddies.follow.remove"), followId: Id }),
+  z.object({
+    type: z.literal("buddy.report.post"),
+    buddyId: Id,
+    messageId: Id,
+    text: z.string().min(1).max(MAX_CHAT_TEXT),
+    report: Report,
+  }),
+  z.object({
+    type: z.literal("buddy.report.settle"),
+    messageId: Id,
+    itemId: Id,
+    settled: z.string().min(1).max(300),
+  }),
   z.object({ type: z.literal("buddies.about.add"), note: AboutNote.omit({ at: true }) }),
   z.object({ type: z.literal("buddies.about.remove"), noteId: Id }),
   z.object({ type: z.literal("task.assign"), task: NewTask }),
@@ -1183,6 +1206,24 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddies.paused") }),
   z.object({ type: z.literal("buddies.resumed") }),
   z.object({ type: z.literal("buddies.quality.changed"), quality: BuddyQuality }),
+  z.object({ type: z.literal("buddies.watch.changed"), on: z.boolean() }),
+  z.object({ type: z.literal("buddies.watch.offer.made") }),
+  z.object({ type: z.literal("buddies.watch.muted"), threadId: Id, muted: z.boolean() }),
+  z.object({ type: z.literal("buddies.follow.added"), follow: Follow.omit({ at: true }) }),
+  z.object({ type: z.literal("buddies.follow.removed"), followId: Id }),
+  z.object({
+    type: z.literal("buddy.report.posted"),
+    buddyId: Id,
+    messageId: Id,
+    text: z.string().min(1).max(MAX_CHAT_TEXT),
+    report: Report,
+  }),
+  z.object({
+    type: z.literal("buddy.report.settled"),
+    messageId: Id,
+    itemId: Id,
+    settled: z.string().min(1).max(300),
+  }),
   z.object({ type: z.literal("buddies.about.added"), note: AboutNote.omit({ at: true }) }),
   z.object({ type: z.literal("buddies.about.removed"), noteId: Id }),
   z.object({
@@ -1317,6 +1358,7 @@ export type BuddyState = {
   buddyMessages?: BuddyMessage[] | undefined;
   goals?: GoalProjection[] | undefined;
   buddyGroups?: BuddyGroup[] | undefined;
+  follows?: Follow[] | undefined;
 };
 
 /** The jobs that belong to a goal: the lead's planning turns and every job it gave out. */
@@ -1618,6 +1660,10 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
   let buddyMessages = state.buddyMessages ?? [];
   let goals = state.goals ?? [];
   let buddyGroups = state.buddyGroups ?? [];
+  let follows = state.follows ?? [];
+  const updateWatch = (change: (watch: Watch) => Watch) => {
+    buddySettings = { ...buddySettings, watch: change(buddySettings.watch ?? DEFAULT_WATCH) };
+  };
   const updateGoal = (goalId: string, change: (goal: GoalProjection) => GoalProjection) => {
     goals = goals.map((goal) => (goal.goalId === goalId ? { ...change(goal), updatedAt: at } : goal));
   };
@@ -1788,6 +1834,42 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       break;
     case "buddies.quality.changed":
       buddySettings = { ...buddySettings, quality: event.quality };
+      break;
+    case "buddies.watch.changed":
+      updateWatch(({ since: _since, ...watch }) => ({ ...watch, on: event.on, ...(event.on ? { since: at } : {}) }));
+      break;
+    case "buddies.watch.offer.made":
+      updateWatch((watch) => ({ ...watch, offered: true }));
+      break;
+    case "buddies.watch.muted":
+      updateWatch((watch) => {
+        const others = watch.muted.filter((threadId) => threadId !== event.threadId);
+        return { ...watch, muted: event.muted ? [...others, event.threadId] : others };
+      });
+      break;
+    case "buddies.follow.added":
+      follows = [...follows.filter((follow) => follow.followId !== event.follow.followId), { ...event.follow, at }];
+      break;
+    case "buddies.follow.removed":
+      follows = follows.filter((follow) => follow.followId !== event.followId);
+      break;
+    case "buddy.report.posted":
+      say({ ...saidIn(event), role: "buddy" });
+      break;
+    case "buddy.report.settled":
+      buddyMessages = buddyMessages.map((message) =>
+        message.messageId === event.messageId && message.report
+          ? {
+              ...message,
+              report: {
+                ...message.report,
+                items: message.report.items.map((item) =>
+                  item.itemId === event.itemId ? { ...item, settled: event.settled } : item,
+                ),
+              },
+            }
+          : message,
+      );
       break;
     case "buddies.about.added": {
       const kept = (buddySettings.aboutMe ?? []).filter((note) => note.noteId !== event.note.noteId);
@@ -2193,7 +2275,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       });
     }
   }
-  return { buddies, tasks, routines, buddySettings, buddyMessages, goals, buddyGroups };
+  return { buddies, tasks, routines, buddySettings, buddyMessages, goals, buddyGroups, follows };
 }
 
 /* ---------- Which project a message is about ---------- */

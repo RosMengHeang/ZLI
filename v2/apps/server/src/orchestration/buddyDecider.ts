@@ -26,6 +26,7 @@ import {
   taskSpend,
   teamDefaults,
   teamTargets,
+  WATCH,
 } from "@zli-v2/contracts";
 
 import { type DomainDecision, DomainError } from "./decider.js";
@@ -277,6 +278,45 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       return projection.buddySettings?.paused ? [{ type: "buddies.resumed" }] : [];
     case "buddies.quality":
       return [{ type: "buddies.quality.changed", quality: command.quality }];
+    case "buddies.watch.set":
+      return (projection.buddySettings?.watch?.on ?? false) === command.on
+        ? []
+        : [{ type: "buddies.watch.changed", on: command.on }];
+    case "buddies.watch.offered":
+      return projection.buddySettings?.watch?.offered ? [] : [{ type: "buddies.watch.offer.made" }];
+    case "buddies.watch.mute": {
+      if (command.muted) requireChat(projection, command.threadId);
+      const muted = projection.buddySettings?.watch?.muted.includes(command.threadId) ?? false;
+      return muted === command.muted
+        ? []
+        : [{ type: "buddies.watch.muted", threadId: command.threadId, muted: command.muted }];
+    }
+    case "buddies.follow.set": {
+      const { follow } = command;
+      requireChat(projection, follow.watch);
+      if (follow.to !== undefined) {
+        requireChat(projection, follow.to);
+        if (follow.to === follow.watch) throw new DomainError("follow_target", "A chat cannot follow up on itself.");
+      }
+      const others = (projection.follows ?? []).filter((entry) => entry.followId !== follow.followId);
+      if (others.length >= WATCH.follows)
+        throw new DomainError("follow_limit", `You have ${WATCH.follows} follow-ups already. Remove one first.`);
+      return [{ type: "buddies.follow.added", follow }];
+    }
+    case "buddies.follow.remove":
+      return (projection.follows ?? []).some((follow) => follow.followId === command.followId)
+        ? [{ type: "buddies.follow.removed", followId: command.followId }]
+        : [];
+    case "buddy.report.post": {
+      requireBuddy(projection, command.buddyId);
+      if ((projection.buddyMessages ?? []).some((message) => message.messageId === command.messageId)) return [];
+      return [{ ...command, type: "buddy.report.posted" }];
+    }
+    case "buddy.report.settle": {
+      const report = projection.buddyMessages?.find((message) => message.messageId === command.messageId)?.report;
+      const item = report?.items.find((entry) => entry.itemId === command.itemId);
+      return item && !item.settled ? [{ ...command, type: "buddy.report.settled" }] : [];
+    }
     case "buddies.about.add": {
       // Every buddy reads these, so they get the same check as a buddy's own notes.
       const clean = safeNote(command.note.text);
@@ -903,6 +943,11 @@ function requireBuddy(projection: RuntimeProjection, buddyId: string): BuddyProj
   const buddy = findBuddy(projection, buddyId);
   if (!buddy) throw new DomainError("buddy_missing", `No buddy with id ${buddyId}.`);
   return buddy;
+}
+
+function requireChat(projection: RuntimeProjection, threadId: string): void {
+  if (!projection.threads.some((thread) => thread.threadId === threadId))
+    throw new DomainError("thread_missing", "That chat no longer exists.");
 }
 
 function findTask(projection: RuntimeProjection, taskId: string): TaskProjection | undefined {

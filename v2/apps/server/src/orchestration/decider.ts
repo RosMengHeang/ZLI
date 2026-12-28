@@ -63,6 +63,8 @@ export type DomainErrorCode =
   | "buddy_exists"
   | "buddy_missing"
   | "buddy_limit"
+  | "follow_limit"
+  | "follow_target"
   | "buddy_name_taken"
   | "handoff_invalid"
   | "memory_unsafe"

@@ -129,3 +129,85 @@ describe("decideBuddy", () => {
     expect(state.tasks?.[0]?.status).toBe("queued");
   });
 });
+
+describe("watching the person's chats", () => {
+  const primary = {
+    type: "buddy.create",
+    buddy: {
+      buddyId: "p",
+      name: "Primary",
+      color: "sky",
+      role: "primary",
+      engine: { mode: "auto" },
+      permissionMode: "full-access",
+      maxActiveJobs: 2,
+      handoffs: [],
+    },
+  } as RuntimeCommand;
+  const chats = {
+    ...empty(),
+    threads: ["a", "b"].map((threadId) => ({ threadId, worktreeId: "w", provider: "codex", status: "idle" })),
+  } as unknown as RuntimeProjection;
+  const command = (value: object) => value as RuntimeCommand;
+  const follow = (followId: string, extra: object = {}) =>
+    command({
+      type: "buddies.follow.set",
+      follow: { followId, watch: "a", to: "b", note: "Use the new API", ...extra },
+    });
+
+  it("starts from when it is turned on, and keeps mutes and the offer", () => {
+    const state = run(
+      [
+        primary,
+        command({ type: "buddies.watch.offered" }),
+        command({ type: "buddies.watch.mute", threadId: "a", muted: true }),
+        command({ type: "buddies.watch.set", on: true }),
+      ],
+      chats,
+    );
+    expect(state.buddySettings?.watch).toEqual({
+      on: true,
+      since: "2026-11-15T09:00:00.000Z",
+      muted: ["a"],
+      offered: true,
+    });
+    expect(decide(state, command({ type: "buddies.watch.set", on: true }))).toEqual([]);
+    const off = run([command({ type: "buddies.watch.set", on: false })], state);
+    expect(off.buddySettings?.watch).toEqual({ on: false, muted: ["a"], offered: true });
+    const heard = run([command({ type: "buddies.watch.mute", threadId: "a", muted: false })], off);
+    expect(heard.buddySettings?.watch?.muted).toEqual([]);
+  });
+
+  it("keeps follow-ups between chats that exist, up to 20", () => {
+    const twenty = run([primary, ...Array.from({ length: 20 }, (_, index) => follow(`f${index}`))], chats);
+    expect(twenty.follows).toHaveLength(20);
+    expect(twenty.follows?.[0]).toMatchObject({ watch: "a", to: "b", at: "2026-11-15T09:00:00.000Z" });
+    expect(() => decide(twenty, follow("f20"))).toThrow("You have 20 follow-ups already. Remove one first.");
+    expect(() => decide(chats, follow("x", { to: "a" }))).toThrow(DomainError);
+    expect(() => decide(chats, follow("x", { watch: "gone" }))).toThrow(DomainError);
+    expect(run([command({ type: "buddies.follow.remove", followId: "f0" })], twenty).follows).toHaveLength(19);
+  });
+
+  it("posts a report in the Primary's chat once, and settles each line once", () => {
+    const items = [{ itemId: "i", threadId: "a", kind: "question", text: "asks something.", choices: ["Keep"] }];
+    const report = command({
+      type: "buddy.report.post",
+      buddyId: "p",
+      messageId: "r",
+      text: "Search asks",
+      report: { items, more: ["j"] },
+    });
+    const settle = (settled: string) => command({ type: "buddy.report.settle", messageId: "r", itemId: "i", settled });
+    const state = run([primary, report, report, settle("You answered"), settle("Later")], chats);
+    expect(state.buddyMessages).toEqual([
+      {
+        messageId: "r",
+        buddyId: "p",
+        role: "buddy",
+        text: "Search asks",
+        at: "2026-11-15T09:00:00.000Z",
+        report: { items: [{ ...items[0], settled: "You answered" }], more: ["j"] },
+      },
+    ]);
+  });
+});

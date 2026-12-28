@@ -529,7 +529,12 @@ export function asksFocus(buddy: BuddyProjection, state: RuntimeProjection): boo
   const groupOf = messageGroups(state);
   const last = (state.buddyMessages ?? []).findLast(
     (message) =>
-      message.buddyId === buddy.buddyId && !message.progress && !message.from && !message.to && !groupOf(message),
+      message.buddyId === buddy.buddyId &&
+      !message.progress &&
+      !message.from &&
+      !message.to &&
+      !message.report &&
+      !groupOf(message),
   );
   return last?.role === "buddy" && last.asks === "focus";
 }

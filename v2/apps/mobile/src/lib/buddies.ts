@@ -115,9 +115,9 @@ export function buddyChat(projection: RuntimeProjection | undefined, buddyId: st
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
 }
 
-/** A buddy is still answering while its newest message is the person's, or a progress line. */
+/** A buddy is still answering while its newest message is the person's, or a progress line. Reports answer nothing. */
 export function buddyIsAnswering(messages: readonly BuddyMessage[]): boolean {
-  const last = messages.at(-1);
+  const last = messages.findLast((message) => !message.report);
   return last !== undefined && (last.role === "you" || last.progress === true);
 }
 

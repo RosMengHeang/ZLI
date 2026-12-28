@@ -133,6 +133,13 @@ const WRITE_FULL_SNAPSHOT: readonly string[] = [
   "buddies.group.created",
   "buddies.group.updated",
   "buddies.group.removed",
+  "buddies.watch.changed",
+  "buddies.watch.offer.made",
+  "buddies.watch.muted",
+  "buddies.follow.added",
+  "buddies.follow.removed",
+  "buddy.report.posted",
+  "buddy.report.settled",
   "runtime.event.unknown",
 ];
 
