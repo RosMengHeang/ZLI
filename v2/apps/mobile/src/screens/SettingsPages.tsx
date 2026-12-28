@@ -1,7 +1,7 @@
 import type { BuddyProjection, BuddyQuality, BuddySettings } from "@zli-v2/contracts";
 import Constants from "expo-constants";
 import { memo, type ReactNode, useCallback, useDeferredValue, useMemo, useState } from "react";
-import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAppLock } from "../AppLock.js";
@@ -82,9 +82,18 @@ export function SettingsPageScreen({
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   return (
-    <View style={[local.screen, { backgroundColor: palette.canvas }]}>
+    // An iPhone's list makes room for the keyboard itself, and scrolls to the field being typed in.
+    <KeyboardAvoidingView
+      behavior="padding"
+      enabled={Platform.OS === "android"}
+      style={[local.screen, { backgroundColor: palette.canvas }]}
+    >
       <Header title={TITLES[page]} onBack={navigation.back} />
-      <ScrollView contentContainerStyle={[local.content, { paddingBottom: insets.bottom + space.xxl }]}>
+      <ScrollView
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[local.content, { paddingBottom: insets.bottom + space.xxl }]}
+      >
         {page === "appearance" ? (
           <AppearancePage />
         ) : page === "chat" ? (
@@ -101,7 +110,7 @@ export function SettingsPageScreen({
           <DesktopPage onForget={onForget} />
         )}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

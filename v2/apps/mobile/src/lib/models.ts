@@ -1,4 +1,6 @@
-import type { ProviderDiscovery } from "@zli-v2/contracts";
+import type { Account, PlanLimitReading, ProviderDiscovery } from "@zli-v2/contracts";
+
+import { loginName } from "./usage.js";
 
 export type FoundProvider = Extract<ProviderDiscovery, { status: "found" }>;
 
@@ -66,25 +68,20 @@ export type ProviderAccountOption = {
   plan?: string | undefined;
 };
 
-/** Group plan-limit readings into unique selectable accounts per provider. */
+/** Group plan-limit readings into unique selectable accounts per provider, named as the desktop names them. */
 export function providerAccountsFromReadings(
-  readings: readonly { provider: string; accountId: string; plan?: string | undefined }[] | undefined,
+  readings: readonly Pick<PlanLimitReading, "provider" | "accountId" | "plan">[],
+  accounts: readonly Pick<Account, "id" | "label">[],
 ): ProviderAccountOption[] {
-  if (!readings || readings.length === 0) return [];
-  const seen = new Set<string>();
-  const result: ProviderAccountOption[] = [];
-  for (const reading of readings) {
-    const key = `${reading.provider}:${reading.accountId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push({
-      provider: reading.provider,
-      accountId: reading.accountId,
-      label: reading.accountId === "usual" ? "Usual login" : reading.accountId,
-      ...(reading.plan ? { plan: reading.plan } : {}),
-    });
-  }
-  return result;
+  const unique = [
+    ...new Map(readings.map((reading) => [`${reading.provider}:${reading.accountId}`, reading])).values(),
+  ];
+  return unique.map((reading) => ({
+    provider: reading.provider,
+    accountId: reading.accountId,
+    label: loginName(reading, unique, accounts) ?? (reading.accountId === "usual" ? "Usual login" : "Saved login"),
+    ...(reading.plan ? { plan: reading.plan } : {}),
+  }));
 }
 
 /** Two-letter short tag matching desktop's AgentModelPicker rail: "Work" -> "WO", "Client A" -> "CA", "kim@..." -> "KI". */

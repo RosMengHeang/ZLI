@@ -601,7 +601,7 @@ function demoLimits() {
     readings: [
       {
         provider: "droid",
-        accountId: "work",
+        accountId: "3f9c1b7e-52d4-4a86-9e0f-7c1d2a6b8e01",
         label: "Work",
         state: "ok",
         plan: "Team",
@@ -613,7 +613,7 @@ function demoLimits() {
       },
       {
         provider: "droid",
-        accountId: "personal",
+        accountId: "3f9c1b7e-52d4-4a86-9e0f-7c1d2a6b8e02",
         label: "Personal",
         state: "ok",
         plan: "Pro",
@@ -621,7 +621,7 @@ function demoLimits() {
       },
       {
         provider: "droid",
-        accountId: "studio",
+        accountId: "3f9c1b7e-52d4-4a86-9e0f-7c1d2a6b8e03",
         label: "Studio",
         state: "ok",
         plan: "Pro",
@@ -629,7 +629,7 @@ function demoLimits() {
       },
       {
         provider: "droid",
-        accountId: "client-a",
+        accountId: "3f9c1b7e-52d4-4a86-9e0f-7c1d2a6b8e04",
         label: "Client A",
         state: "ok",
         plan: "Team",
@@ -637,7 +637,7 @@ function demoLimits() {
       },
       {
         provider: "droid",
-        accountId: "client-b",
+        accountId: "3f9c1b7e-52d4-4a86-9e0f-7c1d2a6b8e05",
         label: "Client B",
         state: "ok",
         plan: "Pro",
@@ -645,7 +645,7 @@ function demoLimits() {
       },
       {
         provider: "droid",
-        accountId: "sandbox",
+        accountId: "3f9c1b7e-52d4-4a86-9e0f-7c1d2a6b8e06",
         label: "Sandbox",
         state: "ok",
         plan: "Free",
@@ -664,7 +664,7 @@ function demoLimits() {
       },
       {
         provider: "claude-code",
-        accountId: "work",
+        accountId: "3f9c1b7e-52d4-4a86-9e0f-7c1d2a6b8e07",
         label: "Work",
         state: "ok",
         plan: "Pro",

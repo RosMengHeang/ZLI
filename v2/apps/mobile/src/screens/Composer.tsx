@@ -27,6 +27,7 @@ import { type CommandOutcome, sendCommand } from "../lib/launch.js";
 import { type FoundProvider, type ProviderAccountOption, providerAccountsFromReadings } from "../lib/models.js";
 import { permissionOption } from "../lib/permissions.js";
 import type { SideQuestion } from "../lib/sideChat.js";
+import { readAccounts, readLimits } from "../lib/usage.js";
 import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
@@ -134,15 +135,12 @@ export function Composer({
   useEffect(() => {
     if (!picking || !online || machine) return;
     let active = true;
-    void link
-      .command({ type: "limits.read" })
-      .then((res) => {
-        if (!active || !res.accepted || !res.result || typeof res.result !== "object") return;
-        const readings = (res.result as { readings?: { provider: string; accountId: string; plan?: string }[] })
-          .readings;
-        setAccounts(providerAccountsFromReadings(readings));
-      })
-      .catch(() => {});
+    void Promise.all([readLimits(link), readAccounts(link)]).then(([limits, names]) => {
+      if (!active || limits.kind === "failed") return;
+      setAccounts(
+        providerAccountsFromReadings(limits.value.readings, names.kind === "loaded" ? names.value.accounts : []),
+      );
+    });
     return () => {
       active = false;
     };
