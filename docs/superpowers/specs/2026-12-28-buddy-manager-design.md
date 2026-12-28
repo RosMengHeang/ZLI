@@ -1,6 +1,6 @@
 # Primary as manager: design
 
-Status: waiting for approval. Builds on `2026-11-15-buddies-system-design.md`.
+Status: approved 2026-12-28. Builds on `2026-11-15-buddies-system-design.md`.
 
 ## 1. Why
 
