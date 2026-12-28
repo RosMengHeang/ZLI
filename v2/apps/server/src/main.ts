@@ -35,6 +35,7 @@ import { RoutineReactor } from "./buddies/RoutineReactor.js";
 import { TaskReactor } from "./buddies/TaskReactor.js";
 import { TeamReactor } from "./buddies/TeamReactor.js";
 import { TeamGit } from "./buddies/teamGit.js";
+import { WatchReactor } from "./buddies/WatchReactor.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
 import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
@@ -607,6 +608,10 @@ export async function startRuntime(options: {
     onError: (error) =>
       log("warn", "buddies.routine", { message: error instanceof Error ? error.message : String(error) }),
   });
+  const watchReactor = new WatchReactor(engine, {
+    onError: (error) =>
+      log("warn", "buddies.watch", { message: error instanceof Error ? error.message : String(error) }),
+  });
   const groupReactor = new GroupReactor(engine, {
     onError: (error) =>
       log("warn", "buddies.group", { message: error instanceof Error ? error.message : String(error) }),
@@ -786,12 +791,14 @@ export async function startRuntime(options: {
       await diagnosticsReactor.waitForIdle();
       await legacyImportReactor.waitForIdle();
       routineReactor.stop();
+      watchReactor.stop();
       groupReactor.stop();
       goalReactor.stop();
       teamReactor.stop();
       taskReactor.stop();
       buddyChatReactor.stop();
       await routineReactor.waitForIdle();
+      await watchReactor.waitForIdle();
       await groupReactor.waitForIdle();
       await goalReactor.waitForIdle();
       await teamReactor.waitForIdle();
