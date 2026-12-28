@@ -67,6 +67,8 @@ export class WatchReactor {
   private readonly now: () => Date;
   private running: Promise<void> | undefined;
   private readonly closing = new AbortController();
+  /** When each chat last got an answer. Lost on a restart, which costs one line too many at most. */
+  private readonly answered = new Map<string, number>();
 
   constructor(
     private readonly engine: Engine,
@@ -74,8 +76,11 @@ export class WatchReactor {
   ) {
     this.now = options.now ?? (() => new Date());
     this.unsubscribe = engine.subscribe((envelope: RuntimeEventEnvelope) => {
-      const { type } = envelope.event;
-      if (type === "thread.request.resolved" || type === "session.deleted") void this.tick();
+      const { event } = envelope;
+      if (event.type === "thread.request.resolved") this.answered.set(event.threadId, Date.parse(envelope.occurredAt));
+      else if (event.type === "session.deleted") for (const threadId of event.threadIds) this.answered.delete(threadId);
+      else return;
+      void this.tick();
     });
     this.timer = setInterval(() => void this.tick(), options.tickMs ?? 15_000);
     this.timer.unref?.();
@@ -110,7 +115,7 @@ export class WatchReactor {
     const primary = (state.buddies ?? []).find((buddy) => buddy.role === "primary" && !buddy.archived);
     if (!primary) return;
     const now = this.now().getTime();
-    const cases = findCases(state, reported(state), now);
+    const cases = findCases(state, reported(state), now, this.answered);
     // The first one waits a minute for company. By then the person may have seen to it, and it is gone from here.
     if (!cases[0] || now - cases[0].at < WATCH.groupMs) return;
     const name = chatNames(state);
@@ -130,7 +135,7 @@ export class WatchReactor {
 
     // The person may have gone on with a chat meanwhile. A question they answered stays, and says so.
     const fresh = await this.engine.projection();
-    const still = new Set(findCases(fresh, reported(fresh), now).map(caseId));
+    const still = new Set(findCases(fresh, reported(fresh), now, this.answered).map(caseId));
     const kept = shown.filter(({ found, item }) => {
       if (found.follow) return (fresh.follows ?? []).some(({ followId }) => followId === found.follow?.followId);
       return found.kind === "question" || still.has(item.itemId);

@@ -40,8 +40,16 @@ export function caseId(found: Pick<WatchCase, "key">): string {
   return stableId(found.key);
 }
 
-/** What the watched chats did that no report in `seen` has yet, oldest first. */
-export function findCases(state: RuntimeProjection, seen: ReadonlySet<string>, now: number): WatchCase[] {
+/**
+ * What the watched chats did that no report in `seen` has yet, oldest first. `answered` is when each chat last got an
+ * answer: a turn that only waited for one is not a long turn.
+ */
+export function findCases(
+  state: RuntimeProjection,
+  seen: ReadonlySet<string>,
+  now: number,
+  answered: ReadonlyMap<string, number> = new Map(),
+): WatchCase[] {
   const since = Date.parse(state.buddySettings?.watch?.since ?? "");
   if (!state.buddySettings?.watch?.on || Number.isNaN(since)) return [];
   const requests = new Map((state.requests ?? []).map((request) => [request.threadId, request]));
@@ -63,7 +71,7 @@ export function findCases(state: RuntimeProjection, seen: ReadonlySet<string>, n
   }
   for (const thread of state.threads) {
     if (!watches(state, thread) || conversationHeadThread(state.threads, thread.threadId) !== thread) continue;
-    const found = caseOf(thread, requests.get(thread.threadId), lastTurn.get(thread.threadId), queued);
+    const found = caseOf(thread, requests.get(thread.threadId), lastTurn.get(thread.threadId), queued, answered);
     if (!found) continue;
     const { happened, wait, short, ...entry } = found;
     const at = happened + wait;
@@ -91,6 +99,7 @@ function caseOf(
   request: ThreadRequestProjection | undefined,
   turn: NonNullable<RuntimeProjection["turns"]>[number] | undefined,
   queued: ReadonlySet<string>,
+  answered: ReadonlyMap<string, number>,
 ): (Omit<WatchCase, "at"> & { happened: number; wait: number; short?: boolean }) | undefined {
   const { threadId } = thread;
   const changed = Date.parse(thread.updatedAt ?? thread.createdAt ?? "");
@@ -115,7 +124,8 @@ function caseOf(
   if (thread.status !== "idle" || queued.has(threadId) || turn?.status !== "completed" || !turn.completedAt)
     return undefined;
   const ended = Date.parse(turn.completedAt);
-  const short = ended - Date.parse(turn.startedAt) < WATCH.minTurnMs;
+  const from = Math.max(Date.parse(turn.startedAt), answered.get(threadId) ?? 0);
+  const short = ended - from < WATCH.minTurnMs;
   return { ...make("finished", turn.turnId, ended), turnId: turn.turnId, short };
 }
 

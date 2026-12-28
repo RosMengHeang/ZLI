@@ -168,6 +168,26 @@ describe("WatchReactor", () => {
     expect(await reports(engine)).toHaveLength(1);
   });
 
+  it("does not count the wait for an answer as work", async () => {
+    const { engine } = await setup();
+    const reactor = watch(engine);
+    for (const [name, seconds] of [
+      ["Quick", 5],
+      ["Long", 180],
+    ] as const) {
+      const { threadId, status } = await chat(engine, name);
+      const request = { requestId: `r-${name}`, threadId, kind: "user-input", payload: {} };
+      await send(engine, { type: "thread.request", request });
+      later(180);
+      await send(engine, { type: "thread.request.resolved", threadId, requestId: request.requestId });
+      later(seconds);
+      await status("idle");
+    }
+    later(90);
+    await reactor.tick();
+    expect((await reports(engine)).flatMap(({ report }) => report?.items.map(({ title }) => title))).toEqual(["Long"]);
+  });
+
   it("reports after a restart what was found but not yet said", async () => {
     const { engine, reactor } = await setup();
     const login = await chat(engine, "Login fix");
