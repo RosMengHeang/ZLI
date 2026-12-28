@@ -9,6 +9,7 @@ import { attachmentUploads } from "../lib/attachments.js";
 import { buddyChat, buddyIsAnswering, buddyRows, listTime } from "../lib/buddies.js";
 import { waitingJobs } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
+import { offersWatch } from "../lib/reports.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
@@ -20,6 +21,7 @@ import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { ReportCard, WatchOffer } from "./ReportCard.js";
 import { WaitingJob } from "./WaitingJob.js";
 
 /** What a message with only photos says, as the desktop's buddy chat words a message with only files. */
@@ -96,6 +98,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
     }
   };
 
+  const offer = offersWatch(snapshot.projection, buddy) && !buddyIsAnswering(messages);
   const waitingTask = waitingJobs(snapshot.projection, { buddyId })[0];
 
   const topPad = Math.max(topHeight, insets.top + 56) + space.sm;
@@ -120,6 +123,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
               : "Ask me anything, or have me do it: code in your projects, or anything on the web."}
           </Text>
           <View style={local.emptyRequests}>
+            {offer ? <WatchOffer /> : null}
             <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
           </View>
         </ScrollView>
@@ -133,6 +137,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             <>
+              {offer ? <WatchOffer /> : null}
               <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
               {buddyIsAnswering(messages) ? (
                 <View style={local.typing}>
@@ -352,6 +357,7 @@ function YouMessage({ text }: { text: string }) {
 function BuddySay({ message }: { message: BuddyMessage; buddy: BuddyProjection }) {
   const palette = usePalette();
   const chatText = useChatText();
+  if (message.report) return <ReportCard message={message} />;
   if (message.progress || message.unanswered) {
     return (
       <Text selectable style={[local.quiet, { color: palette.muted }]}>

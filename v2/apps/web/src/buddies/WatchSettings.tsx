@@ -47,7 +47,7 @@ export function WatchSettings({ projection, run }: { projection: RuntimeProjecti
     }
     return titles;
   }, [projection]);
-  const name = (id: string) => names.get(id) ?? "A deleted chat";
+  const name = (id: string) => names.get(id) ?? "a deleted chat";
   return (
     <div className="bset-list">
       <Switch

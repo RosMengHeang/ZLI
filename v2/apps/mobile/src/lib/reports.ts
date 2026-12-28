@@ -1,0 +1,87 @@
+import { describeQuestions, machineChats } from "@zli-v2/client-runtime";
+import type { BuddyMessage, BuddyProjection, ReportItem, RuntimeProjection } from "@zli-v2/contracts";
+
+/** The Primary's reports on the person's chats, as the desktop shows them. */
+
+export type ReportRow = {
+  itemId: string;
+  threadId: string;
+  title: string;
+  text: string;
+  /** Answers one tap can give, while the question still waits. */
+  choices: string[];
+  /** The chat still exists. */
+  canOpen: boolean;
+  settled?: string;
+};
+
+export function reportRows(projection: RuntimeProjection, message: BuddyMessage): ReportRow[] {
+  const threads = new Set<string>(projection.threads.map((thread) => thread.threadId));
+  return (message.report?.items ?? []).map((item) => ({
+    itemId: item.itemId,
+    threadId: item.threadId,
+    title: item.title,
+    text: item.text,
+    choices: openQuestion(projection, item) ? (item.choices ?? []) : [],
+    canOpen: threads.has(item.threadId),
+    ...(item.settled ? { settled: item.settled } : {}),
+  }));
+}
+
+/** Answers a report's question, or nothing when it no longer waits. */
+export function answerCommand(projection: RuntimeProjection, item: ReportItem, choice: string) {
+  const request = openQuestion(projection, item);
+  const question = request ? describeQuestions(request.payload)[0] : undefined;
+  if (!request || !question) return undefined;
+  return {
+    type: "thread.user-input" as const,
+    threadId: request.threadId,
+    requestId: request.requestId,
+    answers: { [question.id]: choice },
+  };
+}
+
+function openQuestion(projection: RuntimeProjection, item: ReportItem) {
+  if (item.settled) return undefined;
+  return projection.requests?.find((entry) => entry.requestId === item.requestId && entry.kind === "user-input");
+}
+
+/** The Primary offers to watch the person's chats until they said yes or no once. */
+export function offersWatch(
+  projection: RuntimeProjection | undefined,
+  buddy: Pick<BuddyProjection, "buddyId" | "role">,
+): boolean {
+  const watch = projection?.buddySettings?.watch;
+  return projection !== undefined && buddy.role === "primary" && !watch?.on && !watch?.offered;
+}
+
+export type WatchRow = {
+  key: string;
+  title: string;
+  action: string;
+  command: { type: string } & Record<string, unknown>;
+};
+
+/** The chats left out of the watch, and what the Primary does once a chat is done, each with its way out. */
+export function watchRows(projection: RuntimeProjection): WatchRow[] {
+  const titles = new Map<string, string>();
+  for (const chat of machineChats(projection)) {
+    titles.set(chat.threadId, chat.title);
+    if (chat.chatId) titles.set(chat.chatId, chat.title);
+  }
+  const name = (id: string) => titles.get(id) ?? "a deleted chat";
+  return [
+    ...(projection.buddySettings?.watch?.muted ?? []).map((chatId) => ({
+      key: chatId,
+      title: `Not watching ${name(chatId)}`,
+      action: "Unmute",
+      command: { type: "buddies.watch.mute", threadId: chatId, muted: false },
+    })),
+    ...(projection.follows ?? []).map((follow) => ({
+      key: follow.followId,
+      title: `When ${name(follow.watch)} is done, tell ${follow.to ? name(follow.to) : "you"}`,
+      action: "Remove",
+      command: { type: "buddies.follow.remove", followId: follow.followId },
+    })),
+  ];
+}
