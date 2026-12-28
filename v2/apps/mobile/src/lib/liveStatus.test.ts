@@ -2,7 +2,15 @@ import { RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { ids, sampleProjection } from "./fixtures.js";
-import { agentFromLink, agentLink, CHATS_LINK, liveCommand, liveStatus, liveThread } from "./liveStatus.js";
+import {
+  agentFromLink,
+  agentLink,
+  CHATS_LINK,
+  liveCommand,
+  liveStatus,
+  liveThread,
+  targetOfData,
+} from "./liveStatus.js";
 
 function withRequests(projection: RuntimeProjection, requests: unknown[]): RuntimeProjection {
   return RuntimeProjection.parse({ ...projection, requests });
@@ -388,5 +396,18 @@ describe("agentLink", () => {
     expect(agentFromLink("zli-remote://settings")).toBeUndefined();
     expect(agentFromLink("https://example.com/agent/1")).toBeUndefined();
     expect(agentFromLink(null)).toBeUndefined();
+  });
+});
+
+describe("targetOfData", () => {
+  it("reads the agent, a buddy's page or another machine's chat from a notification", () => {
+    expect(targetOfData({ threadId: "t1" })).toEqual({ threadId: "t1" });
+    expect(targetOfData({ threadId: "t1", page: "pip" })).toEqual({ threadId: "t1", page: "pip" });
+    expect(targetOfData({ threadId: "t1", machineId: "m1", machineName: "Load test box" })).toEqual({
+      threadId: "t1",
+      machine: { id: "m1", name: "Load test box" },
+    });
+    expect(targetOfData({ page: "pip" })).toBeUndefined();
+    expect(targetOfData(null)).toBeUndefined();
   });
 });

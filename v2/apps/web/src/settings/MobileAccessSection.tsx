@@ -299,7 +299,7 @@ export function MobileAccessSection() {
         />
         <Switch
           label="Chats on other computers"
-          hint="Let paired phones read, message, stop and answer chats on the other computers ZLI is connected to. Connected phones reconnect when you turn this on."
+          hint="Let paired phones read, message, stop and answer chats on the other computers ZLI is connected to, and get their alerts. Connected phones reconnect when you turn this on."
           checked={value.otherMachines}
           disabled={access.busy}
           onChange={(enabled) => void access.setOtherMachines(enabled)}

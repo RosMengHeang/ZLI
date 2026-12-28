@@ -19,6 +19,8 @@ import { describeApproval, describeQuestions } from "./requestView.js";
 
 export type AgentAlertKind = "approval" | "question" | "finished" | "failed" | "stopped";
 
+export type AlertMachine = { id: string; name: string };
+
 export type AgentAlert = {
   /** One notification per request, and one per agent for status changes, so a newer one replaces the older. */
   key: string;
@@ -26,6 +28,8 @@ export type AgentAlert = {
   threadId: string;
   /** For a buddy, the page of its conversation: its id, or `group:` and a group's id. Its thread is hidden. */
   page?: string;
+  /** The other machine the chat is on. Unset for the desktop's own chats. */
+  machine?: AlertMachine;
   /** The agent's name, and the group's for something a buddy says there. */
   title: string;
   /** What happened, in a few words, shown beside the name. */
@@ -86,6 +90,18 @@ export function isUrgentAlert(alert: Pick<AgentAlert, "kind">): boolean {
   return alert.kind === "approval" || alert.kind === "question" || alert.kind === "failed";
 }
 
+/** An alert about a chat on another machine: it says which one, and never replaces an alert from elsewhere. */
+export function machineAlert(alert: AgentAlert, machine: AlertMachine): AgentAlert {
+  // A body that is only the branch reads "On fix-login", and one "On" is enough.
+  const body = alert.body.replace(/^On (?=\S+$)/u, "");
+  return {
+    ...alert,
+    key: `machine:${machine.id}:${alert.key}`,
+    machine: { id: machine.id, name: machine.name },
+    body: `On ${machine.name} · ${body}`,
+  };
+}
+
 function oneLine(text: string): string {
   const line = text.replace(/\s+/gu, " ").trim();
   return line.length > BODY_LIMIT ? `${line.slice(0, BODY_LIMIT - 1)}…` : line;
@@ -95,7 +111,7 @@ function oneLine(text: string): string {
 const REPLY_SOURCE = 1_200;
 
 /** A reply without its Markdown marks, which a notification would show as they are typed. */
-function plainReply(text: string): string {
+export function plainReply(text: string): string {
   return text
     .slice(0, REPLY_SOURCE)
     .replace(/^\s*(?:```|~~~).*$/gmu, "")

@@ -131,6 +131,29 @@ function fixture(configs: readonly RemoteMachineConfig[] = [DEVBOX]) {
 beforeEach(() => vi.useFakeTimers({ now: Date.parse(at) }));
 afterEach(() => vi.useRealTimers());
 
+describe("the projections alerts are made from", () => {
+  it("come under the phone's id and name, on every change, and stop with the setting or the machine", () => {
+    const { phones, setting, machine, projected, view, remove } = fixture([DIRECT]);
+    const seen = vi.fn();
+    phones.watch(seen);
+    const entry = { id: phoneMachineId(DIRECT.machineId), name: "Remote computer" };
+    expect(seen).toHaveBeenLastCalledWith([{ ...entry, projection: machine().projection() }]);
+    const next = projection({ threads: [] });
+    machine().change(next);
+    projected();
+    expect(seen).toHaveBeenLastCalledWith([{ ...entry, projection: next }]);
+    setting.on = false;
+    phones.settingChanged();
+    expect(seen).toHaveBeenLastCalledWith([]);
+    setting.on = true;
+    phones.settingChanged();
+    expect(seen.mock.lastCall?.[0]).toHaveLength(1);
+    remove();
+    view();
+    expect(seen).toHaveBeenLastCalledWith([]);
+  });
+});
+
 describe("the list a phone gets", () => {
   it("says what each chat is, does and needs, in a shape the phone accepts", () => {
     const { phones } = fixture();
