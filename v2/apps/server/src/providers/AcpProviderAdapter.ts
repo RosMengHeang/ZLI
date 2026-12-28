@@ -149,7 +149,6 @@ export class AcpProviderAdapter implements ProviderAdapter {
           ...trust?.env,
           ...account?.env,
         };
-        const added = (await config.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
         return AcpClient.start({
           ...input,
           command: acpCommand(config, await config.resolveCommand()),
@@ -167,6 +166,8 @@ export class AcpProviderAdapter implements ProviderAdapter {
           ...(config.sessionModes ? { sessionModes: config.sessionModes } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
           mcpServers: async (supportsHttp) => {
+            const added =
+              (await config.mcpServers?.({ ...(worktreeId ? { worktreeId } : {}), appsDirect: supportsHttp })) ?? [];
             if (!browserTool) return added.map(acpMcpServer);
             const builtIn = supportsHttp
               ? await agentZliMcpServerSpecs(browserTool, worktreeId, input.cwd)

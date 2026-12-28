@@ -17,10 +17,11 @@ export type BrowserHostBackend = {
 };
 
 export type BrowserViewerSink = (message: ServerControl) => void;
+type BrowserFrame = Extract<ServerControl, { type: "gateway.browser.frame" }>;
 
 type ViewerSubscription = {
   readonly id: number;
-  readonly send: BrowserViewerSink;
+  readonly frames: FrameSender;
   readonly maxWidth: number;
   readonly maxHeight: number;
   readonly quality: number;
@@ -43,6 +44,43 @@ const DEFAULT_QUALITY = 70;
 const MIN_FRAME_INTERVAL_MS = 45;
 
 /**
+ * Sends frames as fast as one phone takes them. While its connection is behind only the newest frame is kept, and it
+ * goes out once there is room, so the phone ends on what the page looks like even when nothing repaints after it.
+ */
+class FrameSender {
+  #newest: BrowserFrame | undefined;
+  #retry: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly send: BrowserViewerSink,
+    private readonly congested: () => boolean,
+  ) {}
+
+  push(frame: BrowserFrame): void {
+    this.#newest = frame;
+    if (!this.#retry) this.#flush();
+  }
+
+  stop(): void {
+    clearTimeout(this.#retry);
+    this.#retry = undefined;
+    this.#newest = undefined;
+  }
+
+  #flush(): void {
+    this.#retry = undefined;
+    if (!this.#newest) return;
+    if (this.congested()) {
+      this.#retry = setTimeout(() => this.#flush(), MIN_FRAME_INTERVAL_MS);
+      return;
+    }
+    const frame = this.#newest;
+    this.#newest = undefined;
+    this.send(frame);
+  }
+}
+
+/**
  * Shares one CDP screencast per browser tab across any number of watching phones, so closing one
  * viewer never stops another viewer's frames, and captures an initial still frame for idle tabs.
  */
@@ -62,7 +100,7 @@ export class BrowserStreamHost {
   }
 
   /** Creates a viewer handle scoped to one phone connection. Disposing it cleans up all streams. */
-  createSession(send: BrowserViewerSink): BrowserStreamSession {
+  createSession(send: BrowserViewerSink, congested: () => boolean = () => false): BrowserStreamSession {
     const viewerId = this.#nextId++;
     const subscribedTabs = new Set<string>();
 
@@ -166,7 +204,7 @@ export class BrowserStreamHost {
         subscribedTabs.add(browserTabId);
         await this.#attachViewer(browserTabId, cdp, {
           id: viewerId,
-          send,
+          frames: new FrameSender(send, congested),
           maxWidth: opts?.maxWidth ?? DEFAULT_WIDTH,
           maxHeight: opts?.maxHeight ?? DEFAULT_HEIGHT,
           quality: opts?.quality ?? DEFAULT_QUALITY,
@@ -239,7 +277,7 @@ export class BrowserStreamHost {
         created.height = height;
         const seq = ++created.seq;
         for (const sub of created.viewers.values()) {
-          sub.send({
+          sub.frames.push({
             type: "gateway.browser.frame",
             browserTabId,
             data: payload.data,
@@ -263,6 +301,7 @@ export class BrowserStreamHost {
         })
         .catch(() => undefined);
     } else {
+      cast.viewers.get(viewer.id)?.frames.stop();
       cast.viewers.set(viewer.id, viewer);
     }
 
@@ -270,9 +309,9 @@ export class BrowserStreamHost {
     void captureInitialFrame(cdp, viewer.quality)
       .then((still) => {
         const current = this.#casts.get(browserTabId);
-        if (!still || !current?.viewers.has(viewer.id)) return;
+        if (!still || current?.viewers.get(viewer.id) !== viewer) return;
         const seq = ++current.seq;
-        viewer.send({
+        viewer.frames.push({
           type: "gateway.browser.frame",
           browserTabId,
           data: still.data,
@@ -288,12 +327,14 @@ export class BrowserStreamHost {
   #detachViewer(browserTabId: string, viewerId: number): void {
     const cast = this.#casts.get(browserTabId);
     if (!cast) return;
+    cast.viewers.get(viewerId)?.frames.stop();
     cast.viewers.delete(viewerId);
     if (cast.viewers.size === 0) this.#stopCast(browserTabId, cast);
   }
 
   #stopCast(browserTabId: string, cast: ActiveScreencast): void {
     this.#casts.delete(browserTabId);
+    for (const viewer of cast.viewers.values()) viewer.frames.stop();
     cast.unsubscribeCdp();
     void cast.cdp.send("Page.stopScreencast").catch(() => undefined);
   }

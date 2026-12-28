@@ -511,6 +511,8 @@ export const ClientWireMessage = z.discriminatedUnion("type", [
     afterSequence: z.number().int().nonnegative(),
     /** The client reads quiet chats' steps with `thread.steps`, so its projections leave them out. */
     parkedSteps: z.literal(true).optional(),
+    /** Steps it already has stay when their chat goes quiet. A projection without them would cost a slow link more. */
+    keepsSteps: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("projection.get") }),
   z.object({

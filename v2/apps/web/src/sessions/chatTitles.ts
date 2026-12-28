@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /**
  * Titles the person gave their chats, kept on this machine. A chat without one is named by its first message;
@@ -62,7 +62,7 @@ function subscribe(listener: () => void): () => void {
 
 /** Changes whenever a chat is renamed, so lists that show titles draw again. */
 export function useChatTitlesVersion(): number {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     () => version,
     () => 0,

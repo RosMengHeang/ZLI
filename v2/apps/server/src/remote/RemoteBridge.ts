@@ -18,7 +18,13 @@ const MAX_LINE_BYTES = 32 * 1024 * 1024;
 
 /** The first line `connect` prints, before any runtime message. */
 export type BridgePreface =
-  | { zliRemote: typeof REMOTE_LAUNCHER_PROTOCOL; state: "running"; environmentId: string }
+  | {
+      zliRemote: typeof REMOTE_LAUNCHER_PROTOCOL;
+      state: "running";
+      environmentId: string;
+      /** This launcher lets `thread.steps` through, so the desktop can leave quiet chats' steps out. */
+      steps?: true;
+    }
   | { zliRemote: typeof REMOTE_LAUNCHER_PROTOCOL; state: "stopped" };
 
 export type BridgeSocket = {
@@ -123,6 +129,7 @@ export function runBridge(input: {
           zliRemote: REMOTE_LAUNCHER_PROTOCOL,
           state: "running",
           environmentId: state.environmentId,
+          steps: true,
         } satisfies BridgePreface)}\n`,
       );
       for (const line of queued.splice(0)) socket.send(line);

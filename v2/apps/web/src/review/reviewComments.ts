@@ -1,5 +1,5 @@
-import { useMemo, useSyncExternalStore } from "react";
-
+import { useMemo } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { formatLocation, type LineAnchor } from "./diffLines.js";
 
 export type ReviewComment = {
@@ -29,7 +29,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useReviewComments(worktreeId: string | undefined): readonly ReviewComment[] {
-  const all = useSyncExternalStore(subscribe, () => comments);
+  const all = useExternalStore(subscribe, () => comments);
   return useMemo(() => all.filter((comment) => comment.worktreeId === worktreeId), [all, worktreeId]);
 }
 

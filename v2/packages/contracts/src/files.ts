@@ -93,7 +93,8 @@ export const MAX_SEARCH_RESULTS = 2_000;
 
 /** Handled directly by the runtime server; none of these reach the event log. */
 export const FileCommand = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("files.list"), worktreeId: WorktreeId }),
+  /** `known`: the version of the list the asker still holds, so an unchanged one is not sent again. */
+  z.object({ type: z.literal("files.list"), worktreeId: WorktreeId, known: z.string().max(64).optional() }),
   z.object({ type: z.literal("files.read"), worktreeId: WorktreeId, path: WorktreeFilePath }),
   /** The bytes of an image or PDF, for previews. */
   z.object({ type: z.literal("files.readData"), worktreeId: WorktreeId, path: WorktreeFilePath }),
@@ -177,6 +178,10 @@ export type FileListEntry = z.infer<typeof FileListEntry>;
 export const FileListResult = z.object({
   files: z.array(FileListEntry),
   truncated: z.boolean(),
+  /** Names this exact list. Absent from hosts older than it. */
+  version: z.string().max(64).optional(),
+  /** The list is still the `known` one, and `files` is left empty. */
+  unchanged: z.literal(true).optional(),
 });
 export type FileListResult = z.infer<typeof FileListResult>;
 

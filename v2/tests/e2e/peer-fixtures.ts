@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { expect, type FrameLocator, type Page } from "@playwright/test";
@@ -37,6 +38,21 @@ export async function codexSignedInAs(root: string, email: string): Promise<{ CO
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "auth.json"), JSON.stringify({ tokens: { id_token: `e30.${claims}.x` } }));
   return { CODEX_HOME: dir };
+}
+
+/**
+ * macOS looks for the keychain in the home folder. Without one there, sealing the pairing key opens a system prompt
+ * that nobody answers, and the whole app waits for it.
+ */
+export async function linkMacKeychain(home: string): Promise<void> {
+  if (process.platform !== "darwin") return;
+  for (const [folder, entry] of [
+    ["Library", "Keychains"],
+    [join("Library", "Preferences"), "com.apple.security.plist"],
+  ] as const) {
+    await mkdir(join(home, folder), { recursive: true });
+    await symlink(join(homedir(), folder, entry), join(home, folder, entry));
+  }
 }
 
 /** The page of the machine shown beside this computer's chats. */

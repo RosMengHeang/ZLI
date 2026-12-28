@@ -53,7 +53,10 @@ import {
 } from "../forges/remotes.js";
 import { GIT_BASE_ENV } from "../git/GitProcess.js";
 import { parseStatusZ } from "./gitStatus.js";
+import { LinkedPullRequests, type Share } from "./linkedPullRequests.js";
 import { assertRef } from "./ReviewService.js";
+import { repositoryKey } from "./repositoryKey.js";
+import { StatusQueue } from "./StatusQueue.js";
 
 export type ProcessResult = { code: number; stdout: string; stderr: string };
 
@@ -177,8 +180,11 @@ function forgeInfo(target: ForgeTarget): ForgeInfo | undefined {
 export class PullRequestService {
   /** Status is checked often, so a working GitHub CLI is trusted for a while instead of asked every time. */
   private ghReadyUntil = 0;
+  /** Every worktree is checked at start-up and when the window is shown again, so status lookups take turns. */
+  private readonly queue = new StatusQueue();
   private readonly knownHosts: KnownHosts;
   private readonly drivers: Record<"gitlab" | "gitea", ForgeDriver>;
+  private readonly linked: LinkedPullRequests;
 
   constructor(
     private readonly runner: ProcessRunner = runProcess,
@@ -189,6 +195,7 @@ export class PullRequestService {
       gitlab: options.drivers?.gitlab ?? new GitLabDriver(runner),
       gitea: options.drivers?.gitea ?? new GiteaDriver(runner),
     };
+    this.linked = new LinkedPullRequests(runner);
   }
 
   /**
@@ -259,10 +266,12 @@ export class PullRequestService {
 
   async status(input: PullRequestInput, requestedBase?: string): Promise<PullRequestStatusResult> {
     const cwd = input.worktreePath;
+    const asked = performance.now();
+    const key = repositoryKey(cwd);
     const [{ branch, uncommittedFiles, upstream }, remotes, defaultBranch] = await Promise.all([
-      this.checkout(cwd),
-      listRemotes(this.runner, cwd),
-      requestedBase ? undefined : this.originDefaultBranch(cwd),
+      this.queue.run(() => this.checkout(cwd)),
+      key.then((repo) => this.shared(`remotes ${repo}`, () => listRemotes(this.runner, cwd))),
+      requestedBase ? undefined : key.then((repo) => this.shared(`base ${repo}`, () => this.originDefaultBranch(cwd))),
     ]);
     const base = requestedBase ?? defaultBranch ?? input.fallbackBase;
     assertRef(base);
@@ -279,7 +288,7 @@ export class PullRequestService {
       return result({ code: "no_origin", message: NO_ORIGIN });
     }
 
-    const subjects = await this.subjectsSince(cwd, base);
+    const subjects = await this.queue.run(() => this.subjectsSince(cwd, base));
     const defaults = {
       title: subjects?.at(-1) ?? branch,
       body: formatBody(subjects ?? []),
@@ -307,9 +316,9 @@ export class PullRequestService {
       }
     }
 
-    const problem = await this.ghProblem(cwd);
+    const problem = await this.ghProblem(cwd, asked);
     if (problem) return result(problem, known);
-    const view = await this.gh(["pr", "view", branch, "--json", PR_FIELDS], cwd);
+    const view = await this.queue.run(() => this.gh(["pr", "view", branch, "--json", PR_FIELDS], cwd));
     if (view.code === 0) {
       const pullRequest = parsePullRequest(view.stdout);
       if (pullRequest) return result(undefined, { ...known, pullRequest });
@@ -321,6 +330,14 @@ export class PullRequestService {
       return result({ code: "unknown_forge", message: unknownForge(target.host) }, extra);
     }
     return result({ code: "gh_failed", message: ghFailure("could not look up the pull request", view) }, known);
+  }
+
+  /** Reads once for every waiting worktree of a repository. One whose folder is gone fails only by itself. */
+  private shared<T>(key: string, work: () => Promise<T>): Promise<T> {
+    return this.queue.share(key, work).catch((error: unknown) => {
+      if (isMissingProgram(error)) return this.queue.run(work);
+      throw error;
+    });
   }
 
   async push(input: PullRequestInput): Promise<PullRequestPushResult> {
@@ -415,14 +432,18 @@ export class PullRequestService {
   }
 
   /** As isProjectRepository, but undefined when Git or gh could not tell, as when offline. */
-  private async projectRepositoryVerdict(cwd: string, repo: string): Promise<boolean | undefined> {
+  private async projectRepositoryVerdict(
+    cwd: string,
+    repo: string,
+    share: Share = (_name, work) => work(),
+  ): Promise<boolean | undefined> {
     const wanted = githubRepo(`https://${repo}`);
-    const remotes = await this.git(["remote", "-v"], cwd);
+    const remotes = await share("remotes", () => this.git(["remote", "-v"], cwd));
     const urls = remotes.stdout.split(/\r?\n/u).flatMap((line) => line.split(/\s+/u)[1] ?? []);
     if (!wanted || remotes.code !== 0) return undefined;
     if (urls.some((url) => githubRepo(url) === wanted)) return true;
     // gh also knows a renamed repository's current name and which repository an SSH alias stands for.
-    const viewed = await this.gh(["repo", "view", "--json", "url,parent"], cwd);
+    const viewed = await share("repo", () => this.gh(["repo", "view", "--json", "url,parent"], cwd));
     const own = viewed.code === 0 ? parseJson(viewed.stdout) : undefined;
     const url = pathIn(own, ["url"]);
     if (typeof url !== "string") return undefined;
@@ -958,28 +979,35 @@ export class PullRequestService {
   }
 
   /**
-   * Reads each pull request by its link, a few at a time; one GitHub cannot read is left out. An agent also links
-   * pull requests of other projects it read about, so those are not read but named as `elsewhere`.
+   * Reads each pull request by its link, together with those other chats ask for at the same time; one GitHub cannot
+   * read is left out. An agent also links pull requests of other projects it read about, so those are not read but
+   * named as `elsewhere`.
    */
   async lookup(input: PullRequestInput, urls: readonly string[]): Promise<PullRequestLookupResult> {
     const cwd = input.worktreePath;
+    const share = await this.linked.prepare(cwd);
     const repoOf = (url: string) => url.replace(/^https:\/\//u, "").replace(/\/pull\/\d+$/u, "");
     const repos = [...new Set(urls.map(repoOf))];
     const verdicts = new Map(
       await Promise.all(
         repos.map(
-          async (repo) => [repo, await this.projectRepositoryVerdict(cwd, repo).catch(() => undefined)] as const,
+          async (repo) => [repo, await this.projectRepositoryVerdict(cwd, repo, share).catch(() => undefined)] as const,
         ),
       ),
     );
     const own = urls.filter((url) => verdicts.get(repoOf(url)) === true);
-    const found: (PullRequestInfo | undefined)[] = [];
-    for (let start = 0; start < own.length; start += 4) {
-      const batch = own.slice(start, start + 4);
-      found.push(...(await Promise.all(batch.map((url) => this.view(cwd, url).catch(() => undefined)))));
+    const read = await this.linked.read(cwd, own);
+    const found = new Map(own.map((url, index) => [url, read[index] ? pullRequestOf(read[index]) : undefined]));
+    const alone = own.filter((_, index) => read[index] === undefined);
+    for (let start = 0; start < alone.length; start += 4) {
+      const batch = alone.slice(start, start + 4);
+      const views = await Promise.all(batch.map((url) => this.view(cwd, url).catch(() => undefined)));
+      batch.forEach((url, index) => {
+        found.set(url, views[index]);
+      });
     }
     return PullRequestLookupResult.parse({
-      pullRequests: found.filter((entry): entry is PullRequestInfo => entry !== undefined),
+      pullRequests: own.map((url) => found.get(url)).filter((entry) => entry !== undefined),
       elsewhere: urls.filter((url) => verdicts.get(repoOf(url)) === false),
     });
   }
@@ -991,19 +1019,22 @@ export class PullRequestService {
 
   /**
    * One check of gh at a time: at start-up every worktree asks at once, and `gh auth status` goes over the
-   * network, so each running its own made the whole list wait.
+   * network, so each running its own made the whole list wait. A check that started after `asked` is recent enough
+   * even when it is over, since worktrees that asked together get here one after the other.
    */
-  private ghProblem(cwd: string): Promise<PullRequestProblem | undefined> {
+  private ghProblem(cwd: string, asked = Number.POSITIVE_INFINITY): Promise<PullRequestProblem | undefined> {
     if (Date.now() < this.ghReadyUntil) return Promise.resolve(undefined);
-    if (!this.ghChecking) {
-      this.ghChecking = this.checkGh(cwd).finally(() => {
-        this.ghChecking = undefined;
-      });
-    }
-    return this.ghChecking;
+    if (this.ghCheck && (this.ghCheck.running || this.ghCheck.startedAt >= asked)) return this.ghCheck.answer;
+    const check = { startedAt: performance.now(), running: true, answer: this.checkGh(cwd) };
+    const ended = () => {
+      check.running = false;
+    };
+    check.answer.then(ended, ended);
+    this.ghCheck = check;
+    return check.answer;
   }
 
-  private ghChecking: Promise<PullRequestProblem | undefined> | undefined;
+  private ghCheck: { startedAt: number; running: boolean; answer: Promise<PullRequestProblem | undefined> } | undefined;
 
   private async checkGh(cwd: string): Promise<PullRequestProblem | undefined> {
     let version: ProcessResult;

@@ -815,13 +815,16 @@ export function ChatView({
     if (drawn.current.laterRows > 0) setRowWindow({ threadId, count: ROW_WINDOW });
     log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
   };
-  const toggleFold = (key: string) =>
-    setOpenFolds((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const toggleFold = useCallback(
+    (key: string) =>
+      setOpenFolds((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      }),
+    [],
+  );
 
   const sendToHost = async (
     text: string,
@@ -2264,6 +2267,10 @@ export function ChatView({
       </Fragment>
     );
   };
+  // A closed fold keeps the props it was last drawn with, so they must not hold on to that draw's whole chat.
+  const latestRenderItem = useRef(renderItem);
+  latestRenderItem.current = renderItem;
+  const renderFolded = useCallback((index: number) => latestRenderItem.current(index, false), []);
   const renderItemBody = (item: (typeof timeline)[number], index: number) => {
     return (
       <>
@@ -2591,13 +2598,14 @@ export function ChatView({
                   ) : (
                     <Fragment key={row.key}>
                       <TurnFold
+                        foldKey={row.key}
                         activities={row.activities}
                         time={worked.get(row.activities[0]?.turnId ?? "")}
                         open={openFolds.has(row.key)}
-                        onToggle={() => toggleFold(row.key)}
-                      >
-                        {() => row.indexes.map((index) => renderItem(index, false))}
-                      </TurnFold>
+                        onToggle={toggleFold}
+                        indexes={row.indexes}
+                        renderItem={renderFolded}
+                      />
                       {row.indexes.flatMap((index) => placedCheckpoints.after.get(index)?.map(turnChanges) ?? [])}
                     </Fragment>
                   ),
@@ -3255,30 +3263,35 @@ export type StartRunsRequest = {
 
 /** A folded turn opens to its steps and remarks; closed, one line says what the agent did. */
 const TurnFold = memo(function TurnFold({
+  foldKey,
   activities,
   time,
   open,
   onToggle,
-  children,
+  indexes,
+  renderItem,
 }: {
+  foldKey: string;
   activities: readonly ThreadActivityProjection[];
   /** "Worked for 1m 05s", when the turn's times are known. */
   time?: string | undefined;
   open: boolean;
-  onToggle(): void;
-  /** Draws the steps. Called only while the fold shows them, so a closed one costs its one line. */
-  children(): ReactNode;
+  onToggle(key: string): void;
+  /** The steps' places in the chat. */
+  indexes: readonly number[];
+  /** Draws one step. Called only while the fold shows them, so a closed one costs its one line. */
+  renderItem(index: number): ReactNode;
 }) {
   const summary = useMemo(() => trailSummary(activities), [activities]);
   return (
     <section className={`turn-fold${open ? " is-open" : ""}`} aria-label="Steps of an earlier turn">
-      <button type="button" className="turn-fold-row" aria-expanded={open} onClick={onToggle}>
+      <button type="button" className="turn-fold-row" aria-expanded={open} onClick={() => onToggle(foldKey)}>
         <span className="turn-fold-time">{time ?? "Worked"}</span>
         <span className="turn-fold-summary">{summary}</span>
         <Icon name="chevronRight" size={12} className="turn-fold-chevron" />
       </button>
       <Collapse open={open}>
-        <FoldBody draw={children} />
+        <FoldBody indexes={indexes} renderItem={renderItem} />
       </Collapse>
     </section>
   );
@@ -3291,8 +3304,8 @@ function sameClosedFold(before: FoldProps, after: FoldProps): boolean {
   return !before.open && !after.open && before.activities === after.activities && before.time === after.time;
 }
 
-function FoldBody({ draw }: { draw(): ReactNode }) {
-  return <div className="turn-fold-body">{draw()}</div>;
+function FoldBody({ indexes, renderItem }: { indexes: readonly number[]; renderItem(index: number): ReactNode }) {
+  return <div className="turn-fold-body">{indexes.map((index) => renderItem(index))}</div>;
 }
 
 const ChatMessage = memo(function ChatMessage({

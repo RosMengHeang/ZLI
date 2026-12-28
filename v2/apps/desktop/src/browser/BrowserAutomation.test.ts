@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { BrowserAutomation, type CdpClientLike } from "./BrowserAutomation.js";
 
@@ -372,5 +372,39 @@ describe("BrowserAutomation device emulation", () => {
     answer = async () => ({ result: { value: true } });
     await automation.cancelPick();
     expect(String(evaluations.at(-1)?.expression)).toContain("__zliAnnotate?.stop()");
+  });
+
+  it("keeps the page drawing only until the capture ends, even when it never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { cdp } = fakeCdp();
+      let stalled = false;
+      const drawing: string[] = [];
+      const automation = new BrowserAutomation(
+        {
+          ...cdp,
+          send: (method, params) =>
+            stalled && method === "Page.captureScreenshot" ? new Promise(() => undefined) : cdp.send(method, params),
+          whileDrawing: async (work) => {
+            drawing.push("on");
+            try {
+              return await work();
+            } finally {
+              drawing.push("off");
+            }
+          },
+        },
+        { captureFallback: async () => "ZmFsbGJhY2s=" },
+      );
+      expect((await automation.screenshot()).data).toBe("aGVsbG8=");
+      expect(drawing).toEqual(["on", "off"]);
+      stalled = true;
+      const late = automation.screenshot();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await late).data).toBe("ZmFsbGJhY2s=");
+      expect(drawing).toEqual(["on", "off", "on", "off"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

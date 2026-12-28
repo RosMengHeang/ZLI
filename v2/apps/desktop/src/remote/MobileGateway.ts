@@ -11,6 +11,7 @@ import {
   type PhoneRunGroup,
   type RuntimeProjection,
   type ScratchAnswer,
+  type ThreadActivityProjection,
   type ThreadId,
   ThreadStepsResult,
 } from "@zli-v2/contracts";
@@ -130,6 +131,8 @@ export const PHONE_SOCKET_OPTIONS = { maxPayload: MAX_PHONE_FRAME_BYTES, perMess
 const STEPS_WAIT_MS = 2_000;
 const STEPS_POLL_MS = 20;
 const MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
+/** With this much waiting, about a frame of a browser page, the next frame waits so the phone does not fall behind. */
+const MAX_BROWSER_BUFFERED_BYTES = 128 * 1024;
 const MAX_UNAUTHENTICATED = 16;
 /** Relay connections share this smaller part of MAX_UNAUTHENTICATED, so strangers online cannot crowd out the LAN. */
 const MAX_UNAUTHENTICATED_RELAY = 4;
@@ -147,6 +150,11 @@ const RELAY_CLIENT_KEY = /^[A-Za-z0-9_-]{1,64}$/u;
  * the desktop hold 8 MB for each of its unpaired connections.
  */
 const MAX_HANDSHAKE_BYTES = 4 * MAX_HANDSHAKE_FRAME_BYTES;
+
+/** The most chats one `thread.steps` may name. */
+const MAX_STEP_READ_CHATS = 50;
+
+type ProjectionWire = { type: "projection"; projection: RuntimeProjection };
 
 type Phase = "hello" | "handshake" | "control" | "upstream" | "open" | "closed";
 
@@ -354,6 +362,19 @@ export class MobileGateway {
     const imageReads = new Set<string>();
     /** Reads of a quiet chat's steps this gateway sent for the phone, by command id. */
     const stepReads = new Map<string, ThreadId>();
+    /** The runtime leaves quiet chats' steps out of this phone's projections and names those chats instead. */
+    let lean = false;
+    /** Projections asked of the runtime that have not come yet. */
+    let projectionsAsked = 0;
+    /** The last event sequence and agents the runtime sent on the light feed. */
+    let arrived = 0;
+    let arrivedProviders: string | undefined;
+    /** A projection waiting for the steps of quiet chats this phone opened, and what the runtime sent after it. */
+    let held:
+      | { read: string; threads: ThreadId[]; wire: ProjectionWire; after: unknown[]; timer: NodeJS.Timeout }
+      | undefined;
+    /** Reads whose projection no longer waits for them. */
+    const droppedReads = new Set<string>();
     let environmentId: string | undefined;
     let approval: AbortController | undefined;
     let browserSession: BrowserStreamSession | undefined;
@@ -375,6 +396,8 @@ export class MobileGateway {
       viewer?.close();
       clearTimeout(timer);
       clearInterval(approvalRepeat);
+      clearTimeout(held?.timer);
+      held = undefined;
       approval?.abort();
       uncount();
       this.#relaySockets.delete(socket);
@@ -413,10 +436,14 @@ export class MobileGateway {
       }
       socket.send(slimThreads ? channel.seal(packJson(message)) : channel.sealJson(message));
     };
-    browserSession = options.browser?.createSession((msg) => sendSealed(msg));
+    browserSession = options.browser?.createSession(
+      (msg) => sendSealed(msg),
+      () => socket.bufferedAmount > MAX_BROWSER_BUFFERED_BYTES,
+    );
     tunnelSession = new PreviewTunnelSession({
       send: (msg) => sendSealed(msg),
       isEnabled: () => options.store.previewTunnel,
+      waitingBytes: () => socket.bufferedAmount,
       ...(options.dialLoopback ? { dial: options.dialLoopback } : {}),
     });
     this.#tunnels.add(tunnelSession);
@@ -442,6 +469,7 @@ export class MobileGateway {
         const read = ThreadStepsResult.safeParse(wire.response?.result);
         // The runtime answers on the connection the phone's events come from, so these steps are level with them.
         if (read.success) return sendSealed({ type: "gateway.steps", threadId: stepsOf, ...read.data });
+        if (lean) return askForEverything();
         return upstream?.send(JSON.stringify({ type: "projection.get" }));
       }
       if (wire.type === "response" && imageReads.delete(wire.response?.commandId ?? "") && wire.response?.accepted) {
@@ -457,13 +485,98 @@ export class MobileGateway {
       sendSealed(message);
     };
 
+    /** Subscribes again without leaving steps out, for when the ones this phone needs cannot be read apart. */
+    const askForEverything = () => {
+      lean = false;
+      if (upstream?.readyState === WebSocket.OPEN)
+        upstream.send(JSON.stringify({ type: "subscribe", afterSequence: forwarded }));
+    };
+
+    /** Takes a runtime message in order. A projection without the steps of an open chat waits for them here. */
+    const receive = (message: unknown) => {
+      const wire = message as {
+        type?: unknown;
+        projection?: RuntimeProjection;
+        envelope?: { sequence?: number };
+        response?: { commandId?: string; accepted?: boolean; result?: unknown };
+      };
+      if (slimThreads && wire.type === "projection" && wire.projection?.parkedThreads) {
+        return receiveLean({ type: "projection", projection: wire.projection }, slimThreads);
+      }
+      if (wire.type === "event") arrived = Math.max(arrived, wire.envelope?.sequence ?? 0);
+      const answers = wire.type === "response" ? wire.response?.commandId : undefined;
+      if (answers !== undefined && droppedReads.delete(answers)) return;
+      if (!held) return forward(message);
+      if (answers !== held.read) {
+        held.after.push(message);
+        return;
+      }
+      release(wire.response?.result);
+    };
+
+    /** Sends the held projection and what came after it, with the steps read for it or, without any, asks for all. */
+    const release = (result: unknown) => {
+      if (!held) return;
+      const { wire: waiting, threads, after, timer } = held;
+      clearTimeout(timer);
+      held = undefined;
+      const read = ThreadStepsResult.safeParse(result);
+      // Later events add to a step's text, so steps from after some only fit once the phone has those events.
+      const level = read.success && read.data.sequence === waiting.projection.lastSequence;
+      forward(level ? withSteps(waiting, read.data.activities) : waiting);
+      for (const next of after) forward(next);
+      if (!read.success) return askForEverything();
+      if (level) return;
+      for (const threadId of threads) {
+        const activities = read.data.activities.filter((activity) => activity.threadId === threadId);
+        sendSealed({ type: "gateway.steps", threadId, sequence: read.data.sequence, activities });
+      }
+    };
+
+    const receiveLean = (wire: ProjectionWire, opened: ReadonlySet<string>) => {
+      const { lastSequence, parkedThreads = [] } = wire.projection;
+      const providers = JSON.stringify(wire.projection.providers);
+      const asked = projectionsAsked > 0;
+      if (asked) projectionsAsked -= 1;
+      // The runtime sends one whenever chats go quiet. A phone has nothing to drop then, so it is spared the data.
+      else if (lastSequence <= arrived && providers === arrivedProviders) return;
+      lean = true;
+      arrived = Math.max(arrived, lastSequence);
+      arrivedProviders = providers;
+      const after = (held?.after ?? []).filter((message) => {
+        const event = message as { type?: unknown; envelope?: { sequence?: number } };
+        return event.type !== "event" || (event.envelope?.sequence ?? 0) > lastSequence;
+      });
+      if (held) {
+        clearTimeout(held.timer);
+        droppedReads.add(held.read);
+        held = undefined;
+      }
+      const threads = parkedThreads.filter((threadId) => opened.has(threadId));
+      if (threads.length === 0 || threads.length > MAX_STEP_READ_CHATS || upstream?.readyState !== WebSocket.OPEN) {
+        forward(wire);
+        for (const message of after) forward(message);
+        if (threads.length > 0) askForEverything();
+        return;
+      }
+      const read = randomUUID();
+      const timer = setTimeout(() => {
+        droppedReads.add(read);
+        release(undefined);
+      }, STEPS_WAIT_MS);
+      held = { read, threads, wire, after, timer };
+      const command = { type: "thread.steps", threadIds: threads };
+      upstream.send(JSON.stringify({ type: "command", request: { protocolVersion: 1, commandId: read, command } }));
+    };
+
     /**
      * Sends a chat's steps from the desktop's own projection. That projection has its own connection to the runtime, so
      * it can trail what this phone already got; the phone can only take steps that are level with it or ahead.
      */
     const sendSteps = async (threadId: ThreadId) => {
       // The desktop's own projection leaves out the steps of chats that went quiet, so the runtime is asked for them.
-      if (projectionHere()?.parkedThreads?.includes(threadId) && upstream?.readyState === WebSocket.OPEN) {
+      // On a lean feed it always is: its answer keeps its place behind a projection still held here.
+      if ((lean || projectionHere()?.parkedThreads?.includes(threadId)) && upstream?.readyState === WebSocket.OPEN) {
         const commandId = randomUUID();
         stepReads.set(commandId, threadId);
         const command = { type: "thread.steps", threadIds: [threadId] };
@@ -677,7 +790,7 @@ export class MobileGateway {
               sendSealed(ready);
               return;
             }
-            forward(message);
+            receive(message);
           });
           connection.on("close", () => {
             if (upstream === connection) close(RemoteCloseCode.tryAgain);
@@ -713,7 +826,7 @@ export class MobileGateway {
             // The runtime hello starts this computer's feed, and one connection never carries two.
             if (greeted) return close(RemoteCloseCode.protocol);
             const opened = options.machines?.open(control.data.machineId, {
-              receive: (runtimeMessage) => forward(runtimeMessage),
+              receive,
               lost: leaveMachine,
             }) ?? { error: MACHINES_OFF };
             if ("error" in opened) return leaveMachine(opened.error);
@@ -882,7 +995,11 @@ export class MobileGateway {
       ) {
         imageReads.add(decision.message.request.commandId);
       }
-      upstream.send(JSON.stringify(decision.message));
+      const subscribes = decision.message.type === "subscribe";
+      if (subscribes || decision.message.type === "projection.get") projectionsAsked += 1;
+      upstream.send(
+        JSON.stringify(slimThreads && subscribes ? { ...decision.message, parkedSteps: true } : decision.message),
+      );
     };
 
     let handshakeBytes = 0;
@@ -963,6 +1080,12 @@ function listen(host: string, port: number): Promise<WebSocketServer> {
     });
     server.once("error", reject);
   });
+}
+
+/** Puts quiet chats' steps back where a whole projection has them: ahead of the others. */
+function withSteps(wire: ProjectionWire, steps: readonly ThreadActivityProjection[]): ProjectionWire {
+  const activities = [...steps, ...(wire.projection.activities ?? [])];
+  return { ...wire, projection: { ...wire.projection, activities } };
 }
 
 function rawBytes(data: RawData): Uint8Array {

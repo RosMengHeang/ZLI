@@ -137,6 +137,10 @@ describe("liveStatus", () => {
     ]);
   });
 
+  it("leaves access that lasts the whole turn to the app", () => {
+    expect(asking("codex", { permissions: { network: true } }).actions).toEqual(["Reject", "Open"]);
+  });
+
   it("never offers Approve for a request with a line break, or one that says nothing", () => {
     expect(asking("claude-code", { toolName: "Bash", input: { command: "ls\nrm -rf ~" } }).actions).toEqual([
       "Reject",

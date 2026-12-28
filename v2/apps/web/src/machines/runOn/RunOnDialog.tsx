@@ -345,7 +345,7 @@ export function RunOnDialog({
           {sending ? "Cancel sending" : "Cancel"}
         </Button>
         <Button variant="primary" loading={busy} disabled={!canSend} onClick={() => void send()}>
-          Continue on {label}
+          <span>Continue on {label}</span>
         </Button>
       </div>
     </Dialog>

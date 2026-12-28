@@ -75,8 +75,8 @@ function textRoom(text: string): number {
  */
 function wholeRequest(view: ApprovalView, payload: Record<string, unknown>): string | undefined {
   if (view.silent || payload.grantRoot) return undefined;
-  // Only ZLI's own "Run a command" says what a command is; a tool's input of that name keeps its label.
-  const labelled = view.title.startsWith("Use ");
+  // Only ZLI's own "Run a command" says what a command is; a tool's or an app's input of that name keeps its label.
+  const labelled = view.title.startsWith("Use ") || payload.kind === "app-action";
   const parts = view.fields.map(({ label, value }) => (label === "Command" && !labelled ? value : `${label} ${value}`));
   if ([view.title, ...parts].some((part) => /[^ -~]/u.test(part))) return undefined;
   return parts.length > 0 ? `${view.title}: ${parts.join(" · ")}` : undefined;

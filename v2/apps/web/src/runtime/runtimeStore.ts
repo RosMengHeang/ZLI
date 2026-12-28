@@ -225,7 +225,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 type Selection<T> = { source: RuntimeProjection | undefined; selector: unknown; value: T };
 
 /**
- * Returns a getSnapshot function for useSyncExternalStore that maps the projection through `selector`.
+ * Returns a getSnapshot function for useExternalStore that maps the projection through `selector`.
  * The previous result is returned again while the projection is the same object, or while `isEqual`
  * says the new result matches it, so subscribers re-render only when their slice changes.
  */

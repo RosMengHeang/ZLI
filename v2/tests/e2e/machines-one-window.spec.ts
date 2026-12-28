@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -13,7 +13,7 @@ import {
   openNewAgentOptions,
   sendChatMessage,
 } from "./desktop-fixtures.js";
-import { codexSignedInAs, machinePage, pairWithFullAccess } from "./peer-fixtures.js";
+import { codexSignedInAs, linkMacKeychain, machinePage, pairWithFullAccess } from "./peer-fixtures.js";
 
 const run = promisify(execFile);
 const shots = process.env.ZLI_E2E_SHOTS;
@@ -41,6 +41,7 @@ test("one window lists another desktop's chats, works in them, and starts new on
   const hostHome = join(a.root, "home");
   await mkdir(join(hostHome, "AppData", "Roaming"), { recursive: true });
   await mkdir(join(hostHome, "AppData", "Local"), { recursive: true });
+  await linkMacKeychain(hostHome);
   let host: DesktopFixture | undefined;
   let guest: DesktopFixture | undefined;
   try {
@@ -134,7 +135,9 @@ test("one window lists another desktop's chats, works in them, and starts new on
       const thread = projection?.threads.at(-1);
       return projection?.worktrees.find((entry) => entry.worktreeId === thread?.worktreeId)?.path;
     });
-    expect(folder?.toLowerCase().startsWith(hostHome.toLowerCase())).toBe(true);
+    // macOS reaches its temp folder through a link, so both sides are resolved first.
+    const [inside, home] = await Promise.all([realpath(folder ?? ""), realpath(hostHome)]);
+    expect(inside.toLowerCase().startsWith(home.toLowerCase())).toBe(true);
     expect((await readFile(join(folder ?? "", "README.md"), "utf8")).trim()).toBe("# Changed here");
     // The folder here is as it was, and what was typed left with the chat.
     expect((await readFile(join(b.repo, "README.md"), "utf8")).trim()).toBe("# Changed here");

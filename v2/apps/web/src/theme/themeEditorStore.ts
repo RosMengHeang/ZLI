@@ -1,5 +1,4 @@
-import { useSyncExternalStore } from "react";
-
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { readAppSettings, updateAppSettings } from "../settings/appSettings.js";
 import { type CustomTheme, MAX_CUSTOM_THEMES } from "./customThemes.js";
 
@@ -32,7 +31,7 @@ export function subscribeThemeEditor(listener: () => void): () => void {
 }
 
 export function useThemeEditor(): ThemeEditorSession | undefined {
-  return useSyncExternalStore(subscribeThemeEditor, readThemeEditor, () => undefined);
+  return useExternalStore(subscribeThemeEditor, readThemeEditor, () => undefined);
 }
 
 export function openThemeEditor(draft: CustomTheme, isNew: boolean): void {

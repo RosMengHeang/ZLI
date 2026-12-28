@@ -1,4 +1,5 @@
-import { type RefObject, useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import { type RefObject, useCallback, useLayoutEffect } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /** Every modal on screen, in the order they opened. */
 let openModals: readonly RefObject<HTMLElement | null>[] = [];
@@ -27,7 +28,7 @@ export function useOpenModal(ref: RefObject<HTMLElement | null>): void {
  * to hide for one. A modal the element sits inside does not cover it, nor does one opened before that.
  */
 export function useUnderModal(ref: RefObject<HTMLElement | null>): boolean {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     useCallback(() => {
       const own = openModals.findLastIndex((modal) => ref.current !== null && modal.current?.contains(ref.current));

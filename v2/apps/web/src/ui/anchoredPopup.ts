@@ -1,4 +1,5 @@
-import { type RefObject, useCallback, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useState } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 type Rect = { left: number; top: number; right: number; bottom: number };
 
@@ -30,7 +31,7 @@ export function usePopupOver(target: RefObject<HTMLElement | null>): boolean {
     }
     return false;
   };
-  return useSyncExternalStore(subscribe, snapshot, () => false);
+  return useExternalStore(subscribe, snapshot, () => false);
 }
 
 /** Where a popup sits next to its trigger, as fixed-position styles. */

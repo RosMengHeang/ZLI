@@ -1,5 +1,5 @@
 import type { PullRequestInfo } from "@zli-v2/contracts";
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 const SAVED_KEY = "zli.chats.shippedPullRequests";
 
@@ -73,7 +73,7 @@ export function shippedPullRequestOf(sessionId: string): PullRequestInfo | undef
 }
 
 export function useShippedPullRequests(): Shipped {
-  return useSyncExternalStore(subscribe, () => shipped);
+  return useExternalStore(subscribe, () => shipped);
 }
 
 export function resetShippedPullRequestsForTests(): void {

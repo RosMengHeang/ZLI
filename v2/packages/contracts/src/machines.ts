@@ -862,6 +862,7 @@ const REMOTE_ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
   "thread.wake",
   "thread.attachment.read",
   "thread.visual.read",
+  "thread.steps",
   "session.delete",
   "runtime.subscribe",
   "runtime.getProjection",

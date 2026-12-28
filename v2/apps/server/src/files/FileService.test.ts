@@ -128,6 +128,35 @@ describe("FileService.list", () => {
   });
 });
 
+describe("FileService.listSince", () => {
+  it("leaves out a list the asker already holds, and sends it again once anything shown in it changes", async () => {
+    const root = await repository();
+    const service = new FileService();
+    const first = await service.listSince(root);
+    expect(first).toEqual({ ...(await service.list(root)), version: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+    expect(await service.listSince(root, first.version)).toEqual({
+      files: [],
+      truncated: false,
+      version: first.version,
+      unchanged: true,
+    });
+
+    await writeFile(join(root, "src", "app.ts"), "one\n");
+    const edited = await service.listSince(root, first.version);
+    expect(edited.unchanged).toBeUndefined();
+    expect(edited.files).toContainEqual(expect.objectContaining({ path: "src/app.ts", additions: 1 }));
+
+    // The same files with the same state, but another line count.
+    await writeFile(join(root, "src", "app.ts"), "one\ntwo\nthree\n");
+    const again = await service.listSince(root, edited.version);
+    expect(again.files).toContainEqual(expect.objectContaining({ path: "src/app.ts", additions: 3 }));
+
+    await writeFile(join(root, "new.ts"), "x");
+    expect((await service.listSince(root, again.version)).files.map((file) => file.path)).toContain("new.ts");
+    expect((await service.listSince(root, "something else")).files.length).toBeGreaterThan(0);
+  });
+});
+
 describe("FileService.diff", () => {
   it("shows uncommitted changes against HEAD", async () => {
     const root = await repository();

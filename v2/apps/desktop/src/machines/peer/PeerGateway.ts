@@ -478,6 +478,7 @@ export class PeerGateway {
     let pendingRequestId: string | undefined;
     let upstream: WebSocket | undefined;
     let upstreamHello: unknown;
+    let lastSent = 0;
     let environmentId: string | undefined;
     let activeConn: ActivePeerConnection | undefined;
     let counted = true;
@@ -600,12 +601,14 @@ export class PeerGateway {
                 ...(port ? { port } : {}),
                 ...(relayUrl && relayRoom ? { relayUrl, relayRoom } : {}),
                 grant,
+                steps: true,
               };
               sendSealed(ready);
               return;
             }
             const filtered = filterServerMessageForGrant(message, grant, options.projection());
             if (filtered !== undefined) {
+              lastSent = datedForPeer(filtered, lastSent);
               sendSealed(filtered);
             }
           });
@@ -849,6 +852,21 @@ function rawBytes(data: RawData): Uint8Array {
 
 function rawText(data: RawData): string {
   return Buffer.from(rawBytes(data)).toString("utf8");
+}
+
+/**
+ * The sequence of the last event the peer was sent, once `message` is. Steps come dated with the runtime's last event,
+ * which the peer never gets when its grant hides it, so they are dated with the last one it did get.
+ */
+function datedForPeer(message: unknown, lastSent: number): number {
+  const { envelope, projection, response } = message as {
+    envelope?: { sequence: number };
+    projection?: { lastSequence: number };
+    response?: { result?: { sequence?: unknown; activities?: unknown } };
+  };
+  const steps = response?.result;
+  if (steps?.activities && typeof steps.sequence === "number") steps.sequence = Math.min(steps.sequence, lastSent);
+  return Math.max(lastSent, envelope?.sequence ?? projection?.lastSequence ?? 0);
 }
 
 function cleanPeerName(name: string): string {

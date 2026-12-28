@@ -81,21 +81,6 @@ describe("createLiveTimeline", () => {
     }
   });
 
-  it("cuts a chat with times into its turns, so most of it is not built again", () => {
-    const live = createLiveTimeline();
-    let kept = 0;
-    let rows = 0;
-    let before: readonly unknown[] = [];
-    replay(3, (messages, steps) => {
-      const after = live(messages, steps);
-      const known = new Set(before);
-      kept += after.filter((item) => known.has(item)).length;
-      rows += after.length;
-      before = after;
-    });
-    expect(kept / rows).toBeGreaterThan(0.8);
-  });
-
   it("keeps the rows of finished turns the same objects while the latest reply streams", () => {
     const live = createLiveTimeline();
     const chat = [

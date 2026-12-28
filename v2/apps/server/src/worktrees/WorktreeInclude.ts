@@ -1,8 +1,8 @@
-import { cp, lstat, mkdir, readFile, realpath, stat, symlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, stat, symlink } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { GitProcess } from "../git/GitProcess.js";
-import { isWithin, nearestExistingAncestor } from "./WorktreeCopy.js";
+import { copyTree, isWithin, nearestExistingAncestor } from "./WorktreeCopy.js";
 
 export type WorktreeIncludeSkipReason =
   | "missing"
@@ -100,7 +100,7 @@ export async function applyWorktreeInclude(options: {
     }
     const skippedBefore = report.skipped.length;
     await mkdir(dirname(targetPath), { recursive: true });
-    await cp(sourcePath, targetPath, {
+    await copyTree(sourcePath, targetPath, {
       recursive: true,
       errorOnExist: true,
       force: false,

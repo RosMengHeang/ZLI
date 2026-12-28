@@ -1,16 +1,9 @@
 import type { RpcResponse, RuntimeProjection } from "@zli-v2/contracts";
-import {
-  createContext,
-  type PropsWithChildren,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { createContext, type PropsWithChildren, useContext, useEffect, useMemo, useState } from "react";
 
 import { getBridge, type ZliBridge } from "./bridge.js";
 import { createRuntimeStore, createSelection, type RuntimeStore, sameShellProjection } from "./runtimeStore.js";
+import { useExternalStore } from "./useExternalStore.js";
 
 type RuntimeContextValue = {
   bridge: ZliBridge | undefined;
@@ -61,7 +54,7 @@ export function useRuntimeSelector<T>(
   const { store } = useRuntimeContext();
   const select = useMemo(() => createSelection<T>(store.getSnapshot, isEqual), [store, isEqual]);
   const getSnapshot = () => select(selector);
-  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+  return useExternalStore(store.subscribe, getSnapshot, getSnapshot);
 }
 
 /**

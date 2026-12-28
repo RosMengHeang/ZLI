@@ -30,8 +30,13 @@ async function request<T>(
   }
 }
 
-export function listFiles(dispatch: Dispatch, worktreeId: string): Promise<FileListResult> {
-  return request(dispatch, { type: "files.list", worktreeId: WorktreeId.parse(worktreeId) }, FileListResult);
+/** With `known`, a list that is still that version comes back as `unchanged`, without its files. */
+export function listFiles(dispatch: Dispatch, worktreeId: string, known?: string): Promise<FileListResult> {
+  return request(
+    dispatch,
+    { type: "files.list", worktreeId: WorktreeId.parse(worktreeId), ...(known ? { known } : {}) },
+    FileListResult,
+  );
 }
 
 export function readFile(dispatch: Dispatch, worktreeId: string, path: string): Promise<FileReadResult> {

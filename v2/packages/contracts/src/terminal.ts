@@ -64,6 +64,9 @@ export const TerminalChunk = z.object({
 });
 export type TerminalChunk = z.infer<typeof TerminalChunk>;
 
+/** The scrollback the runtime keeps per terminal. It drops the oldest output once the rest still reaches one of these. */
+export const TERMINAL_HISTORY = { maxChunks: 5_000, maxBytes: 8 * 1024 * 1024, maxLines: 5_000 } as const;
+
 export const TerminalAttachSnapshot = z.object({
   terminalId: TerminalId,
   chunks: z.array(TerminalChunk),

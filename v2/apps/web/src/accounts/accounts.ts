@@ -11,10 +11,11 @@ import {
   type RpcResponse,
   USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
@@ -228,7 +229,7 @@ export function resetAccountsStore(): void {
 
 /** The saved accounts as the window last read them, without asking the runtime; empty until something loads them. */
 export function useSavedAccounts(): readonly Account[] {
-  const state = useSyncExternalStore(subscribe, () => shared);
+  const state = useExternalStore(subscribe, () => shared);
   return state.status === "ready" ? state.result.accounts : EMPTY;
 }
 
@@ -244,7 +245,7 @@ export function useAccounts(): {
   setDefault(provider: ListedProviderKind, accountId: string): Promise<AccountListResult>;
 } {
   const { dispatch } = useRuntime();
-  const state = useSyncExternalStore(subscribe, () => shared);
+  const state = useExternalStore(subscribe, () => shared);
 
   useEffect(() => {
     if (loadedFor === dispatch) return;

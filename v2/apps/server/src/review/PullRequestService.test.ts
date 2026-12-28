@@ -78,8 +78,8 @@ describe("PullRequestService.lookup", () => {
       "https://github.com/acme/app/pull/404",
     ]);
     expect(result.pullRequests.map((pullRequest) => pullRequest.number)).toEqual([12]);
-    // Each link goes to gh as its own argument, from the worktree.
-    expect(calls.filter((call) => call.command === "gh").map((call) => call.args.slice(0, 3))).toEqual([
+    // A gh that cannot read them together gets each link as its own argument, from the worktree.
+    expect(calls.filter((call) => call.args[0] === "pr").map((call) => call.args.slice(0, 3))).toEqual([
       ["pr", "view", "https://github.com/acme/app/pull/12"],
       ["pr", "view", "https://github.com/acme/app/pull/404"],
     ]);

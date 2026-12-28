@@ -1,5 +1,5 @@
 import { VISUAL_FRAME_URL } from "@zli-v2/contracts";
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 export { type FrameMode, frameDocument, framePolicy } from "@zli-v2/client-runtime";
 
@@ -70,7 +70,7 @@ function currentTheme(): string {
 
 /** The frame theme, updated whenever the app's theme changes. */
 export function useFrameTheme(): string {
-  return useSyncExternalStore(subscribeTheme, currentTheme, currentTheme);
+  return useExternalStore(subscribeTheme, currentTheme, currentTheme);
 }
 
 /**

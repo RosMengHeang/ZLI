@@ -1292,19 +1292,23 @@ describe("MobileGateway", () => {
       usage: [],
       lastSequence: 9,
     });
+    /** Chats whose steps the desktop's copy of that machine leaves out. */
+    let parked: string[];
     let link: "connected" | "disconnected";
     let views: Set<() => void>;
     let commands: [string, unknown][];
     let machines: PhoneMachines;
 
     beforeEach(async () => {
+      parked = [];
       link = "connected";
       views = new Set();
       commands = [];
       const machine = {
         config: { machineId: "ssh:devbox", host: "devbox", label: "devbox", launcher: "zli" },
         summary: () => ({ link }),
-        projection: remoteProjection,
+        projection: () =>
+          parked.length > 0 ? { ...remoteProjection(), activities: [], parkedThreads: parked } : remoteProjection(),
         subscribe: () => () => undefined,
       };
       const source = {
@@ -1316,7 +1320,9 @@ describe("MobileGateway", () => {
         onMachineProjection: () => () => undefined,
         frameDispatch: async (machineId: string, request: { commandId: string }) => {
           commands.push([machineId, request]);
-          return { commandId: request.commandId, accepted: true };
+          const asked = (request as { command?: { type?: string } }).command?.type;
+          const result = asked === "thread.steps" ? { sequence: 9, activities: [remoteStep] } : undefined;
+          return { commandId: request.commandId, accepted: true, ...(result ? { result } : {}) };
         },
       } as unknown as PhoneMachineSource;
       machines = new PhoneMachines(source, () => store.otherMachines);
@@ -1394,6 +1400,24 @@ describe("MobileGateway", () => {
       await until(() => steps.length === 1);
       expect(steps[0]).toMatchObject({ sequence: 9, activities: [remoteStep] });
       expect(runtime.received).toEqual([]);
+      main.transport.close();
+      session.transport.close();
+    });
+
+    it("reads the steps of an open chat that the desktop's copy of that machine leaves out", async () => {
+      parked = [remoteThread];
+      const { main, session } = await openMachine();
+      const hello = nextMessage(session, (message) => message.type === "hello");
+      session.transport.send({ type: "hello", protocolVersion: 1, token: "paired-phone", environmentId });
+      await hello;
+      const first = nextMessage(session, (message) => message.type === "projection");
+      session.transport.send({ type: "subscribe", afterSequence: 0 });
+      const { projection } = (await first) as unknown as { projection: Record<string, unknown> };
+      expect(projection).toMatchObject({ threads: [{ threadId: remoteThread }], activities: [remoteStep] });
+      expect(projection).not.toHaveProperty("parkedThreads");
+      expect(commands).toEqual([
+        ["ssh:devbox", expect.objectContaining({ command: { type: "thread.steps", threadIds: [remoteThread] } })],
+      ]);
       main.transport.close();
       session.transport.close();
     });
