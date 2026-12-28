@@ -43,6 +43,13 @@ describe("reportText", () => {
     expect(reportText(items, 38)).toMatch(/\nand 38 more$/u);
     expect(WATCH.items).toBe(12);
   });
+
+  it("carries what was done and the note, for phones without report cards", () => {
+    const answered = { ...item("Search", "asks: Keep?"), settled: 'I answered "Keep".' };
+    expect(reportText([answered], 0, "That is all.")).toBe(
+      '- **Search** asks: Keep? I answered "Keep".\n\nThat is all.',
+    );
+  });
 });
 
 describe("a deleted chat", () => {

@@ -185,10 +185,10 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     );
   };
 
-  /** The modes of the agents running in a worktree. */
+  /** The modes of the agents running in a worktree. A judging chat has no tools, so it never made the call. */
   const liveModes = (state: Pick<RuntimeProjection, "threads" | "terminals">, worktreeId: string): PermissionMode[] => [
     ...state.threads
-      .filter((thread) => thread.worktreeId === worktreeId && LIVE_THREAD.includes(thread.status))
+      .filter((thread) => thread.worktreeId === worktreeId && !thread.judging && LIVE_THREAD.includes(thread.status))
       .map((thread) => savedPermission(thread.provider, thread.permissionMode)),
     ...state.terminals
       .filter(

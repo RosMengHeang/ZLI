@@ -479,6 +479,7 @@ describe("checkPeerMessage", () => {
       expect(send({ ...start, joins: THREAD_A })).toBe("forward");
       expect(send({ ...start, unattended: true })).toBe("reject");
       expect(send({ ...start, buddyChat: "b" })).toBe("reject");
+      expect(send({ ...start, judging: true })).toBe("reject");
       // Switching a chat's model names the agent that started it again, and that can be a terminal agent.
       const terminals = host.terminals.map((entry) => ({ ...entry, startedBy: undefined }));
       expect(send({ ...start, startedBy: HELPER_TERM }, shared, { ...host, terminals })).toBe("forward");

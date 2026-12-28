@@ -35,6 +35,7 @@ import { RoutineReactor } from "./buddies/RoutineReactor.js";
 import { TaskReactor } from "./buddies/TaskReactor.js";
 import { TeamReactor } from "./buddies/TeamReactor.js";
 import { TeamGit } from "./buddies/teamGit.js";
+import { WatchJudge } from "./buddies/WatchJudge.js";
 import { WatchReactor } from "./buddies/WatchReactor.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
 import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
@@ -608,7 +609,13 @@ export async function startRuntime(options: {
     onError: (error) =>
       log("warn", "buddies.routine", { message: error instanceof Error ? error.message : String(error) }),
   });
+  const watchJudge = new WatchJudge(engine, {
+    homes: buddyHomes,
+    providers: () => providerService.discoverProviders(),
+    usage: providerUsage,
+  });
   const watchReactor = new WatchReactor(engine, {
+    judge: (state, primary, items, signal) => watchJudge.judge(state, primary, items, signal),
     onError: (error) =>
       log("warn", "buddies.watch", { message: error instanceof Error ? error.message : String(error) }),
   });

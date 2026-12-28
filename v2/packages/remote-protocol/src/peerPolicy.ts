@@ -495,6 +495,7 @@ function commandRejection(
       if (buddyWorktree(wid)) return BUDDY_WORKTREE;
       // The mark of a buddy's own chat: ZLI answers some of its approvals without asking anyone.
       if (command.unattended) return "Only the host's buddies run unattended.";
+      if (command.judging) return "Only the host's Primary looks at chats this way.";
       if (command.buddyChat) return "Only the host can open a buddy's own chat.";
       for (const id of [command.startedBy, command.forkOf, command.joins, command.continues]) {
         if (typeof id !== "string") continue;

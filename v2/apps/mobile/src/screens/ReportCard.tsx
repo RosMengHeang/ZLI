@@ -79,6 +79,16 @@ export function ReportCard({ message }: { message: BuddyMessage }) {
           and {more} more
         </Text>
       ) : null}
+      {message.report?.note ? (
+        <Text
+          style={[
+            local.more,
+            { color: palette.muted, borderTopColor: palette.border, borderTopWidth: StyleSheet.hairlineWidth },
+          ]}
+        >
+          {message.report.note}
+        </Text>
+      ) : null}
       {error ? <Notice tone="error" message={error} /> : null}
     </View>
   );

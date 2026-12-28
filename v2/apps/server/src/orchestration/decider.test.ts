@@ -91,6 +91,40 @@ describe("thread cwd", () => {
   });
 });
 
+describe("a chat for the Primary's judgment", () => {
+  const start = {
+    type: "thread.start" as const,
+    threadId: ThreadId.parse("00000000-0000-4000-8000-000000000406"),
+    worktreeId,
+    provider: "claude-code",
+    cwd: "/repo/tree",
+    permissionMode: "read-only" as const,
+    unattended: true as const,
+    buddyChat: "b1",
+    judging: true as const,
+  };
+
+  it("starts only on an agent that can run without tools", () => {
+    expect(decide(projection("/repo/tree"), start)).toMatchObject([{ thread: { judging: true } }]);
+    expect(decide(projection("/repo/tree"), { ...start, provider: "codex" })).toHaveLength(1);
+    for (const provider of ["cursor-agent", "droid", "vibe", "gemini", "opencode", "my-own-agent"])
+      expect(() => decide(projection("/repo/tree"), { ...start, provider }), provider).toThrow(/without tools/u);
+  });
+
+  it("is always a buddy's own, unattended and read-only", () => {
+    for (const change of [
+      { permissionMode: "full-access" as const },
+      { permissionMode: undefined },
+      { unattended: undefined },
+      { buddyChat: undefined },
+      { carries: "an-earlier-session" },
+    ])
+      expect(() => decide(projection("/repo/tree"), { ...start, ...change } as RuntimeCommand)).toThrow(
+        /without tools/u,
+      );
+  });
+});
+
 describe("worktree branch", () => {
   it("records a switched or renamed branch and ignores one that did not change", () => {
     const state = projection("/repo/tree");

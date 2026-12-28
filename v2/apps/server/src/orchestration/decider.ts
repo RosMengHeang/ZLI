@@ -5,6 +5,7 @@ import {
   agentNameTaken,
   assignMetroPort,
   type BuddyEvent,
+  canJudge,
   cleanProjectNotes,
   conversationHeadThread,
   HuddleCommand,
@@ -530,6 +531,18 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
         if (projection.threads.some((t) => t.nativeTaskId === native.activityId && t.startedBy === owner.threadId))
           throw new DomainError("thread_exists", "This task already has a ZLI agent.");
       }
+      if (
+        command.judging &&
+        (!canJudge(command.provider) ||
+          !command.unattended ||
+          !command.buddyChat ||
+          command.permissionMode !== "read-only" ||
+          command.continues ||
+          command.joins ||
+          command.forkOf ||
+          command.carries)
+      )
+        throw new DomainError("unsupported_command", "This agent cannot look at a chat without tools.");
       const originPromptId = native?.originPromptId ?? source?.originPromptId;
       return [
         {
@@ -546,6 +559,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             ...(command.permissionMode ? { permissionMode: command.permissionMode } : {}),
             ...(command.unattended ? { unattended: true as const } : {}),
             ...(command.buddyChat !== undefined ? { buddyChat: command.buddyChat } : {}),
+            ...(command.judging ? { judging: true as const } : {}),
             ...(command.model ? { model: command.model } : {}),
             ...(command.name !== undefined ? { name: command.name } : {}),
             ...(command.startedBy !== undefined

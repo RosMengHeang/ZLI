@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
 import { stableId } from "./stableId.js";
-import { WatchReactor } from "./WatchReactor.js";
+import { type Judge, WatchReactor } from "./WatchReactor.js";
+import type { Verdict } from "./watchBrief.js";
 
 const environment: EnvironmentDescriptor = {
   environmentId: EnvironmentId.parse("00000000-0000-4000-8000-000000000004"),
@@ -39,13 +40,13 @@ function send(engine: Engine, command: Record<string, unknown>) {
 }
 const later = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1_000);
 
-function watch(engine: Engine) {
-  const reactor = new WatchReactor(engine, { tickMs: 3_600_000 });
+function watch(engine: Engine, judge?: Judge) {
+  const reactor = new WatchReactor(engine, { tickMs: 3_600_000, ...(judge ? { judge } : {}) });
   cleanup.push(() => reactor.stop());
   return reactor;
 }
 
-async function setup({ buddies = true, on = true } = {}) {
+async function setup({ buddies = true, on = true, judge }: { buddies?: boolean; on?: boolean; judge?: Judge } = {}) {
   const engine = new Engine({ database: new Database({ path: ":memory:" }), environment });
   if (buddies)
     for (const [buddyId, name] of [
@@ -77,7 +78,7 @@ async function setup({ buddies = true, on = true } = {}) {
     branch: "main",
   });
   if (on) await send(engine, { type: "buddies.watch.set", on: true });
-  return { engine, reactor: watch(engine) };
+  return { engine, reactor: watch(engine, judge) };
 }
 
 async function chat(engine: Engine, name: string) {
@@ -122,7 +123,7 @@ describe("WatchReactor", () => {
       {
         buddyId: PIP,
         role: "buddy",
-        text: "- **Login fix** finished.\n- **Phone sync** failed: Network error",
+        text: "- **Login fix** finished.\n- **Phone sync** failed: Network error. Open it to start it again.",
         report: {
           items: [
             { threadId: login.threadId, title: "Login fix", kind: "finished", text: "finished." },
@@ -216,5 +217,309 @@ describe("WatchReactor", () => {
     await send(engine, { type: "thread.request.resolved", threadId: login.threadId, requestId: "r1" });
     await reactor.waitForIdle();
     expect((await reports(engine))[0]?.report?.items).toMatchObject([{ settled: "You answered" }]);
+  });
+});
+
+/** A chat whose agent can be started again. */
+async function resumable(engine: Engine, name: string) {
+  const started = await chat(engine, name);
+  await send(engine, { type: "thread.provider-session", threadId: started.threadId, providerSessionId: `s-${name}` });
+  return started;
+}
+
+/** Every message ZLI put in this chat, whether it still waits or went out. */
+async function told(engine: Engine, threadId: string) {
+  const { queuedMessages = [], messages = [] } = await engine.projection();
+  return [...queuedMessages, ...messages.filter((message) => message.role === "user")]
+    .filter((message) => message.threadId === threadId)
+    .map((message) => message.text);
+}
+
+const verdict = (parts: Partial<Verdict>): Verdict => ({ answers: [], asks: [], passes: [], ...parts });
+
+async function question(engine: Engine, name: string, payload: object) {
+  const started = await chat(engine, name);
+  const request = { requestId: `r-${name}`, threadId: started.threadId, kind: "user-input", payload };
+  await send(engine, { type: "thread.request", request });
+  await started.status("waiting");
+  later(180);
+  return started;
+}
+const keepOrNot = (extra: object = {}, words = "Keep the old results?") => ({
+  questions: [{ id: "q1", question: words, options: [{ label: "Keep" }, { label: "Hide" }], ...extra }],
+});
+
+describe("WatchReactor and failed chats", () => {
+  it("restarts a failed chat once, without a judge, and says so", async () => {
+    const judge = vi.fn<Judge>(async () => verdict({}));
+    const { engine, reactor } = await setup({ judge });
+    const phone = await resumable(engine, "Phone sync");
+    const resumed: string[] = [];
+    engine.subscribe(({ event }) => {
+      if (event.type === "thread.resume.requested") resumed.push(event.threadId);
+    });
+    await phone.status("failed", "1", { errorMessage: "Network error" });
+    later(60);
+    await reactor.tick();
+    await reactor.tick();
+    expect(await told(engine, phone.threadId)).toEqual(["Carry on where you stopped."]);
+    expect(resumed).toEqual([phone.threadId]);
+    expect(judge).not.toHaveBeenCalled();
+    expect((await reports(engine))[0]?.report?.items).toMatchObject([
+      { text: "failed: Network error. I restarted it.", restarted: true },
+    ]);
+  });
+
+  it("asks what to do when it fails again before a turn went through, and never restarts it then", async () => {
+    const judge = vi.fn<Judge>(async () =>
+      verdict({
+        asks: [{ item: "1", text: "The network looks down. Try later." }],
+        answers: [{ item: "1", text: "x" }],
+      }),
+    );
+    const { engine, reactor } = await setup({ judge });
+    const phone = await resumable(engine, "Phone sync");
+    await phone.status("failed", "1", { errorMessage: "Network error" });
+    later(60);
+    await reactor.tick();
+    later(5);
+    await phone.status("failed", "2", { errorMessage: "Network error" });
+    later(60);
+    await reactor.tick();
+    expect(await told(engine, phone.threadId)).toHaveLength(1);
+    expect(judge.mock.calls[0]?.[2]).toMatchObject([{ mayAnswer: false }]);
+    const [, again] = await reports(engine);
+    expect(again?.report?.items).toMatchObject([
+      { text: "failed again: Network error. The network looks down. Try later." },
+    ]);
+    expect(again?.report?.items[0]).not.toHaveProperty("restarted");
+  });
+
+  it("restarts it again after a turn went through in between", async () => {
+    const { engine, reactor } = await setup();
+    const phone = await resumable(engine, "Phone sync");
+    await phone.status("failed", "1", { errorMessage: "Network error" });
+    later(60);
+    await reactor.tick();
+    later(5);
+    await phone.status("working", "2");
+    later(5);
+    await phone.status("idle", "2");
+    later(5);
+    await phone.status("failed", "2", { errorMessage: "Another error" });
+    later(60);
+    await reactor.tick();
+    expect((await reports(engine)).at(-1)?.report?.items).toMatchObject([
+      { text: "failed: Another error. I restarted it." },
+    ]);
+  });
+
+  it("leaves a chat alone that cannot go on: no session, a lost sign-in or a usage limit", async () => {
+    const { engine, reactor } = await setup();
+    const gone = await chat(engine, "Never started");
+    const signedOut = await resumable(engine, "Signed out");
+    const limited = await resumable(engine, "Limited");
+    await gone.status("failed", "1", { errorMessage: "Could not start" });
+    await signedOut.status("failed", "1", { errorMessage: "OAuth session expired" });
+    await limited.status("failed", "1", { errorMessage: "Limit", usageLimit: {} });
+    later(60);
+    await reactor.tick();
+    for (const { threadId } of [gone, signedOut, limited]) expect(await told(engine, threadId)).toEqual([]);
+    const items = (await reports(engine))[0]?.report?.items ?? [];
+    expect(items).toHaveLength(3);
+    expect(items.map((item) => item.text)).toEqual(
+      expect.arrayContaining(["failed: Could not start. Open it to start it again."]),
+    );
+    expect(items.map((item) => item.text).join()).not.toContain("restarted");
+  });
+});
+
+describe("WatchReactor and Primary's judgment", () => {
+  const answers: Array<Record<string, unknown>> = [];
+  const listen = (engine: Engine) => {
+    answers.length = 0;
+    engine.subscribe(({ event }) => {
+      if (event.type === "thread.user-input.requested") answers.push(event.answers);
+    });
+  };
+
+  it("answers a question with one of its options and says which and why", async () => {
+    const { engine, reactor } = await setup({
+      judge: async () => verdict({ answers: [{ item: "1", text: "keep\nThe last pull request relied on it." }] }),
+    });
+    listen(engine);
+    await question(engine, "Search", keepOrNot());
+    await reactor.tick();
+    expect(answers).toEqual([{ q1: "Keep" }]);
+    const [report] = await reports(engine);
+    const settled = 'I answered "Keep": The last pull request relied on it.';
+    expect(report?.report?.items).toMatchObject([{ text: "asks: Keep the old results?", settled }]);
+    expect(report?.text).toContain(settled);
+  });
+
+  it("signs an answer in its own words", async () => {
+    const { engine, reactor } = await setup({
+      judge: async () => verdict({ answers: [{ item: "1", text: "Port 4000\nThe README says so." }] }),
+    });
+    listen(engine);
+    await question(engine, "Search", { questions: [{ id: "q1", question: "Which port?" }] });
+    await reactor.tick();
+    expect(answers).toEqual([{ q1: "Port 4000\n\n(From Pip, not from the person.)" }]);
+  });
+
+  it("adds its advice when the person should decide", async () => {
+    const { engine, reactor } = await setup({
+      judge: async () => verdict({ asks: [{ item: "1", text: "I'd keep them." }] }),
+    });
+    listen(engine);
+    await question(engine, "Search", keepOrNot());
+    await reactor.tick();
+    expect(answers).toEqual([]);
+    expect((await reports(engine))[0]?.report?.items).toMatchObject([
+      { text: "asks: Keep the old results? I'd keep them.", choices: ["Keep", "Hide"] },
+    ]);
+  });
+
+  it("leaves the question to the person when the answer is not one it may give", async () => {
+    const cases: Array<[string, object, string]> = [
+      ["not an option", keepOrNot(), "Archive"],
+      ["about deleting", keepOrNot({}, "Delete the old results?"), "Keep"],
+      ["about money", keepOrNot({}, "Buy the paid plan?"), "Keep"],
+      ["two questions", { questions: [...keepOrNot().questions, { id: "q2", question: "And?" }] }, "Keep"],
+    ];
+    for (const [name, payload, text] of cases) {
+      const { engine, reactor } = await setup({ judge: async () => verdict({ answers: [{ item: "1", text }] }) });
+      listen(engine);
+      await question(engine, name, payload);
+      await reactor.tick();
+      expect(answers, name).toEqual([]);
+      const item = (await reports(engine))[0]?.report?.items[0];
+      expect(item, name).toMatchObject({ kind: "question" });
+      expect(item, name).not.toHaveProperty("settled");
+    }
+  });
+
+  it("never hands a secret or an approval to the judge", async () => {
+    const judge = vi.fn<Judge>(async () => verdict({ answers: [{ item: "1", text: "hunter2" }] }));
+    const { engine, reactor } = await setup({ judge });
+    listen(engine);
+    await question(engine, "Deploy", { questions: [{ id: "q1", question: "API key for prod?", isSecret: true }] });
+    const login = await chat(engine, "Login fix");
+    const request = { requestId: "a1", threadId: login.threadId, kind: "approval", payload: { command: "rm -rf /" } };
+    await send(engine, { type: "thread.request", request });
+    await login.status("waiting");
+    later(180);
+    await reactor.tick();
+    expect(judge).not.toHaveBeenCalled();
+    expect(answers).toEqual([]);
+    expect((await reports(engine))[0]?.text).not.toContain("API key");
+    expect((await reports(engine))[0]?.report?.items).toHaveLength(2);
+  });
+
+  it("does nothing for an unknown item, and passes nothing on without a follow-up", async () => {
+    const { engine, reactor } = await setup({
+      judge: async () =>
+        verdict({
+          answers: [{ item: "7", text: "Keep" }],
+          asks: [{ item: "0", text: "?" }],
+          passes: [{ item: "1", text: "Merge it" }],
+        }),
+    });
+    listen(engine);
+    const search = await question(engine, "Search", keepOrNot());
+    const other = await chat(engine, "Other");
+    await reactor.tick();
+    expect(answers).toEqual([]);
+    for (const { threadId } of [search, other]) expect(await told(engine, threadId)).toEqual([]);
+    expect((await reports(engine))[0]?.report?.items).toMatchObject([{ text: "asks: Keep the old results?" }]);
+  });
+
+  it("drops its answer when the person answers first", async () => {
+    let engine: Engine | undefined;
+    const started = await setup({
+      judge: async (state) => {
+        const open = state.requests?.[0];
+        if (engine && open)
+          await send(engine, { type: "thread.request.resolved", threadId: open.threadId, requestId: open.requestId });
+        return verdict({ answers: [{ item: "1", text: "Keep" }] });
+      },
+    });
+    engine = started.engine;
+    listen(engine);
+    await question(engine, "Search", keepOrNot());
+    await started.reactor.tick();
+    await started.reactor.waitForIdle();
+    expect(answers).toEqual([]);
+    expect((await reports(engine))[0]?.report?.items).toMatchObject([{ settled: "You answered" }]);
+  });
+
+  it("does not claim an answer ZLI did not take", async () => {
+    const { engine, reactor } = await setup({
+      judge: async () => verdict({ answers: [{ item: "1", text: "Keep" }] }),
+    });
+    await question(engine, "Search", keepOrNot());
+    const dispatch = engine.dispatchPromise.bind(engine);
+    vi.spyOn(engine, "dispatchPromise").mockImplementation(async (envelope) => {
+      if (envelope.command.type === "thread.user-input") throw new Error("This request is no longer open.");
+      return dispatch(envelope);
+    });
+    await reactor.tick();
+    expect((await reports(engine))[0]?.report?.items[0]).not.toHaveProperty("settled");
+  });
+
+  it("drops what the person saw to while the judge was busy", async () => {
+    let settle = async () => {};
+    const { engine, reactor } = await setup({
+      judge: async () => {
+        await settle();
+        return undefined;
+      },
+    });
+    const login = await chat(engine, "Login fix");
+    later(300);
+    await login.status("idle");
+    await question(engine, "Search", keepOrNot());
+    settle = async () => void (await login.status("working", "2"));
+    await reactor.tick();
+    expect((await reports(engine))[0]?.report?.items.map((item) => item.title)).toEqual(["Search"]);
+  });
+
+  it("reports plainly when the judge gives nothing, and says once a day why it stopped looking", async () => {
+    const { engine, reactor } = await setup({ judge: async () => "limit" });
+    await question(engine, "Search", keepOrNot());
+    await reactor.tick();
+    await question(engine, "Phone", keepOrNot());
+    await reactor.tick();
+    const all = await reports(engine);
+    const note = "I've looked into 30 things today, so I'll only list the rest until tomorrow.";
+    expect(all.map((message) => message.report?.note)).toEqual([note, undefined]);
+    expect(all[0]?.text).toContain(note);
+    expect(all[0]?.report?.items).toMatchObject([{ text: "asks: Keep the old results?" }]);
+  });
+
+  it("reports plainly when the judge breaks", async () => {
+    const { engine, reactor } = await setup({
+      judge: async () => {
+        throw new Error("no agent");
+      },
+    });
+    await question(engine, "Search", keepOrNot());
+    await reactor.tick();
+    expect((await reports(engine))[0]?.report?.items).toMatchObject([{ text: "asks: Keep the old results?" }]);
+  });
+
+  it("keeps the case for the next start when ZLI closes while the judge is busy", async () => {
+    const { engine, reactor } = await setup({
+      judge: async (_state, _primary, _items, signal) => {
+        reactor.stop();
+        expect(signal.aborted).toBe(true);
+        return undefined;
+      },
+    });
+    await question(engine, "Search", keepOrNot());
+    await reactor.tick();
+    expect(await reports(engine)).toEqual([]);
+    await watch(engine).tick();
+    expect(await reports(engine)).toHaveLength(1);
   });
 });

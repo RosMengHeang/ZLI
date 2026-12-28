@@ -148,8 +148,20 @@ export function chatNames(state: RuntimeProjection): (threadId: string) => strin
   return (threadId) => redactSecrets(titles.get(threadId) ?? "A chat").text;
 }
 
+/** The question a chat waits on, when it asks just one. Nothing for a secret, which only the person can give. */
+export function soleQuestion(state: RuntimeProjection, requestId: string | undefined) {
+  const request = (state.requests ?? []).find((entry) => entry.requestId === requestId && entry.kind === "user-input");
+  const questions = request ? describeQuestions(request.payload) : [];
+  return questions.length === 1 && !questions[0]?.secret ? questions[0] : undefined;
+}
+
+export function asksSecret(state: RuntimeProjection, requestId: string | undefined): boolean {
+  const request = (state.requests ?? []).find((entry) => entry.requestId === requestId);
+  return request !== undefined && describeQuestions(request.payload).some((question) => question.secret);
+}
+
 /** One line without markdown marks or anything that looks like a credential. */
-function plain(text: string): string {
+export function plain(text: string): string {
   const line = redactSecrets(text)
     .text.replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
     .replace(/\*\*|`|^\s*(?:#{1,6}|>|[-*])\s+/gu, "")

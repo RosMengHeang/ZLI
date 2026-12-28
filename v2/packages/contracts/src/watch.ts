@@ -43,6 +43,8 @@ export const ReportItem = z.object({
   requestId: Id.optional(),
   /** Answers the person can pick with one click. */
   choices: z.array(z.string().min(1).max(300)).max(8).optional(),
+  /** ZLI started the failed chat again. */
+  restarted: z.literal(true).optional(),
   /** How it ended, once nothing is left to do about it. */
   settled: z.string().min(1).max(300).optional(),
 });
@@ -51,6 +53,8 @@ export const Report = z.object({
   items: z.array(ReportItem).min(1).max(WATCH.items),
   /** Ids of the lines that did not fit, so they are not reported again. */
   more: z.array(Id).max(1_000).optional(),
+  /** Something about the watch itself, said once under the lines. */
+  note: z.string().min(1).max(300).optional(),
 });
 export type Report = z.infer<typeof Report>;
 
@@ -96,7 +100,13 @@ export function watches(
 }
 
 /** The report as plain text, for phones and PCs that do not draw report cards. `more` counts what was left out. */
-export function reportText(items: readonly ReportItem[], more = 0): string {
-  const lines = items.map((item) => `- **${item.title}** ${item.text}`);
-  return [...lines, ...(more > 0 ? [`and ${more} more`] : [])].join("\n");
+export function reportText(items: readonly ReportItem[], more = 0, note?: string): string {
+  const lines = items.map((item) => `- **${item.title}** ${item.text}${item.settled ? ` ${item.settled}` : ""}`);
+  return [...lines, ...(more > 0 ? [`and ${more} more`] : []), ...(note ? ["", note] : [])].join("\n");
+}
+
+/** The agents ZLI can start with no tools at all, the person's own included. Only these may read a watched chat. */
+const BARE_AGENTS: ReadonlySet<string> = new Set(["claude-code", "codex"]);
+export function canJudge(provider: string): boolean {
+  return BARE_AGENTS.has(provider);
 }

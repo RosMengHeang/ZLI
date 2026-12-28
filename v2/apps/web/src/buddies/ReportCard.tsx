@@ -28,6 +28,7 @@ export function ReportCard({
         ))}
       </ul>
       {report.more?.length ? <p className="buddy-report-more">and {report.more.length} more</p> : null}
+      {report.note ? <p className="buddy-report-more">{report.note}</p> : null}
     </div>
   );
 }

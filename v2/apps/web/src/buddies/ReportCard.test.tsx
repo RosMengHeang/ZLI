@@ -108,6 +108,19 @@ describe("ReportCard", () => {
     expect(open.mock.calls).toEqual([["t1"], ["t1"]]);
   });
 
+  it("shows a note about the watch under the lines", async () => {
+    const report = { items: [item()], note: "I'll only list the rest until tomorrow." };
+    const container = await show(
+      <ReportCard
+        message={{ ...message([item()]), report }}
+        projection={state()}
+        run={vi.fn(async () => true)}
+        onOpenChat={vi.fn()}
+      />,
+    );
+    expect(container.textContent).toContain(report.note);
+  });
+
   it("answers a question with one click, and only while it waits", async () => {
     const { run, shown } = card([question]);
     await shown;
