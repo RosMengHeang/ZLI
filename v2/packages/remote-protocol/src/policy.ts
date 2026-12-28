@@ -75,6 +75,8 @@ export const PHONE_COMMANDS = [
   "goal.stop",
   "task.retry",
   "limits.read",
+  // Names only: a saved key never leaves the runtime.
+  "accounts.list",
   "usage.read",
   // The runtime finds the process itself from the chat's own recorded steps, and refuses any other program.
   "devserver.agentServers",

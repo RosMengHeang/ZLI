@@ -802,6 +802,15 @@ describe("explainRefusal", () => {
     );
   });
 
+  it("asks for a desktop update when an older desktop does not know a command", () => {
+    const response = explainRefusal(
+      refused("Invalid discriminator value. Expected 'project.register' | 'project.archive' | 'project.git'"),
+    );
+    expect(response.accepted ? undefined : response.error.message).toBe(
+      "Your desktop's ZLI does not support this yet. Update ZLI on the desktop when a new version is out.",
+    );
+  });
+
   it("passes other refusals and accepted answers through", () => {
     const other = refused("That worktree does not exist.");
     expect(explainRefusal(other)).toBe(other);

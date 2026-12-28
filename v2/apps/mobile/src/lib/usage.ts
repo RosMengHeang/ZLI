@@ -86,11 +86,18 @@ export function shownReadings(result: PlanLimitsResult | undefined): PlanLimitRe
 /** Which login a reading is for, as the desktop names it. An agent with only its usual login needs no name. */
 export function loginName(
   reading: Pick<PlanLimitReading, "provider" | "accountId">,
-  readings: readonly Pick<PlanLimitReading, "provider">[],
+  readings: readonly Pick<PlanLimitReading, "provider" | "accountId">[],
   accounts: readonly Pick<Account, "id" | "label">[],
 ): string | undefined {
-  if (reading.accountId !== "usual") return accounts.find((account) => account.id === reading.accountId)?.label;
-  return readings.filter((other) => other.provider === reading.provider).length > 1 ? "Usual login" : undefined;
+  const label = accounts.find((account) => account.id === reading.accountId)?.label;
+  if (label) return label;
+  const logins = readings.filter((other) => other.provider === reading.provider);
+  if (logins.length < 2) return undefined;
+  if (reading.accountId === "usual") return "Usual login";
+  // A desktop from before phones could read the names still sends every login's limits.
+  const saved = logins.filter((other) => other.accountId !== "usual");
+  const at = saved.findIndex((other) => other.accountId === reading.accountId);
+  return saved.length > 1 ? `Saved login ${at + 1}` : "Saved login";
 }
 
 export function formatUsd(value: number): string {

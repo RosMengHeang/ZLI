@@ -29,10 +29,22 @@ describe("usage formatting", () => {
     const usual = { provider: "codex", accountId: "usual" } as const;
     const saved = { provider: "codex", accountId: "8d1f" } as const;
     const accounts = [{ id: "8d1f", label: "Work" }];
-    expect(loginName(usual, [usual, { provider: "droid" }], accounts)).toBeUndefined();
+    expect(loginName(usual, [usual, { provider: "droid", accountId: "usual" }], accounts)).toBeUndefined();
     expect(loginName(usual, [usual, saved], accounts)).toBe("Usual login");
     expect(loginName(saved, [saved], accounts)).toBe("Work");
     expect(loginName(saved, [saved], [])).toBeUndefined();
+  });
+
+  it("still tells logins apart when the desktop does not send their names", () => {
+    const usual = { provider: "codex", accountId: "usual" } as const;
+    const first = { provider: "codex", accountId: "8d1f" } as const;
+    const second = { provider: "codex", accountId: "77ab" } as const;
+    expect(loginName(first, [usual, first], [])).toBe("Saved login");
+    expect([usual, first, second].map((entry) => loginName(entry, [usual, first, second], []))).toEqual([
+      "Usual login",
+      "Saved login 1",
+      "Saved login 2",
+    ]);
   });
 
   it("warns as a window fills", () => {

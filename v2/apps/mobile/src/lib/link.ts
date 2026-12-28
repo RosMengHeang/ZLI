@@ -779,11 +779,13 @@ export class RemoteLink {
 
 /**
  * A desktop without this app's newer features refuses the commands it does not let phones send, with
- * "Phones cannot send review.pr.status." That reads as a bug, so the phone says what fixes it.
+ * "Phones cannot send review.pr.status." One too old to know the command answers with the list of those it does know.
+ * The phone checks its commands before it sends them, so that can only mean the desktop is older. Both read as a bug,
+ * so the phone says what fixes it.
  */
 export function explainRefusal(response: RpcResponse): RpcResponse {
   if (response.accepted || response.error.code !== "unauthorized") return response;
-  if (!/^Phones cannot send \S+\.$/u.test(response.error.message)) return response;
+  if (!/^(?:Phones cannot send \S+\.$|Invalid discriminator value\b)/u.test(response.error.message)) return response;
   return {
     ...response,
     error: {

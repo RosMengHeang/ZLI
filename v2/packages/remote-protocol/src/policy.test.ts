@@ -354,6 +354,8 @@ describe("phone message policy", () => {
   it("reads plan limits and the usage report", () => {
     expect(decide({ type: "limits.read" })).toBe("forward");
     expect(decide({ type: "limits.read", refresh: true })).toBe("forward");
+    expect(decide({ type: "accounts.list" })).toBe("forward");
+    expect(decide({ type: "accounts.signOut", accountId: "10000000-0000-4000-8000-000000000001" })).not.toBe("forward");
     expect(decide({ type: "limits.useReset", provider: "codex", accountId: "usual" })).toBe("reject");
     expect(decide({ type: "usage.read", range: "30d" })).toBe("forward");
   });
