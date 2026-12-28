@@ -1144,7 +1144,7 @@ export class BuddyChatReactor {
       );
       if (receipt.status === "rejected") notes.push(receipt.error?.message ?? "I could not keep that.");
       else if (!LIVE.has(chat.thread.status))
-        notes.push(`${chat.title} isn't working right now, so I'll wait until it finishes its next piece of work.`);
+        notes.push(`${chat.title} is idle right now, so this waits until it finishes its next piece of work.`);
     }
     return notes;
   }

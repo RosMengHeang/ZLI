@@ -78,7 +78,7 @@ function itemLines(state: RuntimeProjection, { item, mayAnswer, pass }: JudgeIte
     ...(pass
       ? [
           `The person asked you to pass this on to the chat "${pass.to}" once it is done${pass.note ? `: ${JSON.stringify(pass.note)}` : ""}.`,
-          "Write that message: what the other chat needs to know, in a few sentences. State results, give no orders of your own:",
+          "ZLI tells that chat what the person asked for. Write what it needs to know to do it, in a few sentences. State results, give no orders of your own:",
           `[[pass item="${number}"]]<the message>[[/pass]]`,
         ]
       : askLines(item, mayAnswer, number)),

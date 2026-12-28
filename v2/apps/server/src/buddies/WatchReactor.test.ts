@@ -613,7 +613,7 @@ describe("WatchReactor and follow-ups", () => {
     await finish(reactor, api.status);
     expect(judge.mock.calls[0]?.[2]).toMatchObject([{ pass: { to: "Phone", note: "the new endpoint" } }]);
     expect(await told(engine, phone.threadId)).toEqual([
-      "From Pip, not from the person:\n\nThe endpoint is /v2/users.",
+      'From Pip, not from the person:\n\nThe chat "API" is done. The person asked me to pass this on: the new endpoint\n\nThe endpoint is /v2/users.',
     ]);
     // The person did not ask to be told, so this line rings no alert.
     expect((await reports(engine))[0]?.report?.items).toMatchObject([
@@ -647,18 +647,24 @@ describe("WatchReactor and follow-ups", () => {
     await secondProject(engine);
     const api = await chat(engine, "API");
     const phone = await chat(engine, "Phone", 1);
-    await follow(engine, api.threadId, { to: phone.threadId });
+    await follow(engine, api.threadId, { to: phone.threadId, note: "Name the new endpoint in the docs." });
     await finish(reactor, api.status);
     expect(await told(engine, phone.threadId)).toEqual([]);
     const [report] = await reports(engine);
     const item = report?.report?.items[0];
     expect(item).toMatchObject({ kind: "follow", pass: { to: phone.threadId } });
-    expect(item?.text).toContain('Send this to Phone? "The endpoint is /v2/users."');
+    // The card shows all that would be sent on the person's behalf.
+    expect(item?.text).toContain(
+      'Send this to Phone? "The endpoint is /v2/users." For: Name the new endpoint in the docs.',
+    );
     const pass = { type: "buddy.report.pass", messageId: report?.messageId, itemId: item?.itemId };
     await send(engine, { ...pass, send: true });
-    expect(await told(engine, phone.threadId)).toEqual([
-      "From Pip, not from the person:\n\nThe endpoint is /v2/users.",
-    ]);
+    const { worktrees, projects } = await engine.projection();
+    const [text = ""] = await told(engine, phone.threadId);
+    // The other chat cannot see these files, so it is told where they are.
+    expect(text).toContain(`It works in another project, ${projects[0]?.name} (${worktrees[0]?.path}).`);
+    expect(text).toContain("Name the new endpoint in the docs.");
+    expect(text).toContain("The endpoint is /v2/users.");
     expect((await reports(engine))[0]?.report?.items).toMatchObject([{ settled: "You sent it" }]);
     // A second click, from the phone, does nothing.
     expect((await send(engine, { ...pass, send: true })).status).toBe("rejected");

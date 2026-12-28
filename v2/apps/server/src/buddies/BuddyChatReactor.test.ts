@@ -1313,7 +1313,7 @@ describe("follow-ups the person asks the Primary for", () => {
     await on.chat("API", "idle");
     const idle = await on.ask("Follow API", 'OK.\n[[follow chat="API"]][[/follow]]');
     expect(idle.follows).toHaveLength(1);
-    expect(on.said(idle)).toContain("API isn't working right now");
+    expect(on.said(idle)).toContain("API is idle right now");
 
     const quiet = await team();
     const api = await quiet.chat("API");
