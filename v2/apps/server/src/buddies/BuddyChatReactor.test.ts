@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -931,6 +931,94 @@ describe("BuddyChatReactor edge cases", () => {
     expect(state.threads).toEqual([]);
   });
 
+  describe("when its agent cannot run", () => {
+    const vibe: ProviderDiscovery = { provider: "vibe", displayName: "Vibe", status: "found", path: "vibe" };
+    const expired = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    const both = { providers: async () => [...providers, vibe] };
+    const ask = (engine: Engine, messageId = "m-s") =>
+      send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId, text: "go" } as RuntimeCommand);
+    const setEngine = (engine: Engine, choice: object) =>
+      send(engine, { type: "buddy.update", buddyId: "b1", changes: { engine: choice } } as RuntimeCommand);
+    const current = (state: RuntimeProjection) =>
+      state.threads.find((thread) => thread.threadId === state.buddies?.[0]?.chatThreadId);
+    const fail = (engine: Engine, threadId: string | undefined, errorMessage: string) =>
+      send(engine, { type: "thread.status", threadId, status: "failed", errorMessage } as RuntimeCommand);
+    const said = (state: RuntimeProjection) =>
+      (state.buddyMessages ?? []).flatMap((message) => (message.role === "buddy" ? [message.text] : []));
+
+    it("answers with another agent when the one it prefers needs a new sign-in, and says so", async () => {
+      const { engine, settle, answer } = await setup(both);
+      await setEngine(engine, { mode: "prefer", provider: "claude-code" });
+      await ask(engine);
+      const first = current(await settle());
+      expect(first?.provider).toBe("claude-code");
+      await fail(engine, first?.threadId, expired);
+      expect(current(await settle())?.provider).toBe("vibe");
+      expect(said(await answer("Here you go."))).toEqual([
+        "Claude Code needs a new sign-in, so I'm using Vibe.",
+        "Here you go.",
+      ]);
+    });
+
+    it("does not take the sign-in error for its answer", async () => {
+      const { engine, settle, deliver } = await setup(both);
+      await setEngine(engine, { mode: "prefer", provider: "claude-code" });
+      await ask(engine);
+      const threadId = await deliver();
+      await send(engine, {
+        type: "thread.message",
+        message: { messageId: "a-expired", threadId, role: "assistant", text: expired },
+      } as RuntimeCommand);
+      await fail(engine, threadId, expired);
+      const state = await settle();
+      expect(current(state)?.provider).toBe("vibe");
+      expect(said(state)).toEqual(["Claude Code needs a new sign-in, so I'm using Vibe."]);
+    });
+
+    it("stays on the agent it must always use, and says what to do", async () => {
+      const { engine, settle } = await setup(both);
+      await setEngine(engine, { mode: "locked", provider: "claude-code" });
+      await ask(engine);
+      await fail(engine, current(await settle())?.threadId, expired);
+      let state = await settle();
+      expect(state.threads).toHaveLength(1);
+      expect(state.buddyMessages?.at(-1)).toMatchObject({
+        text: "Claude Code needs a new sign-in. Sign in, then send your message again.",
+        unanswered: true,
+        signIn: "claude-code",
+      });
+      // Sent again after signing in, it tries that agent again.
+      await ask(engine, "m-s2");
+      state = await settle();
+      expect(state.threads).toHaveLength(2);
+      expect(current(state)?.provider).toBe("claude-code");
+    });
+
+    it("switches after two other failures to start", async () => {
+      const { engine, settle } = await setup(both);
+      await setEngine(engine, { mode: "prefer", provider: "claude-code" });
+      await ask(engine);
+      const used: Array<string | undefined> = [];
+      for (let round = 0; round < 3; round += 1) {
+        const thread = current(await settle());
+        used.push(thread?.provider);
+        if (thread?.provider === "claude-code") await fail(engine, thread.threadId, "Could not start.");
+      }
+      expect(used).toEqual(["claude-code", "claude-code", "vibe"]);
+      expect(said(await settle())).toEqual(["Claude Code did not start, so I'm using Vibe."]);
+    });
+  });
+
+  it("names only tools that exist in its brief", async () => {
+    const { engine } = await setup();
+    const state = await engine.projection();
+    const brief = chatBrief({ buddy: state.buddies?.[0] as BuddyProjection, state, guess: undefined });
+    const tools = readFileSync(new URL("../../../desktop/src/agent-tool/mcp.ts", import.meta.url), "utf8");
+    const named = [...new Set(brief.match(/\b(?:list|read|send|start|set|message)_[a-z_]+\b/gu))];
+    expect(named).toContain("list_agents");
+    expect(named.filter((tool) => !tools.includes(`name: "${tool}"`))).toEqual([]);
+  });
+
   it("answers a second message sent while the first is still being answered", async () => {
     const { engine, settle, deliver, answer } = await setup();
     await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-1", text: "first" } as RuntimeCommand);
@@ -985,14 +1073,14 @@ describe("BuddyChatReactor edge cases", () => {
       const threadId = (await settle()).buddies?.[0]?.chatThreadId as string;
       if (chats.has(threadId)) break;
       chats.add(threadId);
-      const failed = { type: "thread.status", threadId, status: "failed", errorMessage: "Not signed in." };
+      const failed = { type: "thread.status", threadId, status: "failed", errorMessage: "Could not start." };
       await send(engine, failed as RuntimeCommand);
     }
     const state = await settle();
     expect(chats.size).toBe(3);
     const said = state.buddyMessages?.filter((message) => message.role === "buddy");
     expect(said).toHaveLength(1);
-    expect(said?.[0]).toMatchObject({ unanswered: true, text: expect.stringContaining("It said: Not signed in.") });
+    expect(said?.[0]).toMatchObject({ unanswered: true, text: expect.stringContaining("It said: Could not start.") });
     // Sending again tries again.
     await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-g", text: "again" } as RuntimeCommand);
     expect(chats.has((await settle()).buddies?.[0]?.chatThreadId as string)).toBe(false);

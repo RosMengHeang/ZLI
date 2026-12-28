@@ -345,6 +345,8 @@ export const BuddyMessage = z.object({
   group: Id.optional(),
   /** On a "buddy" message: it asks what the buddy should focus on, so the chat offers focus answers under it. */
   asks: z.literal("focus").optional(),
+  /** On an unanswered "buddy" message: the agent that needs a new sign-in, so the chat offers to open its settings. */
+  signIn: z.string().min(1).max(60).optional(),
 });
 export type BuddyMessage = z.infer<typeof BuddyMessage>;
 
@@ -989,6 +991,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     team: Id.optional(),
     /** It asks what the buddy should focus on. */
     asks: z.literal("focus").optional(),
+    /** The agent that needs a new sign-in before the buddy can answer. */
+    signIn: z.string().min(1).max(60).optional(),
   }),
   z.object({ type: z.literal("buddy.chat.thread"), buddyId: Id, threadId: Id }),
   z.object({ type: z.literal("buddies.pause") }),
@@ -1172,6 +1176,8 @@ export const BuddyEvent = z.discriminatedUnion("type", [
     progress: z.literal(true).optional(),
     team: Id.optional(),
     asks: z.literal("focus").optional(),
+    /** The agent that needs a new sign-in before the buddy can answer. */
+    signIn: z.string().min(1).max(60).optional(),
   }),
   z.object({ type: z.literal("buddy.chat.thread.set"), buddyId: Id, threadId: Id }),
   z.object({ type: z.literal("buddies.paused") }),
@@ -1617,37 +1623,11 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
   };
   const updateTeam = (goalId: string, change: (team: TeamState) => TeamState) =>
     updateGoal(goalId, (goal) => (goal.team ? { ...goal, team: change(goal.team) } : goal));
-  const say = (
-    buddyId: string,
-    messageId: string,
-    role: BuddyMessage["role"],
-    text: string,
-    from?: string,
-    to?: string,
-    unanswered?: boolean,
-    progress?: boolean,
-    team?: string,
-    asks?: "focus",
-    group?: string,
-  ) => {
-    if (buddyMessages.some((message) => message.messageId === messageId)) return;
-    const next = [
-      ...buddyMessages,
-      {
-        messageId,
-        buddyId,
-        role,
-        text,
-        at,
-        ...(from ? { from } : {}),
-        ...(to ? { to } : {}),
-        ...(unanswered ? { unanswered: true as const } : {}),
-        ...(progress ? { progress: true as const } : {}),
-        ...(team ? { team } : {}),
-        ...(asks ? { asks } : {}),
-        ...(group ? { group } : {}),
-      },
-    ];
+  const saidIn = <T extends { type: string }>({ type: _type, ...message }: T) => message;
+  const say = (message: Omit<BuddyMessage, "at">) => {
+    if (buddyMessages.some((entry) => entry.messageId === message.messageId)) return;
+    const { buddyId } = message;
+    const next = [...buddyMessages, { ...message, at }];
     const own = next.filter((message) => message.buddyId === buddyId);
     const drop = new Set(own.slice(0, Math.max(0, own.length - MAX_CHAT_KEPT)).map((message) => message.messageId));
     buddyMessages = drop.size > 0 ? next.filter((message) => !drop.has(message.messageId)) : next;
@@ -1990,33 +1970,10 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       }));
       break;
     case "buddy.chat.sent":
-      say(
-        event.buddyId,
-        event.messageId,
-        "you",
-        event.text,
-        event.from,
-        undefined,
-        undefined,
-        undefined,
-        event.team,
-        undefined,
-        event.group,
-      );
+      say({ ...saidIn(event), role: "you" });
       break;
     case "buddy.chat.replied":
-      say(
-        event.buddyId,
-        event.messageId,
-        "buddy",
-        event.text,
-        event.from,
-        event.to,
-        event.unanswered,
-        event.progress,
-        event.team,
-        event.asks,
-      );
+      say({ ...saidIn(event), role: "buddy" });
       // The list's line is what the buddy itself said in its own chat, not a teammate's answer, a note it passed on,
       // or what it said in a group.
       if (!event.from && !event.to && !event.team)

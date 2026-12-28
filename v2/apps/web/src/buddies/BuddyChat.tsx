@@ -30,6 +30,7 @@ import { Markdown } from "../chat/Markdown.js";
 import { useDockHeight } from "../chat/useDockHeight.js";
 import { getBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { requestSettings } from "../settings/openSettings.js";
 import { type AvatarMood, BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { type Buddy, buddyHex } from "../teammates/buddies.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
@@ -51,7 +52,7 @@ export type ChatItem =
   /** sending: your message on its way, shown before the runtime has it, or one that did not get there. */
   | { kind: "you"; key: string; at: string; text: string; sending?: "sending" | "failed" | undefined }
   /** resend: the person's message the buddy could not answer, offered to send again. */
-  | { kind: "say"; key: string; at: string; text: string; resend?: string | undefined }
+  | { kind: "say"; key: string; at: string; text: string; resend?: string | undefined; signIn?: true | undefined }
   /** A message between this buddy and a teammate: one it got, an answer brought back, or one it sent. */
   | {
       kind: "teammate";
@@ -135,6 +136,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
       at: message.at,
       text: message.text,
       ...(message.unanswered && lastAsked ? { resend: lastAsked } : {}),
+      ...(message.signIn ? { signIn: true as const } : {}),
     });
   }
   for (const routine of state.routines ?? [])
@@ -678,6 +680,11 @@ function ChatEntry({
           </div>
           {item.resend && onResend ? (
             <div className="buddy-chat-resend">
+              {item.signIn ? (
+                <Button size="sm" variant="primary" onClick={() => requestSettings("agents")}>
+                  Sign in
+                </Button>
+              ) : null}
               <Button size="sm" icon="reload" onClick={() => onResend(item.resend as string)}>
                 Send again
               </Button>

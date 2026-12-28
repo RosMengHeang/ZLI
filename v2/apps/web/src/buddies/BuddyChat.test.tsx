@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { typeInto } from "../review/testRuntime.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
+import { onSettingsRequest } from "../settings/openSettings.js";
 import { BuddyChat, buddyTranscript, continuesGroup } from "./BuddyChat.js";
 import { buttonNamed } from "./testDom.js";
 
@@ -29,7 +30,7 @@ const builder: BuddyProjection = {
 } as unknown as BuddyProjection;
 const tester = { ...builder, buddyId: "b3", name: "Tester", order: 1 } as BuddyProjection;
 
-type Message = { messageId: string; role: "you" | "buddy"; text: string; at: string; from?: string };
+type Message = { messageId: string; role: "you" | "buddy"; text: string; at: string; from?: string; signIn?: string };
 
 function projection(messages: Message[]): RuntimeProjection {
   return {
@@ -192,5 +193,18 @@ describe("BuddyChat", () => {
     const messageId = commands[0]?.messageId as string;
     await draw(projection([{ messageId, role: "you", text: "fix the login", at }]));
     expect(document.querySelectorAll(".buddy-chat-you")).toHaveLength(1);
+  });
+
+  it("opens the agent settings under a message that needs a new sign-in", async () => {
+    const opened = vi.fn();
+    const stop = onSettingsRequest(opened);
+    const asked = { messageId: "m1", role: "you" as const, text: "go", at };
+    const text = "Claude Code needs a new sign-in. Sign in, then send your message again.";
+    const failed = { messageId: "m2", role: "buddy" as const, text, at, unanswered: true, signIn: "claude-code" };
+    await show(projection([asked, failed]), async () => true);
+    await act(async () => buttonNamed("Sign in").click());
+    stop();
+    expect(opened).toHaveBeenCalledWith("agents");
+    expect(buttonNamed("Send again")).toBeTruthy();
   });
 });

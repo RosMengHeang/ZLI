@@ -156,6 +156,28 @@ describe("pickEngine", () => {
     expect(pick).toMatchObject({ provider: "codex", source: "locked", permissionMode: "supervised" });
   });
 
+  it("starts with the agent a buddy prefers, and has the others to fall back on", () => {
+    const prefers = {
+      engine: { mode: "prefer" as const, provider: "codex" as const },
+      permissionMode: "full-access" as const,
+    };
+    const all = candidatesFor(providers, prefers);
+    expect(new Set(all.map((candidate) => candidate.provider))).toEqual(new Set(["claude-code", "codex"]));
+    const pick = (exclude?: string) =>
+      pickEngine({
+        buddy: prefers,
+        // Claude Code's strong model would win this on its score.
+        profile: profileJob({ goal: "Rewrite the whole auth flow" }),
+        candidates: all,
+        records: new Map(),
+        quality: "best",
+        exclude: (candidate) => candidate.provider === exclude,
+        now,
+      })?.provider;
+    expect(pick()).toBe("codex");
+    expect(pick("codex")).toBe("claude-code");
+  });
+
   it("locks a buddy set to an agent's Default to the default model, not a scored pick", () => {
     const lockedDefault = {
       engine: { mode: "locked" as const, provider: "claude-code" as const },

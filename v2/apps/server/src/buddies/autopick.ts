@@ -84,21 +84,28 @@ const COST_BY_TIER = { 1: 0.15, 2: 0.45, 3: 1 } as const;
 
 export type Candidate = { provider: ProviderKind; model?: string | undefined; efforts?: readonly string[] | undefined };
 
-/** Every agent ZLI found and can run, with its models, narrowed to what the buddy allows. */
+/**
+ * Every agent ZLI found and can run, with its models, narrowed to what the buddy allows. A preferred agent does not
+ * narrow it: pickEngine puts that one first, and the others are there for when it cannot run.
+ */
 export function candidatesFor(
   providers: readonly ProviderDiscovery[],
   buddy: Pick<BuddyProjection, "engine">,
   override?: TaskProjection["override"],
+  /** Takes in agents whose last run said the account cannot run them, to find out whether that still holds. */
+  tryAgain = false,
 ): Candidate[] {
   const usable = providers.filter(
     (provider): provider is Extract<ProviderDiscovery, { status: "found" }> =>
-      provider.status === "found" && provider.login?.status !== "signed-out" && provider.problem === undefined,
+      provider.status === "found" &&
+      provider.login?.status !== "signed-out" &&
+      (tryAgain || provider.problem === undefined),
   );
   const allowed = override
     ? usable.filter((provider) => provider.provider === override.provider)
-    : buddy.engine.mode === "auto"
-      ? usable
-      : usable.filter((provider) => provider.provider === (buddy.engine as { provider: ProviderKind }).provider);
+    : buddy.engine.mode === "locked"
+      ? usable.filter((provider) => provider.provider === (buddy.engine as { provider: ProviderKind }).provider)
+      : usable;
   const out: Candidate[] = [];
   for (const provider of allowed) {
     // Locked without a picked model means the agent's Default: it runs that one model, not a scored pick.
@@ -199,14 +206,15 @@ export type Scored = { candidate: Candidate; score: number; tier: number; factor
 export function scoreCandidates(input: PickInput): Scored[] {
   const need = neededTier(input.profile);
   const costWeight = input.quality === "save" ? 0.35 : input.quality === "best" ? 0.05 : 0.18;
+  const { engine } = input.buddy;
+  const first = engine.mode === "prefer" && !input.override ? engine.provider : undefined;
   const scored: Scored[] = [];
   for (const candidate of input.candidates) {
     if (input.exclude?.(candidate)) continue;
     // Auto leaves out an agent that would only refuse the job. An agent the person chose stays, and says why.
     const permission = permissionFor(input.profile, input.buddy.permissionMode);
-    if (input.buddy.engine.mode === "auto" && !input.override && permissionProblem(candidate.provider, permission)) {
-      continue;
-    }
+    const chosen = input.override || engine.mode === "locked" || candidate.provider === first;
+    if (!chosen && permissionProblem(candidate.provider, permission)) continue;
     const tier = modelTier(candidate.model);
     if (input.minTier !== undefined && tier <= input.minTier) continue;
     const used = input.used?.get(candidate.provider) ?? 0;
@@ -230,7 +238,8 @@ export function scoreCandidates(input: PickInput): Scored[] {
     if (input.lastProvider === candidate.provider) score += 0.001;
     scored.push({ candidate, score, tier, factors });
   }
-  return scored.sort((left, right) => right.score - left.score);
+  const preferred = (entry: Scored) => Number(entry.candidate.provider === first);
+  return scored.sort((left, right) => preferred(right) - preferred(left) || right.score - left.score);
 }
 
 const KIND_LABEL: Record<JobKind, string> = {

@@ -114,6 +114,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
           ...(command.progress ? { progress: true } : {}),
           ...(command.team ? { team: command.team } : {}),
           ...(command.asks ? { asks: command.asks } : {}),
+          ...(command.signIn ? { signIn: command.signIn } : {}),
         },
       ];
     }

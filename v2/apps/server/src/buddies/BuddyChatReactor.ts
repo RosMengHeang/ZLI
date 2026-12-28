@@ -34,11 +34,13 @@ import {
   workProjects,
 } from "@zli-v2/contracts";
 
+import { classifyRunError } from "../accounts/runProblems.js";
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
 import { candidatesFor, pickEngine, qualityFor, trackRecords } from "./autopick.js";
 import { chatBrief, noteMentions, parseChatReply, placeNamed, senderName } from "./chat.js";
 import type { BuddyHomes } from "./homes.js";
 import { Lanes } from "./lanes.js";
+import { LeftOut, leftOutText } from "./leftOut.js";
 import { RecentLookup } from "./recentLookup.js";
 import { stableId } from "./stableId.js";
 
@@ -101,6 +103,25 @@ export function messagePermission(
 const LIVE: ReadonlySet<string> = new Set(["working", "starting", "waiting"]);
 /** Said under an answer the chat stopped or failed in the middle of. */
 const CUT_OFF = "(Cut off: I stopped before finishing. Send your message again for the rest.)";
+
+const ENDED: ReadonlySet<string> = new Set(["stopped", "failed"]);
+/** An agent that failed to start this often is left out, and the chat moves to another one. */
+const STARTS_BEFORE_SWITCH = 2;
+/** An error an agent gave as its whole answer is about this long at most. */
+const MAX_ERROR_ANSWER = 300;
+
+/**
+ * Whether a chat ended because its agent's account cannot run it. Some agents say so as their answer, which is then
+ * no answer: only a short one counts, so a reply that mentions signing in stays a reply.
+ */
+function accountTrouble(
+  thread: { status: string; errorMessage?: string | undefined },
+  answer: string | undefined,
+): "sign-in" | "plan" | undefined {
+  if (!ENDED.has(thread.status) || (answer !== undefined && answer.length > MAX_ERROR_ANSWER)) return undefined;
+  const kind = classifyRunError(answer ?? thread.errorMessage);
+  return kind && (kind === "no-plan" ? "plan" : "sign-in");
+}
 
 /** A message whose chat ended this often without an answer is given up, or a broken agent would start forever. */
 const MAX_STARTS = 3;
@@ -167,6 +188,7 @@ export class BuddyChatReactor {
   private readonly usage: RecentLookup<ReadonlyMap<string, number>>;
   private primed = false;
   private readonly openedEngines = new Map<string, string>();
+  private readonly leftOut = new LeftOut();
   /** How many chats each buddy has opened for the message it is on. */
   private readonly opened = new Map<string, { messageId: string; times: number }>();
   private readonly timer: ReturnType<typeof setInterval>;
@@ -371,9 +393,21 @@ export class BuddyChatReactor {
       );
     }
     const first = waiting[0] as BuddyMessage;
+    let failed: string | undefined;
     if (!usable) {
       const before = this.opened.get(buddy.buddyId);
-      const times = before?.messageId === first.messageId ? before.times : 0;
+      let times = before?.messageId === first.messageId ? before.times : 0;
+      // Only an agent that just had this message counts: one that failed days ago may work again by now.
+      const tried = times > 0 || waiting.some((message) => message === current?.message);
+      if (thread && tried && ENDED.has(thread.status)) {
+        const why = accountTrouble(thread, said?.text) ?? (times >= STARTS_BEFORE_SWITCH ? "start" : undefined);
+        if (why) {
+          this.leftOut.add(thread.provider, why, now);
+          failed = thread.provider;
+        }
+        // Each agent has this happen once, since it is left out then, so it needs no count to end.
+        if (why === "sign-in" || why === "plan") times = Math.max(0, times - 1);
+      }
       if (times >= MAX_STARTS && (thread?.status === "failed" || thread?.status === "stopped")) {
         const why = thread.errorMessage ? ` It said: ${thread.errorMessage.replace(/[.!?]+$/u, "")}.` : "";
         await this.giveUp(
@@ -389,7 +423,7 @@ export class BuddyChatReactor {
     }
     // Before the new chat opens: an answer to an old card in between would wake the old chat beside it.
     if (thread && !usable) await this.withdraw(state, buddy, thread.threadId, waiting);
-    const threadId = usable ? thread.threadId : await this.open(state, buddy, first);
+    const threadId = usable ? thread.threadId : await this.open(state, buddy, waiting, failed);
     if (!threadId) return;
     const groupOf = messageGroups(state);
     // A conversation the chat has not had a turn from yet gets what was said there before, and only there.
@@ -508,27 +542,70 @@ export class BuddyChatReactor {
   private async open(
     before: RuntimeProjection,
     buddy: BuddyProjection,
-    first: BuddyMessage,
+    waiting: readonly BuddyMessage[],
+    /** The agent that just could not run these messages. */
+    failed: string | undefined,
   ): Promise<string | undefined> {
+    const first = waiting[0] as BuddyMessage;
     const looking = Promise.all([this.providers.get(), this.usage.get()]);
     const checkout = await this.place(before, buddy, first);
     if (!checkout) return undefined;
     const [recent, used] = await looking;
     const state = await this.engine.projection();
-    const pickFrom = (providers: readonly ProviderDiscovery[]) =>
+    const now = (this.options.now?.() ?? new Date()).getTime();
+    const pickFrom = (providers: readonly ProviderDiscovery[], tryAgain = false) =>
       pickEngine({
         buddy,
         // The chat does the work itself, browser included: it is picked like a web job, not a quick question.
         profile: CHAT_PROFILE,
-        candidates: candidatesFor(providers, buddy, undefined),
+        candidates: candidatesFor(providers, buddy, undefined, tryAgain),
+        exclude: ({ provider }) => {
+          const why = this.leftOut.why(provider, now);
+          return why !== undefined && !(tryAgain && why === "start");
+        },
         records: trackRecords(state.tasks ?? []),
         quality: qualityFor(buddy, state.buddySettings),
         used,
         now: (this.options.now?.() ?? new Date()).toISOString(),
       });
     // The person may have signed in since the last look, so nobody hears "no agent" from an old list.
-    const pick = pickFrom(recent) ?? pickFrom(await this.providers.fresh());
+    let known = recent;
+    let pick = pickFrom(known);
     if (!pick) {
+      known = await this.providers.fresh();
+      // With nothing else to run on, an agent that had trouble before is worth another try.
+      pick = pickFrom(known) ?? pickFrom(known, true);
+    }
+    const nameOf = (provider: string) =>
+      known.find((entry) => entry.provider === provider)?.displayName ?? "That agent";
+    if (!pick) {
+      const signedOut =
+        buddy.engine.mode !== "auto" &&
+        known.some(
+          (entry) =>
+            entry.provider === (buddy.engine as { provider: string }).provider &&
+            entry.status === "found" &&
+            entry.login?.status === "signed-out",
+        )
+          ? buddy.engine.provider
+          : undefined;
+      const stuck = failed ?? signedOut;
+      if (stuck) {
+        const why = this.leftOut.why(stuck, now) ?? "sign-in";
+        // The next message finds out whether the person has fixed it.
+        for (const entry of known) this.leftOut.clear(entry.provider);
+        await this.giveUp(
+          state,
+          buddy,
+          waiting,
+          `no-agent:${first.messageId}`,
+          why === "sign-in"
+            ? `${leftOutText(nameOf(stuck), why)}. Sign in, then send your message again.`
+            : `${leftOutText(nameOf(stuck), why)}, and I have no other agent to use. Pick one in my Settings tab.`,
+          why === "sign-in" ? { signIn: stuck } : {},
+        );
+        return undefined;
+      }
       await this.reply(
         buddy,
         `no-agent:${first.messageId}`,
@@ -568,6 +645,18 @@ export class BuddyChatReactor {
       `buddy-chat-thread-set:${threadId}`,
     );
     this.openedEngines.set(threadId, engineKey(buddy.engine));
+    const wanted = failed ?? (buddy.engine.mode === "prefer" ? buddy.engine.provider : undefined);
+    const problem = known.flatMap((entry) =>
+      entry.provider === wanted && entry.status === "found" && entry.problem ? [entry.problem.kind] : [],
+    )[0];
+    const why = (wanted && this.leftOut.why(wanted, now)) ?? (problem && (problem === "no-plan" ? "plan" : "sign-in"));
+    if (wanted && why && wanted !== pick.provider)
+      await this.reply(
+        buddy,
+        `switched:${threadId}`,
+        `${leftOutText(nameOf(wanted), why)}, so I'm using ${nameOf(pick.provider)}.`,
+        { progress: true, ...teamOf([first]) },
+      );
     return threadId;
   }
 
@@ -651,6 +740,8 @@ export class BuddyChatReactor {
     // The rest of its own conversation: later messages there, not queued yet.
     const same = waiting.filter((message) => message.team === asked.team);
     const answer = answerOf(turn);
+    // Its agent's account could not run it: the message goes to another agent instead.
+    if (accountTrouble(thread, answer?.text)) return false;
     if (answer) {
       // A chat that stopped or failed mid-answer left only part of it: say so, and do none of what it asked.
       const cut = thread.status === "stopped" || thread.status === "failed";
@@ -1024,7 +1115,7 @@ export class BuddyChatReactor {
     answered: readonly BuddyMessage[],
     key: string,
     text: string,
-    how: { progress?: true } = {},
+    how: { progress?: true; signIn?: string } = {},
   ): Promise<void> {
     // Each conversation that waits hears it once, in its own chat.
     for (const [index, team] of [...new Set(answered.map((message) => message.team))].entries())
@@ -1044,7 +1135,14 @@ export class BuddyChatReactor {
     buddy: BuddyProjection,
     key: string,
     text: string,
-    teammate: { from?: string; to?: string; unanswered?: true; progress?: true; team?: string } = {},
+    teammate: {
+      from?: string;
+      to?: string;
+      unanswered?: true;
+      progress?: true;
+      team?: string;
+      signIn?: string;
+    } = {},
     messageId: string = stableId(`buddy-chat-reply:${key}`),
   ): Promise<CommandReceipt> {
     return this.dispatch(
