@@ -1,16 +1,26 @@
 import type { TerminalProjection, ThreadProjection } from "@zli-v2/contracts";
 import { AgentName, MAX_AGENT_NAME_LENGTH } from "@zli-v2/contracts";
-import { type ReactNode, useState } from "react";
-import { Alert, Platform, StyleSheet, View } from "react-native";
+import { Fragment, type ReactNode, useState } from "react";
+import { Alert, Platform, StyleSheet, Text, View } from "react-native";
 
 import { useLink, useMachine } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { usePrefs } from "../PrefsContext.js";
-import { space } from "../theme.js";
-import { Button, Field, Sheet, SheetOption, type SwipeAction } from "../ui/components.js";
+import { radius, space, type, usePalette } from "../theme.js";
+import { Button, Field, Sheet, SheetOption, type SwipeAction, Tappable } from "../ui/components.js";
+import { Icon } from "../ui/Icon.js";
 
 /** An entry the agent's "..." menu shows above Rename, Stop and Remove, such as its Changes or Terminal. */
-export type ToolAction = { label: string; icon: SwipeAction["icon"]; description?: string; onPress: () => void };
+export type ToolAction = {
+  label: string;
+  icon: SwipeAction["icon"];
+  description?: string;
+  /** Sits in the row of tiles on top. Its description is only read aloud. */
+  tile?: boolean;
+  /** One line under the menu's title, so every tile keeps the same height and content. */
+  note?: string;
+  onPress: () => void;
+};
 
 type Target =
   | { kind: "agent"; thread: ThreadProjection; name: string; providerName: string; tools?: ToolAction[] }
@@ -27,6 +37,7 @@ function shellName(terminal: TerminalProjection): string {
 export function useListActions(onError: (message: string | undefined) => void) {
   const link = useLink();
   const machine = useMachine();
+  const palette = usePalette();
   const { prefs, setPref } = usePrefs();
   const [menu, setMenu] = useState<Target>();
   const [renaming, setRenaming] = useState<Extract<Target, { kind: "agent" }>>();
@@ -158,45 +169,76 @@ export function useListActions(onError: (message: string | undefined) => void) {
         ? shellActions(menu.terminal)
         : [];
 
+  const tools = menu?.kind === "agent" ? (menu.tools ?? []) : [];
+  const tiles = tools.filter((tool) => tool.tile);
+  const rows = tools.filter((tool) => !tool.tile);
+  // iOS drops an alert or a second sheet shown while this sheet is still closing.
+  const pick = (onPress: () => void) => {
+    setMenu(undefined);
+    setTimeout(onPress, Platform.OS === "ios" ? 350 : 0);
+  };
+  // Stop and Remove end something, so a line keeps them away from the everyday ones.
+  const firstEnding = menuActions.findIndex((action) => action.label === "Stop" || action.label === "Remove");
+
   const sheets: ReactNode = (
     <>
       <Sheet
         visible={menu !== undefined}
         title={menu?.kind === "agent" ? menu.name : menu ? shellName(menu.terminal) : undefined}
+        subtitle={tiles.find((tool) => tool.note)?.note}
         onClose={() => setMenu(undefined)}
       >
-        {(menu?.kind === "agent" ? (menu.tools ?? []) : []).map((tool) => (
+        {tiles.length > 0 ? (
+          <View style={local.tiles}>
+            {tiles.map((tool) => (
+              <Tappable
+                key={tool.label}
+                accessibilityRole="button"
+                accessibilityLabel={tool.description ? `${tool.label}, ${tool.description}` : tool.label}
+                onPress={() => pick(tool.onPress)}
+                focusRadius={radius.island}
+                style={({ pressed }) => [
+                  local.tile,
+                  { backgroundColor: pressed ? palette.overlay : palette.raised, borderColor: palette.border },
+                ]}
+              >
+                <Icon name={tool.icon} size={20} color={palette.text} />
+                <Text style={[local.tileLabel, { color: palette.text }]} numberOfLines={1}>
+                  {tool.label}
+                </Text>
+              </Tappable>
+            ))}
+          </View>
+        ) : null}
+        {rows.map((tool) => (
           <SheetOption
             key={`tool:${tool.label}`}
             icon={tool.icon}
             label={tool.label}
             description={tool.description}
-            onPress={() => {
-              setMenu(undefined);
-              setTimeout(tool.onPress, Platform.OS === "ios" ? 350 : 0);
-            }}
+            onPress={() => pick(tool.onPress)}
           />
         ))}
-        {menuActions.map((action) => (
-          <SheetOption
-            key={action.label}
-            icon={action.icon}
-            label={
-              action.label === "Rename"
-                ? "Rename chat"
-                : action.label === "Done"
-                  ? "Mark as done"
-                  : action.label === "Active"
-                    ? "Move back to active"
-                    : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
-            }
-            tone={action.tone ?? "default"}
-            onPress={() => {
-              setMenu(undefined);
-              // iOS drops an alert or a second sheet shown while this sheet is still closing.
-              setTimeout(action.onPress, Platform.OS === "ios" ? 350 : 0);
-            }}
-          />
+        {menuActions.map((action, index) => (
+          <Fragment key={action.label}>
+            {index === firstEnding && (index > 0 || tools.length > 0) ? (
+              <View style={[local.rule, { backgroundColor: palette.separator }]} />
+            ) : null}
+            <SheetOption
+              icon={action.icon}
+              label={
+                action.label === "Rename"
+                  ? "Rename chat"
+                  : action.label === "Done"
+                    ? "Mark as done"
+                    : action.label === "Active"
+                      ? "Move back to active"
+                      : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
+              }
+              tone={action.tone ?? "default"}
+              onPress={() => pick(action.onPress)}
+            />
+          </Fragment>
         ))}
       </Sheet>
       <Sheet
@@ -255,6 +297,21 @@ export function useListActions(onError: (message: string | undefined) => void) {
 export type ListActions = ReturnType<typeof useListActions>;
 
 const local = StyleSheet.create({
+  tiles: { flexDirection: "row", gap: space.sm, paddingHorizontal: space.sm, paddingBottom: space.sm },
+  tile: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 72,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs,
+    paddingVertical: space.sm + 2,
+    paddingHorizontal: space.xs,
+    borderRadius: radius.island,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  tileLabel: { ...type.meta, fontWeight: "500" },
+  rule: { height: StyleSheet.hairlineWidth, marginHorizontal: space.md, marginVertical: space.xs },
   form: { gap: space.md, paddingHorizontal: space.md, paddingBottom: space.xs },
   buttons: { flexDirection: "row", gap: space.sm },
 });

@@ -19,6 +19,7 @@ import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import { space, usePalette } from "../theme.js";
 import { EmptyState, Header, IconButton, Notice } from "../ui/components.js";
+import { useKeyboardOpen } from "../ui/keyboard.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { ChatLog } from "./ChatLog.js";
 import { Composer } from "./Composer.js";
@@ -38,6 +39,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
   const snapshot = useLinkSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const typing = useKeyboardOpen();
   const [error, setError] = useState<string>();
   const [starting, setStarting] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -172,7 +174,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
           </>
         }
       />
-      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+      <View style={[local.dock, { paddingBottom: (typing ? 0 : insets.bottom) + space.sm }]}>
         {error ? <Notice tone="error" message={error} /> : null}
         {blocked ? null : (
           <Composer

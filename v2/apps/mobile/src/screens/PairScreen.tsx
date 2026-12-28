@@ -30,6 +30,7 @@ import { createSocket, defaultDeviceName, random } from "../platform.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { AboveKeyboard, Button, Card, Field, IconButton, Notice, Section, useReducedMotion } from "../ui/components.js";
 import { Icon, type IconName } from "../ui/Icon.js";
+import { useKeyboardOpen } from "../ui/keyboard.js";
 import { PairArt, ViewfinderCorners } from "../ui/PairArt.js";
 import { ZliLogo } from "../ui/ZliLogo.js";
 
@@ -501,19 +502,6 @@ function Enter({ children }: { children: ReactNode }) {
   return (
     <Animated.View style={[local.fill, { opacity: shown, transform: [{ translateY }] }]}>{children}</Animated.View>
   );
-}
-
-function useKeyboardOpen(): boolean {
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const show = Keyboard.addListener("keyboardDidShow", () => setOpen(true));
-    const hide = Keyboard.addListener("keyboardDidHide", () => setOpen(false));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
-  return open;
 }
 
 const local = StyleSheet.create({

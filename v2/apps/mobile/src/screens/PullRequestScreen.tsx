@@ -5,15 +5,28 @@ import type {
   PullRequestReviewThread,
   PullRequestStatusResult,
 } from "@zli-v2/contracts";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Linking,
+  RefreshControl,
+  ScrollView,
+  type ScrollViewInstance,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import {
   type CheckLogRead,
   type CommentsRead,
+  checksSummary,
+  POINTS_SHOWN,
+  type PullRequestPoint,
   type PullRequestRead,
+  pullRequestPoints,
   readCheckLog,
   readComments,
   readPullRequest,
@@ -36,8 +49,8 @@ type Tab = "summary" | "code";
 
 /**
  * One branch's pull request, laid out like the desktop's pull request panel: the title, a byline with the
- * state, number, author, branches and age, then Summary and Code. Summary holds the description, the checks
- * box (a failed check opens the end of its log) and the comments; Code lists the files the branch changes.
+ * state, number, author, branches and age, then Summary and Code. Summary starts with what the pull request
+ * waits for, then holds the description, the checks (a failed one opens the end of its log) and the comments; Code lists the files the branch changes.
  * Merging and replying stay on the desktop.
  */
 export function PullRequestScreen({ worktreeId }: { worktreeId: string }) {
@@ -52,6 +65,12 @@ export function PullRequestScreen({ worktreeId }: { worktreeId: string }) {
   const [comments, setComments] = useState<CommentsRead>();
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<Tab>("summary");
+  const scroller = useRef<ScrollViewInstance>(null);
+  const places = useRef({ tabs: 0, body: 0, checks: 0, comments: 0 });
+  const jump = (about: "checks" | "comments") => {
+    const { tabs, body, [about]: section } = places.current;
+    scroller.current?.scrollTo({ y: body + section - tabs - space.md, animated: true });
+  };
 
   const load = useCallback(async () => {
     if (!online) return;
@@ -111,6 +130,7 @@ export function PullRequestScreen({ worktreeId }: { worktreeId: string }) {
         />
       ) : (
         <ScrollView
+          ref={scroller}
           stickyHeaderIndices={[1]}
           contentContainerStyle={{ paddingBottom: insets.bottom + space.xxl }}
           refreshControl={
@@ -124,20 +144,44 @@ export function PullRequestScreen({ worktreeId }: { worktreeId: string }) {
           }
         >
           <Head pullRequest={pullRequest} branch={worktree?.branch} base={status?.defaults.base} noun={noun} />
-          <Tabs tab={tab} onChange={setTab} pullRequest={pullRequest} />
+          <View
+            onLayout={({ nativeEvent }) => {
+              places.current.tabs = nativeEvent.layout.height;
+            }}
+          >
+            <Tabs tab={tab} onChange={setTab} pullRequest={pullRequest} />
+          </View>
           {tab === "summary" ? (
-            <View style={local.body}>
+            <View
+              style={local.body}
+              onLayout={({ nativeEvent }) => {
+                places.current.body = nativeEvent.layout.y;
+              }}
+            >
+              <Points points={pullRequestPoints(pullRequest)} onJump={jump} />
               <Description body={pullRequest.body} />
               {pullRequest.checks && pullRequest.checks.length > 0 ? (
-                <ChecksBox
-                  checks={pullRequest.checks}
-                  worktreeId={worktreeId}
-                  canReadLogs={online && status?.forge?.capabilities.checkLog !== false}
-                />
+                <View
+                  onLayout={({ nativeEvent }) => {
+                    places.current.checks = nativeEvent.layout.y;
+                  }}
+                >
+                  <Checks
+                    checks={pullRequest.checks}
+                    worktreeId={worktreeId}
+                    canReadLogs={online && status?.forge?.capabilities.checkLog !== false}
+                  />
+                </View>
               ) : null}
-              <Comments pullRequest={pullRequest} comments={comments} />
+              <View
+                onLayout={({ nativeEvent }) => {
+                  places.current.comments = nativeEvent.layout.y;
+                }}
+              >
+                <Comments comments={comments} />
+              </View>
               <Text style={[local.footnote, { color: palette.dim }]}>
-                {`Merge and reply from ${snapshot.pairing.desktopName} or ${forge}.`}
+                {`To merge or reply, use ${forge}, or ZLI on your computer (${snapshot.pairing.desktopName}).`}
               </Text>
             </View>
           ) : (
@@ -289,6 +333,39 @@ function Tabs({
   );
 }
 
+/** What the pull request waits for, in one line. A tap goes to the part of the page that says more. */
+function Points({
+  points,
+  onJump,
+}: {
+  points: readonly PullRequestPoint[];
+  onJump: (about: "checks" | "comments") => void;
+}) {
+  const palette = usePalette();
+  // The byline's chip already says Draft.
+  const shown = points.filter((point) => point.about !== "draft").slice(0, POINTS_SHOWN);
+  if (shown.length === 0) return null;
+  return (
+    <View style={local.points}>
+      {shown.map(({ text, tone, about }) => (
+        <Tappable
+          key={text}
+          accessibilityRole="button"
+          accessibilityLabel={text}
+          accessibilityHint={`Goes to the ${about}`}
+          onPress={() => (about === "draft" ? undefined : onJump(about))}
+          hitSlop={{ top: 8, bottom: 8 }}
+          focusRadius={radius.sm}
+          style={({ pressed }) => [local.point, pressed ? { opacity: 0.6 } : null]}
+        >
+          <Text style={[local.pointText, { color: palette.tones[tone].ink }]}>{text}</Text>
+          <Icon name="chevronDown" size={13} color={palette.dim} />
+        </Tappable>
+      ))}
+    </View>
+  );
+}
+
 function Description({ body }: { body: string | undefined }) {
   const palette = usePalette();
   const chatText = useChatText();
@@ -333,25 +410,8 @@ const CHECK_TONE: Record<PullRequestCheck["state"], Tone> = {
   skipped: "neutral",
 };
 
-/** The desktop's words for the checks box head: what failed or runs first, else what passed. */
-function checksHead(checks: readonly PullRequestCheck[]): { text: string; tone: Tone; icon: IconName } {
-  const failed = checks.filter((check) => check.state === "failed").length;
-  const pending = checks.filter((check) => check.state === "pending").length;
-  const passed = checks.filter((check) => check.state === "passed").length;
-  if (failed > 0) return { text: `${failed} check${failed === 1 ? "" : "s"} failed`, tone: "red", icon: "alert" };
-  if (pending > 0) {
-    return { text: `${pending} check${pending === 1 ? "" : "s"} running`, tone: "amber", icon: "loader" };
-  }
-  if (passed === 0) return { text: "No checks ran", tone: "neutral", icon: "x" };
-  const skipped = checks.length - passed;
-  return {
-    text: skipped > 0 ? `${passed} passed, ${skipped} skipped` : `${passed} check${passed === 1 ? "" : "s"} passed`,
-    tone: "green",
-    icon: "check",
-  };
-}
-
-function ChecksBox({
+/** Failed and running checks as rows. The ones that are over and fine fold into one. */
+function Checks({
   checks,
   worktreeId,
   canReadLogs,
@@ -361,42 +421,56 @@ function ChecksBox({
   canReadLogs: boolean;
 }) {
   const palette = usePalette();
-  const [open, setOpen] = useState(true);
-  const head = checksHead(checks);
-  const passed = checks.filter((check) => check.state === "passed").length;
-  const ink = palette.tones[head.tone].ink;
+  const [open, setOpen] = useState(false);
+  const sorted = sortedChecks(checks);
+  const active = sorted.filter((check) => check.state === "failed" || check.state === "pending");
+  const settled = sorted.slice(active.length);
+  const passed = checksSummary({ checks: [...checks] })?.passed ?? 0;
+  const skipped = settled.length - passed;
+  const settledText = [passed > 0 ? `${passed} passed` : undefined, skipped > 0 ? `${skipped} skipped` : undefined]
+    .filter(Boolean)
+    .join(", ");
+  const row = (check: PullRequestCheck, index: number) => (
+    <CheckRow
+      key={`${check.workflow ?? ""}/${check.name}/${index}`}
+      check={check}
+      worktreeId={worktreeId}
+      canReadLog={canReadLogs && check.state === "failed" && check.url !== undefined}
+    />
+  );
   return (
-    <View style={[local.box, { borderColor: palette.border }]}>
-      <Tappable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`Checks, ${head.text}, ${passed} of ${checks.length} passed`}
-        onPress={() => setOpen((value) => !value)}
-        focusRadius={radius.md}
-        style={({ pressed }) => [local.boxHead, pressed ? { backgroundColor: palette.raised } : null]}
-      >
-        <Icon name={head.icon} size={15} color={ink} strokeWidth={2} />
-        <Text style={[local.boxTitle, { color: palette.text }]} numberOfLines={1}>
-          {head.text}
+    <View style={local.section}>
+      <View style={local.sectionHead}>
+        <Text accessibilityRole="header" style={[local.sectionTitle, { color: palette.muted }]}>
+          Checks
         </Text>
-        <View style={[local.count, { backgroundColor: palette.tones[head.tone].soft }]}>
-          <Text style={[local.countText, { color: ink }]}>{`${passed}/${checks.length}`}</Text>
-        </View>
-        <Icon name={open ? "chevronUp" : "chevronDown"} size={14} color={palette.dim} />
-      </Tappable>
-      {open ? (
-        <View style={[local.boxList, { borderColor: palette.border }]}>
-          {sortedChecks(checks).map((check, index) => (
-            <CheckRow
-              // biome-ignore lint/suspicious/noArrayIndexKey: two checks can share a name across workflows.
-              key={`${check.workflow ?? ""}/${check.name}/${index}`}
-              check={check}
-              worktreeId={worktreeId}
-              canReadLog={canReadLogs && check.state === "failed" && check.url !== undefined}
+        {active.length > 0 ? (
+          <Text style={[local.caption, { color: palette.dim }]}>{`${passed} of ${checks.length} passed`}</Text>
+        ) : null}
+      </View>
+      <View style={[local.box, local.boxList, { borderColor: palette.border }]}>
+        {active.map(row)}
+        {settled.length > 1 ? (
+          <Tappable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: open }}
+            accessibilityLabel={settledText}
+            onPress={() => setOpen((value) => !value)}
+            focusRadius={radius.sm}
+            style={({ pressed }) => [local.check, pressed ? { backgroundColor: palette.raised } : null]}
+          >
+            <Icon
+              name={passed > 0 ? "check" : "x"}
+              size={14}
+              color={palette.tones[passed > 0 ? "green" : "neutral"].ink}
+              strokeWidth={2}
             />
-          ))}
-        </View>
-      ) : null}
+            <Text style={[local.checkName, { color: palette.text }]}>{settledText}</Text>
+            <Icon name={open ? "chevronUp" : "chevronDown"} size={13} color={palette.dim} />
+          </Tappable>
+        ) : null}
+        {open || settled.length === 1 ? settled.map(row) : null}
+      </View>
     </View>
   );
 }
@@ -488,31 +562,16 @@ const REVIEW_STATE: Record<PullRequestReviewSummary["state"], { label: string; t
   COMMENTED: { label: "Commented", tone: "neutral" },
 };
 
-function Comments({ pullRequest, comments }: { pullRequest: PullRequestInfo; comments: CommentsRead | undefined }) {
+function Comments({ comments }: { comments: CommentsRead | undefined }) {
   const palette = usePalette();
   const loaded = comments?.kind === "loaded" ? comments.comments : undefined;
   const reviews = loaded?.reviews ?? [];
   const threads = loaded?.threads ?? [];
-  const decision =
-    pullRequest.reviewDecision === "APPROVED"
-      ? REVIEW_STATE.APPROVED
-      : pullRequest.reviewDecision === "CHANGES_REQUESTED"
-        ? REVIEW_STATE.CHANGES_REQUESTED
-        : pullRequest.reviewDecision === "REVIEW_REQUIRED"
-          ? { label: "Review required", tone: "neutral" as const }
-          : undefined;
   return (
     <View style={local.section}>
-      <View style={local.sectionHead}>
-        <Text accessibilityRole="header" style={[local.sectionTitle, { color: palette.muted }]}>
-          Comments
-        </Text>
-        {decision ? (
-          <View style={[local.state, { backgroundColor: palette.tones[decision.tone].soft }]}>
-            <Text style={[local.stateText, { color: palette.tones[decision.tone].ink }]}>{decision.label}</Text>
-          </View>
-        ) : null}
-      </View>
+      <Text accessibilityRole="header" style={[local.sectionTitle, { color: palette.muted }]}>
+        Comments
+      </Text>
       {comments === undefined ? (
         <View style={local.logBusy}>
           <ActivityIndicator size="small" color={palette.muted} />
@@ -560,7 +619,7 @@ function ThreadCard({ thread }: { thread: PullRequestReviewThread }) {
   const hunk = thread.diffHunk?.split("\n").slice(-4) ?? [];
   return (
     <View style={[local.box, { borderColor: palette.border }]}>
-      <View style={[local.threadHead, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+      <View style={local.threadHead}>
         <Icon name="file" size={13} color={palette.muted} />
         <Text style={[local.path, { color: palette.muted }]} numberOfLines={1}>
           {where}
@@ -571,7 +630,8 @@ function ThreadCard({ thread }: { thread: PullRequestReviewThread }) {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          style={[local.hunk, { backgroundColor: palette.well, borderColor: palette.border }]}
+          style={local.hunk}
+          contentContainerStyle={local.hunkLines}
         >
           <View>
             {hunk.map((line, index) => (
@@ -598,10 +658,7 @@ function ThreadCard({ thread }: { thread: PullRequestReviewThread }) {
       {thread.comments.map((comment, index) => (
         <View
           key={comment.id ?? `${comment.author}${index}`}
-          style={[
-            local.comment,
-            index > 0 ? { borderTopColor: palette.separator, borderTopWidth: StyleSheet.hairlineWidth } : null,
-          ]}
+          style={[local.comment, { borderTopColor: palette.separator, borderTopWidth: StyleSheet.hairlineWidth }]}
         >
           <View style={local.cardHead}>
             <Avatar login={comment.author} />
@@ -724,16 +781,15 @@ const local = StyleSheet.create({
   section: { gap: space.sm + 2 },
   sectionHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
   sectionTitle: { ...type.meta, fontWeight: "600", flex: 1 },
+  points: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg, rowGap: space.sm },
+  point: { flexDirection: "row", alignItems: "center", gap: 4 },
+  pointText: { ...type.footnote, fontWeight: "600" },
   note: { ...type.footnote },
   footnote: { ...type.caption, textAlign: "center" },
   caption: { ...type.caption },
   folded: { maxHeight: 240, overflow: "hidden" },
   box: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, overflow: "hidden" },
-  boxHead: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, paddingHorizontal: space.md },
-  boxTitle: { ...type.footnote, fontWeight: "600", flex: 1 },
-  count: { paddingHorizontal: 7, borderRadius: 999 },
-  countText: { fontSize: 11, lineHeight: 18, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  boxList: { borderTopWidth: StyleSheet.hairlineWidth, padding: 2 },
+  boxList: { padding: 2 },
   check: {
     flexDirection: "row",
     alignItems: "center",
@@ -762,19 +818,13 @@ const local = StyleSheet.create({
     alignItems: "center",
     gap: space.sm,
     paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingTop: space.md,
+    paddingBottom: space.sm,
   },
   author: { ...type.footnote, fontWeight: "600", flex: 1 },
   path: { fontFamily: mono, fontSize: 12, flex: 1 },
-  hunk: {
-    margin: space.md,
-    marginBottom: 0,
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: space.sm,
-    flexGrow: 0,
-  },
+  hunk: { flexGrow: 0 },
+  hunkLines: { paddingHorizontal: space.md, paddingBottom: space.md },
   hunkLine: { fontFamily: mono, fontSize: 11.5, lineHeight: 16 },
   comment: { gap: space.sm, padding: space.md },
   authorChip: { flexDirection: "row", alignItems: "center", gap: 5 },

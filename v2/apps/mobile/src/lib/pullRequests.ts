@@ -10,7 +10,7 @@ import type {
 } from "@zli-v2/contracts";
 
 import type { RemoteLink } from "./link.js";
-import type { StatusView } from "./views.js";
+import type { StatusView, Tone } from "./views.js";
 
 /** Worktrees that can have a pull request: ready, with Git, and on a branch. */
 export function pullRequestWorktrees(projection: RuntimeProjection | undefined): WorktreeProjection[] {
@@ -50,6 +50,36 @@ export function checksLine(checks: ChecksSummary | undefined): string | undefine
   if (checks.failed > 0) return `${checks.failed} of ${checks.total} checks failed`;
   if (checks.pending > 0) return `${checks.pending} of ${checks.total} checks running`;
   return `${checks.total} ${checks.total === 1 ? "check" : "checks"} passed`;
+}
+
+/** One thing about an open pull request, and the part of its page that says more. */
+export type PullRequestPoint = { text: string; tone: Tone; about: "checks" | "comments" | "draft" };
+
+/** Two fit on a phone's line. */
+export const POINTS_SHOWN = 2;
+
+/** What an open pull request waits for, most pressing first, or how far it got when nothing holds it up. */
+export function pullRequestPoints(pullRequest: PullRequestInfo): PullRequestPoint[] {
+  if (pullRequest.state !== "OPEN") return [];
+  const checks = checksSummary(pullRequest);
+  const many = (count: number) => `${count} ${count === 1 ? "check" : "checks"}`;
+  const points: PullRequestPoint[] = [];
+  if (checks && checks.failed > 0) points.push({ text: `${many(checks.failed)} failed`, tone: "red", about: "checks" });
+  if (pullRequest.reviewDecision === "CHANGES_REQUESTED") {
+    points.push({ text: "Changes requested", tone: "amber", about: "comments" });
+  }
+  if (pullRequest.isDraft) points.push({ text: "Draft", tone: "neutral", about: "draft" });
+  if (checks && checks.pending > 0) {
+    points.push({ text: `${many(checks.pending)} running`, tone: "amber", about: "checks" });
+  }
+  if (pullRequest.reviewDecision === "APPROVED") points.push({ text: "Approved", tone: "green", about: "comments" });
+  if (pullRequest.reviewDecision === "REVIEW_REQUIRED") {
+    points.push({ text: "Review required", tone: "neutral", about: "comments" });
+  }
+  if (checks && checks.passed > 0 && checks.failed + checks.pending === 0) {
+    points.push({ text: "Checks passed", tone: "neutral", about: "checks" });
+  }
+  return points;
 }
 
 export type PullRequestRead = { kind: "loaded"; status: PullRequestStatusResult } | { kind: "failed"; message: string };

@@ -89,6 +89,7 @@ export function Button({
   accessibilityLabel,
   accessibilityHint,
   grow = false,
+  raised = false,
 }: {
   label: string;
   onPress: () => void;
@@ -104,9 +105,13 @@ export function Button({
   accessibilityLabel?: string;
   accessibilityHint?: string;
   grow?: boolean;
+  /** Sits on a `raised` card, whose color would hide a grey button. */
+  raised?: boolean;
 }) {
   const palette = usePalette();
-  const colors = buttonColors(palette, variant);
+  const base = buttonColors(palette, variant);
+  const colors =
+    raised && base.fill === palette.raised ? { ...base, fill: palette.overlay, pressed: palette.well } : base;
   const inactive = disabled || busy;
   return (
     <Tappable
@@ -725,6 +730,17 @@ function followMotion(listener: () => void): () => void {
 
 export function useReducedMotion(): boolean {
   return useSyncExternalStore(followMotion, () => reducedMotion);
+}
+
+/** Whether a screen reader is on, so controls behind a long press can show as buttons instead. */
+export function useScreenReader(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    void AccessibilityInfo.isScreenReaderEnabled().then(setOn);
+    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setOn);
+    return () => subscription.remove();
+  }, []);
+  return on;
 }
 
 /**

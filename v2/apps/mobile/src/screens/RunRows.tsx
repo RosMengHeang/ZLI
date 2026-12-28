@@ -38,8 +38,6 @@ const spoken = (group: PhoneRunGroup, asking: readonly number[]) =>
     .map((run) => `run ${run.number}, ${run.agent}, ${runStatus(run.state, asking.includes(run.number)).label}`)
     .join(", ");
 
-const NONE: readonly number[] = [];
-
 /** A chat's best-of runs in one line under it. */
 export function RunsRow({ item }: { item: RunsItem }) {
   const navigation = useNavigation();
@@ -71,8 +69,17 @@ export function RunsRow({ item }: { item: RunsItem }) {
   );
 }
 
-/** The runs started from the open chat, as a row of its dock. */
-export function ChatRuns({ group, asking = NONE }: { group: PhoneRunGroup; asking?: readonly number[] }) {
+/** The runs started from the open chat. */
+export function ChatRuns({
+  group,
+  asking,
+  onOpen,
+}: {
+  group: PhoneRunGroup;
+  asking: readonly number[];
+  /** Called just before the comparison opens. */
+  onOpen: () => void;
+}) {
   const navigation = useNavigation();
   const palette = usePalette();
   const { text, ready } = runsLine(group, asking);
@@ -81,13 +88,12 @@ export function ChatRuns({ group, asking = NONE }: { group: PhoneRunGroup; askin
     <Tappable
       accessibilityRole="button"
       accessibilityLabel={`${text}, ${spoken(group, asking)}`}
-      onPress={() => navigation.push({ name: "compareRuns", groupId: group.groupId })}
+      onPress={() => {
+        onOpen();
+        navigation.push({ name: "compareRuns", groupId: group.groupId });
+      }}
       focusRadius={0}
-      style={({ pressed }) => [
-        local.card,
-        { borderColor: palette.border },
-        pressed ? { backgroundColor: palette.raised } : null,
-      ]}
+      style={({ pressed }) => [local.card, pressed ? { backgroundColor: palette.raised } : null]}
     >
       <Text style={[local.text, local.words, { color: ink }]} numberOfLines={1}>
         {text}
@@ -119,7 +125,6 @@ const local = StyleSheet.create({
     alignItems: "center",
     gap: space.sm,
     minHeight: TAP,
-    paddingHorizontal: space.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: space.sm,
   },
 });

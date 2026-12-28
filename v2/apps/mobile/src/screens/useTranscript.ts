@@ -31,7 +31,7 @@ export function useTranscript(
     items,
     liveLabel: liveStepLabel(currentActivity(projection, thread)),
     plan:
-      thread.status === "working"
+      thread.status === "working" || thread.status === "waiting"
         ? currentPlan(projection.activities ?? [], thread.threadId, thread.activeTurnId)
         : undefined,
   };

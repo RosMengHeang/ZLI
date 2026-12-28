@@ -13,7 +13,7 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 import { addUserInteractionListener, createLiveActivity, type LiveActivityEnvironment } from "expo-widgets";
 
-import { agentLink, type LiveAction, type LiveStatus } from "./lib/liveStatus.js";
+import type { LiveAction, LiveStatus } from "./lib/liveStatus.js";
 
 const NAME = "ZliAgents";
 /** iOS suspends the app soon after it leaves the screen, and the activity stops updating with it. */
@@ -61,7 +61,12 @@ const AgentsActivity = (props: ActivityProps, environment: LiveActivityEnvironme
       lines.push(
         <Text
           key="others"
-          modifiers={[font({ size: 13 }), foregroundStyle({ type: "hierarchical", style: "secondary" }), lineLimit(1)]}
+          modifiers={[
+            font({ size: 14 }),
+            foregroundStyle({ type: "hierarchical", style: "secondary" }),
+            // The rest of a list of working agents, a name per line.
+            lineLimit(3),
+          ]}
         >
           {props.others}
         </Text>,
@@ -171,7 +176,7 @@ export async function showActivity(status: LiveStatus, options: { background: bo
     badge: status.badge,
     others: status.others ?? "",
     needsYou: status.needsYou,
-    url: agentLink(status),
+    url: status.url,
     actions: status.actions,
   };
   const staleDate = options.background ? new Date(Date.now() + STALE_AFTER_MS) : undefined;

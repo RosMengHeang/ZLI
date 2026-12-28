@@ -24,6 +24,7 @@ import { NewChatScreen } from "./screens/NewChatScreen.js";
 import { NewGroupScreen } from "./screens/NewGroupScreen.js";
 import { PullRequestScreen } from "./screens/PullRequestScreen.js";
 import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
+import { QuotaScreen } from "./screens/QuotaScreen.js";
 import { SettingsPageScreen } from "./screens/SettingsPages.js";
 import { SettingsScreen } from "./screens/SettingsScreen.js";
 import { SideChatScreen } from "./screens/SideChatScreen.js";
@@ -88,7 +89,7 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
     });
   };
   useNotificationTaps(openTarget);
-  useLiveStatus(openTarget);
+  useLiveStatus(openTarget, () => navigation.tab("home"));
   useEffect(() => {
     void askForNotificationsOnce()
       .catch(() => {})
@@ -282,5 +283,7 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       return <PullRequestScreen key={route.worktreeId} worktreeId={route.worktreeId} />;
     case "usage":
       return <UsageScreen />;
+    case "quota":
+      return <QuotaScreen />;
   }
 }

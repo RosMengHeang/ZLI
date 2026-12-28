@@ -91,6 +91,22 @@ function oneLine(text: string): string {
   return line.length > BODY_LIMIT ? `${line.slice(0, BODY_LIMIT - 1)}…` : line;
 }
 
+/** More than an alert holds, so a long reply is not read whole for its first words. */
+const REPLY_SOURCE = 1_200;
+
+/** A reply without its Markdown marks, which a notification would show as they are typed. */
+function plainReply(text: string): string {
+  return text
+    .slice(0, REPLY_SOURCE)
+    .replace(/^\s*(?:```|~~~).*$/gmu, "")
+    .replace(/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+(?:\s*:?-{2,}:?\s*)?$/gmu, "")
+    .replace(/^\s*(?:#{1,6}|>+|[-*+])\s+(?:\[[ xX]\]\s+)?/gmu, "")
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/gu, "$1")
+    .replace(/(\*\*|~~)(?=\S)(.+?)(?<=\S)\1/gu, "$2")
+    .replace(/(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])/gu, "$1")
+    .replace(/`+([^`\n]+)`+/gu, "$1");
+}
+
 export function branchLine(projection: RuntimeProjection, thread: ThreadProjection): string {
   const branch = projection.worktrees.find((worktree) => worktree.worktreeId === thread.worktreeId)?.branch;
   return branch ? `On ${branch}` : "Open it to see what happened.";
@@ -100,7 +116,7 @@ export function lastReply(projection: RuntimeProjection, thread: ThreadProjectio
   const reply = threadMessages(projection, thread.threadId)
     .filter((message) => message.role === "assistant" && message.text.trim())
     .at(-1);
-  return reply ? oneLine(reply.text) : undefined;
+  return reply ? oneLine(plainReply(reply.text)) || undefined : undefined;
 }
 
 /** What an agent asks for, as a short state and one line, for notifications, the live status, and Home. */

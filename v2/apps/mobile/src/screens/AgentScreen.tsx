@@ -5,6 +5,7 @@ import { Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useLinkSnapshot, useMachine } from "../LinkContext.js";
 import { chatName } from "../lib/chatName.js";
+import { chatStatusLine } from "../lib/chatStatus.js";
 import { addToDraft, chatDraftKey } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
 import { regenerable, regenerateCommand } from "../lib/regenerate.js";
@@ -21,6 +22,7 @@ import {
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
+import { NextFrame } from "../ui/Ask.js";
 import {
   AboveKeyboard,
   Button,
@@ -32,19 +34,19 @@ import {
   SheetOption,
   StatusDot,
 } from "../ui/components.js";
+import { useKeyboardOpen } from "../ui/keyboard.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { PullBadge, pullLabel, useProjectPullRequests, useWorktreePullRequest } from "../ui/PullBadge.js";
 import { useAgentTools } from "./agentTools.js";
 import { ChatLog } from "./ChatLog.js";
+import { ChatStatus } from "./ChatStatus.js";
 import { Composer } from "./Composer.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { Devices } from "./Devices.js";
 import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
-import { PlanRow } from "./PlanCard.js";
-import { RequestCard } from "./RequestCard.js";
-import { RunningRow, useRunning } from "./Running.js";
-import { ChatRuns } from "./RunRows.js";
+import { NextRequest } from "./NextStep.js";
+import { useRunning } from "./Running.js";
 import { SideChatScreen } from "./SideChatScreen.js";
 import { UpNext } from "./UpNext.js";
 import { UsageLimitNotice } from "./UsageLimitNotice.js";
@@ -66,6 +68,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const snapshot = useLinkSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const typing = useKeyboardOpen();
   const projection = snapshot.projection;
   // The chat may have moved to another agent since, here or on the desktop, so the screen follows it.
   const thread = projection && latestThread(projection.threads, openedId);
@@ -75,6 +78,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const [devicesOpen, setDevicesOpen] = useState(false);
   const closeDevices = useCallback(() => setDevicesOpen(false), []);
   const [handing, setHanding] = useState(false);
+  const [answering, setAnswering] = useState(false);
   const regenerating = useRef(false);
   const tools = useAgentTools(threadId, setError);
   const actions = useListActions(setError);
@@ -127,11 +131,18 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const otherPulls = chatPulls.filter(({ url }) => url !== pullRequest?.url);
   const pullCount = (pullRequest ? 1 : 0) + otherPulls.length;
 
-  const runs = (snapshot.runs ?? []).filter(
-    ({ sourceThreadId, sourceSessionId }) =>
-      (sourceThreadId !== undefined && chain.split(" ").includes(sourceThreadId)) ||
-      sourceSessionId === thread.sessionId,
-  );
+  const runs = (snapshot.runs ?? [])
+    .filter(
+      ({ sourceThreadId, sourceSessionId }) =>
+        (sourceThreadId !== undefined && chain.split(" ").includes(sourceThreadId)) ||
+        sourceSessionId === thread.sessionId,
+    )
+    .map((group) => ({
+      group,
+      asking: group.runs
+        .filter((run) => (projection.requests ?? []).some((request) => request.threadId === run.threadId))
+        .map((run) => run.number),
+    }));
 
   const openPulls = () => {
     if (pullCount > 1) setPullsOpen(true);
@@ -165,6 +176,21 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
     regenerating.current = false;
     if (!outcome.ok) setError(outcome.error);
   };
+  const asked = over ? undefined : requests[0]?.request;
+  const inAnswer = asked !== undefined && answering && typing;
+  // What waits on the person goes on the message box; progress sits there only when nothing does.
+  const joined = !asked && !over && chatStatusLine(plan, running, runs) !== undefined;
+  const progress = (
+    <ChatStatus
+      plan={plan}
+      running={running}
+      runs={runs}
+      thread={thread}
+      online={online}
+      joined={joined}
+      asking={asked !== undefined}
+    />
+  );
   const askAside = () => navigation.push({ name: "side", mainId: threadId });
   const canSide = said && !ended && !machine;
   /** For a desktop too old to move a chat itself: the new agent starts without the conversation. */
@@ -202,7 +228,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
     actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
       ...tools,
       ...(online && !machine
-        ? [{ label: "Devices", icon: "smartphone" as const, onPress: () => setDevicesOpen(true) }]
+        ? [{ label: "Devices", icon: "smartphone" as const, tile: true, onPress: () => setDevicesOpen(true) }]
         : []),
       ...(canSide
         ? [
@@ -289,9 +315,6 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
         }
         tail={
           <>
-            {requests.map(({ request }) => (
-              <RequestCard key={request.requestId} request={request} provider={thread.provider} />
-            ))}
             {thread.usageLimit && held ? (
               <UsageLimitNotice thread={thread} limit={thread.usageLimit} online={online} onError={setError} />
             ) : null}
@@ -302,29 +325,9 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
           </>
         }
       />
-      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+      <View style={[local.dock, { paddingBottom: (typing ? 0 : insets.bottom) + space.sm }]}>
         <ConnectionBanner />
-        <View
-          style={
-            plan || running.length > 0 || runs.length > 0
-              ? [local.status, { backgroundColor: palette.surface, borderColor: palette.border }]
-              : local.noStatus
-          }
-        >
-          <View style={local.statusRows}>
-            {plan ? <PlanRow todos={plan} /> : null}
-            <RunningRow entries={running} thread={thread} online={online} />
-            {runs.map((group) => (
-              <ChatRuns
-                key={group.groupId}
-                group={group}
-                asking={group.runs
-                  .filter((run) => (projection.requests ?? []).some((request) => request.threadId === run.threadId))
-                  .map((run) => run.number)}
-              />
-            ))}
-          </View>
-        </View>
+        {joined || asked ? null : progress}
         {error ? <Notice tone="error" message={error} /> : null}
         {over ? (
           <View style={[local.ended, { backgroundColor: palette.surface, borderColor: palette.border }]}>
@@ -346,26 +349,43 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
             )}
           </View>
         ) : (
-          <Composer
-            key={threadId}
-            draftKey={chatDraftKey(thread, projection.threads)}
-            thread={thread}
-            queued={queued}
-            waiting={waiting}
-            movesChats={!machine && snapshot.switches !== undefined}
-            needsContext={needsContext}
-            name={agentName}
-            provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
-            allProviders={projection.providers}
-            hasMessages={said}
-            online={online}
-            running={working}
-            interrupting={interrupting}
-            onInterrupt={interrupt}
-            onSwitchAgent={online && worktree && !machine ? switchAgent : undefined}
-            onError={setError}
-            suggestion={settled ? thread.suggestion : undefined}
-          />
+          <NextFrame tone={asked ? "ask" : joined ? "quiet" : "none"}>
+            {asked ? (
+              <NextRequest
+                request={asked}
+                provider={thread.provider}
+                more={requests.length - 1}
+                folded={typing && !inAnswer}
+                typing={typing}
+                progress={progress}
+                onAnswering={setAnswering}
+              />
+            ) : joined ? (
+              progress
+            ) : null}
+            <View style={inAnswer ? local.hidden : null}>
+              <Composer
+                key={threadId}
+                draftKey={chatDraftKey(thread, projection.threads)}
+                thread={thread}
+                queued={queued}
+                waiting={waiting}
+                movesChats={!machine && snapshot.switches !== undefined}
+                needsContext={needsContext}
+                name={agentName}
+                provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
+                allProviders={projection.providers}
+                hasMessages={said}
+                online={online}
+                running={working}
+                interrupting={interrupting}
+                onInterrupt={interrupt}
+                onSwitchAgent={online && worktree && !machine ? switchAgent : undefined}
+                onError={setError}
+                suggestion={settled ? thread.suggestion : undefined}
+              />
+            </View>
+          </NextFrame>
         )}
       </View>
       {devicesOpen && <Devices close={closeDevices} />}
@@ -413,16 +433,8 @@ const local = StyleSheet.create({
   header: { borderBottomWidth: StyleSheet.hairlineWidth },
   where: { flexDirection: "row", alignItems: "center", gap: 6 },
   branch: { flexShrink: 1, fontFamily: mono, ...type.caption },
-  dock: {
-    paddingHorizontal: space.md,
-    paddingTop: space.xs,
-    gap: space.sm,
-  },
-  status: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
-  // The list of what runs can be open after the last of it ended, so this stays, without the dock's gap.
-  noStatus: { marginBottom: -space.sm },
-  // Every row draws the line above it, and the first one's is cut off by the card.
-  statusRows: { marginTop: -StyleSheet.hairlineWidth },
+  dock: { flexShrink: 1, paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
+  hidden: { display: "none" },
   ended: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, padding: space.lg, gap: space.md },
   endedText: { ...type.footnote },
 });

@@ -1,4 +1,12 @@
-import type { PlanLimitReading, PlanLimitsResult, PlanLimitWindow, UsageRange, UsageReport } from "@zli-v2/contracts";
+import type {
+  Account,
+  AccountListResult,
+  PlanLimitReading,
+  PlanLimitsResult,
+  PlanLimitWindow,
+  UsageRange,
+  UsageReport,
+} from "@zli-v2/contracts";
 
 import type { RemoteLink } from "./link.js";
 import { groupBy } from "./listIndex.js";
@@ -21,6 +29,10 @@ async function read<T>(link: Pick<RemoteLink, "command">, command: Record<string
 
 export function readLimits(link: Pick<RemoteLink, "command">, refresh = false) {
   return read<PlanLimitsResult>(link, { type: "limits.read", ...(refresh ? { refresh: true } : {}) });
+}
+
+export function readAccounts(link: Pick<RemoteLink, "command">) {
+  return read<AccountListResult>(link, { type: "accounts.list" });
 }
 
 export function readUsage(link: Pick<RemoteLink, "command">, range: UsageRange) {
@@ -69,6 +81,16 @@ export function limitTone(usedPercent: number): Tone {
 /** Readings worth a card: signed in, with at least one window or a reason there is none. */
 export function shownReadings(result: PlanLimitsResult | undefined): PlanLimitReading[] {
   return (result?.readings ?? []).filter((reading) => reading.windows.length > 0 || reading.state !== "signed-out");
+}
+
+/** Which login a reading is for, as the desktop names it. An agent with only its usual login needs no name. */
+export function loginName(
+  reading: Pick<PlanLimitReading, "provider" | "accountId">,
+  readings: readonly Pick<PlanLimitReading, "provider">[],
+  accounts: readonly Pick<Account, "id" | "label">[],
+): string | undefined {
+  if (reading.accountId !== "usual") return accounts.find((account) => account.id === reading.accountId)?.label;
+  return readings.filter((other) => other.provider === reading.provider).length > 1 ? "Usual login" : undefined;
 }
 
 export function formatUsd(value: number): string {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  blockGap,
   mentionedMedia,
   type ParsedPieces,
   parseGrowing,
@@ -9,6 +10,21 @@ import {
   plainText,
   previewText,
 } from "./markdown.js";
+
+describe("blockGap", () => {
+  const gaps = (source: string) => {
+    const blocks = parseMarkdown(source);
+    return blocks.map((block, index) => blockGap(blocks[index - 1], block));
+  };
+
+  it("keeps a heading close to its own text and away from what came before", () => {
+    expect(gaps("Intro\n\n## Changes\n\n- one\n- two\n\n## Next\n\nText")).toEqual([0, 22, 8, 22, 8]);
+  });
+
+  it("puts no space above the first block, and the same around a rule on both sides", () => {
+    expect(gaps("## Title\n\nText\n\n---\n\nMore\n\nEnd")).toEqual([0, 8, 16, 16, 12]);
+  });
+});
 
 describe("parseMarkdown", () => {
   it("reads headings, paragraphs, and fenced code", () => {

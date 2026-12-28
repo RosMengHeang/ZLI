@@ -27,7 +27,8 @@ export type Route =
   | { name: "groupNew" }
   | { name: "pulls" }
   | { name: "pull"; worktreeId: string }
-  | { name: "usage" };
+  | { name: "usage" }
+  | { name: "quota" };
 
 /** The pages Settings opens, as the desktop's Settings sections. */
 export type SettingsPage = "appearance" | "chat" | "notifications" | "providers" | "desktop" | "buddies" | "about";

@@ -53,6 +53,7 @@ describe("demo desktop", () => {
       "Update the README",
       "Write the login tests",
       "Review the new tests",
+      "Pricing page layout",
       "Write the changelog",
       "Run 1",
       "Run 2",
@@ -71,13 +72,31 @@ describe("demo desktop", () => {
     link.start();
     await until(() => link.getSnapshot().state.kind === "online");
     await link.command({ type: "thread.respond", threadId: ids.waiting, requestId: "r1", decision: {} });
+    await until(() => liveStatus(link.getSnapshot().projection)?.agent === "Pricing page layout");
+    const asked = link.getSnapshot().projection?.requests?.[0];
+    await link.command({
+      type: "thread.user-input",
+      threadId: asked?.threadId ?? "",
+      requestId: "r2",
+      answers: { layout: "Toggle" },
+    });
     await until(() => (link.getSnapshot().projection?.requests ?? []).length === 0);
-    expect(liveStatus(link.getSnapshot().projection)).toMatchObject({ agent: "Fix the login form", state: "Working" });
+    expect(liveStatus(link.getSnapshot().projection)).toMatchObject({
+      badge: "2 working",
+      detail: "Fix the login form",
+      others: "Pricing page layout",
+    });
 
     await link.command({ type: "thread.stop", threadId: ids.working });
     // The agent it started works on by itself.
-    await until(() => liveStatus(link.getSnapshot().projection)?.agent === "Write the login tests");
+    await until(() => {
+      const status = liveStatus(link.getSnapshot().projection);
+      return status?.count === 2 && [status.detail, status.others].includes("Write the login tests");
+    });
     await link.command({ type: "thread.stop", threadId: "9a000000-0000-4000-8000-000000000001" });
+    // The chat that got its answer went back to work.
+    await until(() => liveStatus(link.getSnapshot().projection)?.agent === "Pricing page layout");
+    await link.command({ type: "thread.stop", threadId: asked?.threadId ?? "" });
     await until(() => liveStatus(link.getSnapshot().projection) === undefined);
     link.pause();
     await link.settled();

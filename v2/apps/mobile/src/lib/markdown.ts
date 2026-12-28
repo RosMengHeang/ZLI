@@ -44,6 +44,24 @@ const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/u;
 const QUOTE = /^\s{0,3}>\s?(.*)$/u;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/u;
 
+/** The room each block keeps above and below it, as the desktop's `.markdown` rules in chat.css set it. */
+const BLOCK_ROOM: Record<Block["kind"], { above: number; below: number }> = {
+  heading: { above: 22, below: 8 },
+  paragraph: { above: 0, below: 12 },
+  image: { above: 0, below: 12 },
+  video: { above: 0, below: 12 },
+  code: { above: 0, below: 10 },
+  list: { above: 0, below: 10 },
+  quote: { above: 0, below: 10 },
+  table: { above: 0, below: 12 },
+  rule: { above: 16, below: 16 },
+};
+
+/** The space between two blocks. The larger side wins, the way margins collapse in the desktop's CSS. */
+export function blockGap(previous: Block | undefined, next: Block): number {
+  return previous ? Math.max(BLOCK_ROOM[previous.kind].below, BLOCK_ROOM[next.kind].above) : 0;
+}
+
 /** Whether a file path or web address names a video the phone can try to play. */
 export function isVideoSource(src: string): boolean {
   return videoMimeType(src.split(/[?#]/u)[0] ?? src) !== undefined;

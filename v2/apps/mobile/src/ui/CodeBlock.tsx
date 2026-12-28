@@ -121,10 +121,10 @@ export const CodeBlock = memo(function CodeBlock({
   }, [colored, folded, palette, plain, text]);
 
   return (
-    <View style={[local.code, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-      <View style={[local.head, { backgroundColor: palette.well, borderColor: palette.separator }]}>
-        <Text style={[local.language, { color: palette.muted }]} accessibilityElementsHidden numberOfLines={1}>
-          {language || "code"}
+    <View style={[local.code, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+      <View style={[local.head, { borderColor: palette.border }]}>
+        <Text style={[local.language, { color: palette.dim }]} accessibilityElementsHidden numberOfLines={1}>
+          {language || "text"}
         </Text>
         <View style={local.tools}>
           {kind ? (
@@ -156,7 +156,7 @@ export const CodeBlock = memo(function CodeBlock({
             bordered={false}
             {...(kind === "svg" ? { document: previewDocument(text) } : {})}
           />
-          <Text style={[local.note, { color: palette.dim, borderTopColor: palette.separator }]}>
+          <Text style={[local.note, { color: palette.dim, borderTopColor: palette.border }]}>
             Scripts and network requests are off in this preview.
           </Text>
         </>
@@ -167,7 +167,11 @@ export const CodeBlock = memo(function CodeBlock({
               selectable
               style={[
                 local.text,
-                { color: palette.syntax.variable, fontSize: size.fontSize - 2, lineHeight: size.lineHeight - 3 },
+                {
+                  color: palette.syntax.variable,
+                  fontSize: size.fontSize - 2,
+                  lineHeight: Math.round((size.fontSize - 2) * 1.6),
+                },
               ]}
             >
               {shown}
@@ -182,7 +186,7 @@ export const CodeBlock = memo(function CodeBlock({
               focusRadius={radius.sm}
               style={({ pressed }) => [
                 local.fold,
-                { borderTopColor: palette.separator, backgroundColor: pressed ? palette.overlay : palette.well },
+                { borderTopColor: palette.border, backgroundColor: pressed ? palette.overlay : "transparent" },
               ]}
             >
               <Text style={[local.copyText, { color: palette.muted }]}>
@@ -198,7 +202,7 @@ export const CodeBlock = memo(function CodeBlock({
 });
 
 const local = StyleSheet.create({
-  code: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  code: { borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   head: {
     flexDirection: "row",
     alignItems: "center",
@@ -206,7 +210,7 @@ const local = StyleSheet.create({
     gap: space.sm,
     paddingLeft: space.md,
     paddingRight: space.xs,
-    paddingVertical: 4,
+    paddingVertical: 1,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   language: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, fontWeight: "500", flexShrink: 1 },

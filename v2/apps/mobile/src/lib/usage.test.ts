@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatTokens, formatUsd, limitTone, windowGroups, windowLabel } from "./usage.js";
+import { formatTokens, formatUsd, limitTone, loginName, windowGroups, windowLabel } from "./usage.js";
 
 describe("usage formatting", () => {
   it("names limit windows the way the desktop does", () => {
@@ -23,6 +23,16 @@ describe("usage formatting", () => {
       ["Droid Core", [300, 43_200]],
     ]);
     expect(windowGroups([])).toEqual([]);
+  });
+
+  it("names the login only when an agent has more than its usual one", () => {
+    const usual = { provider: "codex", accountId: "usual" } as const;
+    const saved = { provider: "codex", accountId: "8d1f" } as const;
+    const accounts = [{ id: "8d1f", label: "Work" }];
+    expect(loginName(usual, [usual, { provider: "droid" }], accounts)).toBeUndefined();
+    expect(loginName(usual, [usual, saved], accounts)).toBe("Usual login");
+    expect(loginName(saved, [saved], accounts)).toBe("Work");
+    expect(loginName(saved, [saved], [])).toBeUndefined();
   });
 
   it("warns as a window fills", () => {

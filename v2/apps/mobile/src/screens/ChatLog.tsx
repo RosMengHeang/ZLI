@@ -1,7 +1,7 @@
 import { elapsedLabel } from "@zli-v2/client-runtime";
 import type { ThreadMessageProjection } from "@zli-v2/contracts";
 import { memo, type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { type AttachedContext, attachedText, splitAttachedContext } from "../lib/attachedContext.js";
 import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
@@ -17,11 +17,11 @@ import {
 import { isSwitchLine } from "../lib/views.js";
 import { mono, radius, space, type, useChatText, usePalette } from "../theme.js";
 import { ChatFiles, PictureGroup } from "../ui/ChatFiles.js";
-import { IconButton, ShimmerText, Tappable } from "../ui/components.js";
+import { Sheet, SheetOption, ShimmerText, Tappable, useScreenReader } from "../ui/components.js";
 import { useCopy } from "../ui/copy.js";
 import { Icon } from "../ui/Icon.js";
 import { CitationContext, SourcesRow } from "../ui/Links.js";
-import { Markdown } from "../ui/Markdown.js";
+import { Markdown, SelectableContext } from "../ui/Markdown.js";
 import { VisualPage } from "../ui/VisualPage.js";
 import { SubAgentsCard } from "./SubAgentsCard.js";
 import { WorkBlock } from "./WorkBlock.js";
@@ -31,6 +31,12 @@ const TURNS_SHOWN = 3;
 /** Past this, a user message clamps with "Show all" so a pasted log does not flood the chat. */
 const LONG_MESSAGE_LINES = 14;
 const LONG_MESSAGE_CHARS = 1_400;
+/** How far up the newest message counts as out of sight. */
+const FAR_UP = 480;
+/** Movement smaller than this does not say which way the person is going. */
+const SCROLL_NOISE = 6;
+
+type Held = { text: string; key: string };
 
 /** A conversation, newest at the bottom: messages, folded work, sub-agents, and whatever `tail` puts after them. */
 export function ChatLog({
@@ -67,7 +73,12 @@ export function ChatLog({
 }) {
   const palette = usePalette();
   const [everything, setEverything] = useState(false);
-  const [scrolledUp, setScrolledUp] = useState(false);
+  // Going back down offers the way to the end. While reading upward it would only cover the text.
+  const [jump, setJump] = useState(false);
+  const lastY = useRef(0);
+  const [held, setHeld] = useState<Held>();
+  const [holding, setHolding] = useState(false);
+  const readsAloud = useScreenReader();
   const list = useRef<FlatList<TranscriptItem>>(null);
   const { copied, copy } = useCopy();
   const folded = useMemo(
@@ -86,6 +97,10 @@ export function ChatLog({
     regenerate: () => handlers.current.onRegenerate?.(),
     edit: (text: string) => handlers.current.onEdit?.(text),
     use: (text: string) => handlers.current.onUse?.(text),
+    hold: (message: Held) => {
+      setHeld(message);
+      setHolding(true);
+    },
   }));
   // The running turn's step line carries the live status, so it is not said twice.
   const lastWork = items.findLast((item) => item.kind === "work");
@@ -157,6 +172,8 @@ export function ChatLog({
             sources={item.message.turnId ? sources.get(item.message.turnId) : undefined}
             onRegenerate={onRegenerate && item.key === lastSaid ? stable.regenerate : undefined}
             onEdit={onEdit ? stable.edit : undefined}
+            onHold={stable.hold}
+            buttons={readsAloud}
           />
         );
     }
@@ -177,22 +194,53 @@ export function ChatLog({
         windowSize={7}
         ListHeaderComponent={foot}
         ListFooterComponent={earlier}
-        onScroll={(event) => setScrolledUp(event.nativeEvent.contentOffset.y > 480)}
+        onScroll={({ nativeEvent: { contentOffset } }) => {
+          const moved = contentOffset.y - lastY.current;
+          if (contentOffset.y <= FAR_UP) setJump(false);
+          else if (Math.abs(moved) > SCROLL_NOISE) setJump(moved < 0);
+          lastY.current = contentOffset.y;
+        }}
         scrollEventThrottle={100}
       />
-      {scrolledUp ? (
-        <View
-          style={[local.jump, { borderColor: palette.border, backgroundColor: palette.surface }]}
-          pointerEvents="box-none"
-        >
-          <IconButton
-            icon="chevronDown"
-            label="Jump to the latest message"
-            variant="plain"
+      {jump || (readsAloud && lastY.current > FAR_UP) ? (
+        <View style={local.jump} pointerEvents="box-none">
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel="Jump to the latest message"
             onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
-          />
+            hitSlop={8}
+            focusRadius={radius.round}
+            style={({ pressed }) => [
+              local.jumpButton,
+              { borderColor: palette.border, backgroundColor: pressed ? palette.overlay : palette.surface },
+            ]}
+          >
+            <Icon name="arrowDown" size={15} color={palette.text} />
+            <Text style={[local.jumpText, { color: palette.text }]}>Latest</Text>
+          </Tappable>
         </View>
       ) : null}
+      <Sheet visible={holding} title="Your message" subtitle={held?.text} onClose={() => setHolding(false)}>
+        <SheetOption
+          icon={copied === held?.key ? "check" : "copy"}
+          label={copied === held?.key ? "Copied" : "Copy"}
+          onPress={() => {
+            if (held) copy(held.text, held.key);
+            setTimeout(() => setHolding(false), 450);
+          }}
+        />
+        {onEdit ? (
+          <SheetOption
+            icon="pencil"
+            label="Edit and send again"
+            description="Puts the words back in the message box"
+            onPress={() => {
+              setHolding(false);
+              if (held) onEdit(held.text);
+            }}
+          />
+        ) : null}
+      </Sheet>
     </View>
   );
 }
@@ -292,6 +340,8 @@ const UserBubble = memo(function UserBubble({
   copied,
   onCopy,
   onEdit,
+  onHold,
+  buttons,
 }: {
   message: ThreadMessageProjection;
   worktreeId: string;
@@ -299,6 +349,9 @@ const UserBubble = memo(function UserBubble({
   copied: boolean;
   onCopy: (text: string, key: string) => void;
   onEdit: ((text: string) => void) | undefined;
+  onHold: (message: Held) => void;
+  /** Shows Copy and Edit under the message, for people who cannot see that it can be held. */
+  buttons: boolean;
 }) {
   const palette = usePalette();
   const chatText = useChatText();
@@ -321,7 +374,16 @@ const UserBubble = memo(function UserBubble({
           {stamp}
         </Text>
       ) : null}
-      <View style={[local.bubble, { backgroundColor: palette.well, borderColor: palette.border }]}>
+      <Pressable
+        accessible={false}
+        disabled={!said}
+        delayLongPress={300}
+        onLongPress={() => onHold({ text: said, key: message.messageId })}
+        style={({ pressed }) => [
+          local.bubble,
+          { backgroundColor: pressed ? palette.raised : palette.well, borderColor: palette.border },
+        ]}
+      >
         {message.steered ? (
           <View style={local.steered}>
             <Icon name="steer" size={12} color={palette.muted} />
@@ -356,7 +418,9 @@ const UserBubble = memo(function UserBubble({
         ) : null}
         {said ? (
           <View style={long && !expanded ? local.clamped : null}>
-            <Markdown text={said} size={chatText} threadId={message.threadId} worktreeId={worktreeId} compactImages />
+            <SelectableContext.Provider value={false}>
+              <Markdown text={said} size={chatText} threadId={message.threadId} worktreeId={worktreeId} compactImages />
+            </SelectableContext.Provider>
           </View>
         ) : null}
         {long ? (
@@ -378,8 +442,8 @@ const UserBubble = memo(function UserBubble({
             ))}
           </View>
         ) : null}
-      </View>
-      {said ? (
+      </Pressable>
+      {said && buttons ? (
         <View style={[local.actions, local.askedActions]}>
           <ReplyAction
             icon={copied ? "check" : "copy"}
@@ -416,6 +480,8 @@ const Message = memo(function Message({
   sources,
   onRegenerate,
   onEdit,
+  onHold,
+  buttons,
 }: {
   message: ThreadMessageProjection;
   worktreeId: string;
@@ -431,6 +497,8 @@ const Message = memo(function Message({
   sources: TurnSources | undefined;
   onRegenerate: (() => void) | undefined;
   onEdit: ((text: string) => void) | undefined;
+  onHold: (message: Held) => void;
+  buttons: boolean;
 }) {
   const palette = usePalette();
   const chatText = useChatText();
@@ -451,6 +519,8 @@ const Message = memo(function Message({
           copied={copied}
           onCopy={onCopy}
           onEdit={onEdit}
+          onHold={onHold}
+          buttons={buttons}
         />
       </PictureGroup>
     );
@@ -567,10 +637,13 @@ const local = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   earlierText: { ...type.footnote, fontWeight: "500" },
-  jump: {
-    position: "absolute",
-    right: space.lg,
-    bottom: space.md,
+  jump: { position: "absolute", left: 0, right: 0, bottom: space.sm, alignItems: "center" },
+  jumpButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs + 1,
+    minHeight: 34,
+    paddingHorizontal: space.md,
     borderRadius: radius.round,
     borderWidth: StyleSheet.hairlineWidth,
     shadowColor: "#000",
@@ -579,6 +652,7 @@ const local = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
   },
+  jumpText: { ...type.meta, fontWeight: "600" },
   compacted: { gap: space.sm },
   divider: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44 },
   line: { flex: 1, height: StyleSheet.hairlineWidth },

@@ -1,12 +1,12 @@
-import type { BuddyQuality } from "@zli-v2/contracts";
+import type { BuddyProjection, BuddyQuality, BuddySettings } from "@zli-v2/contracts";
 import Constants from "expo-constants";
-import { type ReactNode, useState } from "react";
+import { memo, type ReactNode, useCallback, useDeferredValue, useMemo, useState } from "react";
 import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAppLock } from "../AppLock.js";
 import { demoMode } from "../demo.js";
-import { useConnectionLabel, useLink, useQuietSnapshot } from "../LinkContext.js";
+import { useConnectionLabel, useLink } from "../LinkContext.js";
 import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
 import { unpairFromDesktop } from "../lib/pairing.js";
@@ -42,6 +42,7 @@ import {
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { useLinkPart } from "../useLinkPart.js";
 import { NotificationPrivacy } from "./NotificationPrivacy.js";
 
 /** The names the desktop's Appearance settings give its themes. */
@@ -253,9 +254,9 @@ const SAMPLE = "Fixed the double submit. The form now listens to `onSubmit` only
 
 function ChatPage() {
   const palette = usePalette();
-  const snapshot = useQuietSnapshot();
+  const providers = useLinkPart((link) => link.projection?.providers);
   const { prefs, setPref } = usePrefs();
-  const lastProvider = snapshot.projection?.providers?.find((entry) => entry.provider === prefs.newChat.provider);
+  const lastProvider = providers?.find((entry) => entry.provider === prefs.newChat.provider);
   const lastModel = lastProvider
     ? lastProvider.status === "found"
       ? (lastProvider.models?.find((model) => model.id === prefs.newChat.model)?.label ??
@@ -354,14 +355,14 @@ function ChatPage() {
 
 function NotificationsPage() {
   const palette = usePalette();
-  const { pairing } = useQuietSnapshot();
+  const desktopName = useLinkPart((link) => link.pairing.desktopName);
   const [access, ask] = useNotificationAccess();
   const { prefs, setPref } = usePrefs();
   return (
     <>
       <Section
         title="Agent alerts"
-        footer={`Alerts arrive from ${pairing.desktopName} while connected, or by push on supported builds.`}
+        footer={`Alerts arrive from ${desktopName} while connected, or by push on supported builds.`}
       >
         <Row
           leading={<Icon name="bell" size={20} color={palette.text} />}
@@ -423,15 +424,13 @@ function alertsSubtitle(access: NotificationAccess | undefined): string | undefi
 
 function ProvidersPage() {
   const palette = usePalette();
-  const snapshot = useQuietSnapshot();
-  const providers = snapshot.projection?.providers ?? [];
+  const desktopName = useLinkPart((link) => link.pairing.desktopName);
+  const loaded = useLinkPart((link) => link.projection !== undefined);
+  const providers = useLinkPart((link) => link.projection?.providers) ?? [];
   return (
-    <Section
-      title={`On ${snapshot.pairing.desktopName}`}
-      footer="Agents found on the desktop. Install or sign in to them there."
-    >
+    <Section title={`On ${desktopName}`} footer="Agents found on the desktop. Install or sign in to them there.">
       {providers.length === 0 ? (
-        <Row title={snapshot.projection ? "No agents found" : "Waiting for the desktop"} tone="muted" />
+        <Row title={loaded ? "No agents found" : "Waiting for the desktop"} tone="muted" />
       ) : (
         providers.map((provider) => (
           <Row
@@ -461,14 +460,14 @@ function ProvidersPage() {
 function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void> }) {
   const lock = useAppLock();
   const link = useLink();
-  const snapshot = useQuietSnapshot();
-  const connection = useConnectionLabel();
   const palette = usePalette();
   const [forgetting, setForgetting] = useState(false);
-  const { pairing } = snapshot;
+  const pairing = useLinkPart((current) => current.pairing);
+  const stateKind = useLinkPart((current) => current.state.kind);
+  const routeKind = useLinkPart((current) => current.route);
   const address = `${pairing.lastHost ?? pairing.hosts[0] ?? ""}:${pairing.port}`;
-  const route = routeBadge(snapshot.state.kind, snapshot.route);
-  const online = snapshot.state.kind === "online";
+  const route = routeBadge(stateKind, routeKind);
+  const online = stateKind === "online";
 
   const forget = async () => {
     setForgetting(true);
@@ -515,7 +514,7 @@ function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void
     <>
       <Section title="Desktop" footer="Each time the phone connects, it learns the desktop's current addresses.">
         <Value label="Name" value={pairing.desktopName} />
-        <Value label="Status" trailing={<StatusText label={connection} tone={online ? "green" : "neutral"} />} />
+        <Value label="Status" trailing={<ConnectionStatus online={online} />} />
         {online ? null : (
           <Row
             leading={<Icon name="reload" size={20} color={palette.text} />}
@@ -560,6 +559,11 @@ function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void
   );
 }
 
+/** Its own component, because the label counts down every second while the desktop is out of reach. */
+function ConnectionStatus({ online }: { online: boolean }) {
+  return <StatusText label={useConnectionLabel()} tone={online ? "green" : "neutral"} />;
+}
+
 /** Sentence starts for a note about the person, so a first note is one tap away. */
 const ABOUT_STARTERS = ["Call me ", "I work in ", "My time zone is ", "I prefer ", "Never "];
 
@@ -572,36 +576,24 @@ const TEAM_DEFAULTS = { autoStart: false, maxParallel: 3, reviewRounds: 1 };
  */
 function BuddiesPage() {
   const link = useLink();
-  const snapshot = useQuietSnapshot();
   const palette = usePalette();
-  const [note, setNote] = useState("");
-  const [focused, setFocused] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
-  const settings = snapshot.projection?.buddySettings;
+  const settings = useLinkPart((current) => current.projection?.buddySettings);
   const paused = settings?.paused ?? false;
   const quality = settings?.quality ?? "balanced";
   const team = settings?.team ?? TEAM_DEFAULTS;
-  const about = settings?.aboutMe ?? [];
-  const online = snapshot.state.kind === "online";
-  const buddies = new Map((snapshot.projection?.buddies ?? []).map((buddy) => [buddy.buddyId, buddy]));
-  const run = async (command: Record<string, unknown> & { type: string }, fallback: string) => {
-    setError(undefined);
-    const outcome = await sendCommand(link, command, fallback);
-    if (!outcome.ok) setError(outcome.error);
-    return outcome.ok;
-  };
+  const online = useLinkPart((current) => current.state.kind === "online");
+  const run = useCallback<RunCommand>(
+    async (command, fallback) => {
+      setError(undefined);
+      const outcome = await sendCommand(link, command, fallback);
+      if (!outcome.ok) setError(outcome.error);
+      return outcome.ok;
+    },
+    [link],
+  );
   const saveTeam = (change: Partial<typeof TEAM_DEFAULTS>) =>
     void run({ type: "buddies.team", team: { ...team, ...change } }, "The change was not saved.");
-  const add = async () => {
-    const text = note.trim();
-    if (!text) return;
-    setSaving(true);
-    const ok = await run({ type: "buddies.about.add", note: { noteId: newId(), text } }, "The note was not kept.");
-    setSaving(false);
-    if (ok) setNote("");
-  };
-  const canAdd = online && note.trim().length > 0 && !saving;
 
   return (
     <>
@@ -681,32 +673,46 @@ function BuddiesPage() {
         />
       </Section>
 
+      <AboutYou about={settings?.aboutMe ?? NO_NOTES} online={online} run={run} />
+    </>
+  );
+}
+
+type AboutEntry = NonNullable<BuddySettings["aboutMe"]>[number];
+type RunCommand = (command: Record<string, unknown> & { type: string }, fallback: string) => Promise<boolean>;
+
+const NO_NOTES: readonly AboutEntry[] = [];
+
+/** What every buddy knows about the person, and the field that adds to it. */
+function AboutYou({ about, online, run }: { about: readonly AboutEntry[]; online: boolean; run: RunCommand }) {
+  const palette = usePalette();
+  const [note, setNote] = useState("");
+  const [focused, setFocused] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const team = useLinkPart((current) => current.projection?.buddies);
+  const buddies = useMemo(() => new Map((team ?? []).map((buddy) => [buddy.buddyId, buddy])), [team]);
+  const add = async () => {
+    const text = note.trim();
+    if (!text) return;
+    setSaving(true);
+    const ok = await run({ type: "buddies.about.add", note: { noteId: newId(), text } }, "The note was not kept.");
+    setSaving(false);
+    if (ok) setNote("");
+  };
+  const canAdd = online && note.trim().length > 0 && !saving;
+
+  return (
+    <>
       <Section title="About you" footer="Every buddy reads these before a chat or a job.">
-        {about.map((entry) => {
-          const by = entry.by ? buddies.get(entry.by) : undefined;
-          return (
-            <View key={entry.noteId} style={local.aboutRow}>
-              <View style={[local.aboutMark, { backgroundColor: palette.well }]}>
-                {by ? <BuddyFace buddy={by} size={22} body /> : <Icon name="user" size={15} color={palette.muted} />}
-              </View>
-              <View style={local.toggleText}>
-                <Text style={[local.aboutText, { color: palette.text }]}>{entry.text}</Text>
-                <Text style={[local.aboutBy, { color: palette.dim }]}>
-                  {by ? `Learned by ${by.name}` : entry.by ? "Learned by a buddy" : "Written by you"}
-                </Text>
-              </View>
-              <IconButton
-                icon="x"
-                label={`Forget: ${entry.text}`}
-                variant="plain"
-                disabled={!online}
-                onPress={() =>
-                  void run({ type: "buddies.about.remove", noteId: entry.noteId }, "The note was not removed.")
-                }
-              />
-            </View>
-          );
-        })}
+        {about.map((entry) => (
+          <AboutNote
+            key={entry.noteId}
+            entry={entry}
+            by={entry.by ? buddies.get(entry.by) : undefined}
+            online={online}
+            run={run}
+          />
+        ))}
         <View style={[local.aboutInput, focused ? { backgroundColor: palette.raised } : null]}>
           <View style={[local.aboutMark, { backgroundColor: palette.well }]}>
             <Icon name="plus" size={15} color={palette.muted} />
@@ -761,6 +767,49 @@ function BuddiesPage() {
     </>
   );
 }
+
+/** Memoized: a buddy's body is over a hundred shapes, and typing a note would draw every row's again. */
+const AboutNote = memo(function AboutNote({
+  entry,
+  by,
+  online,
+  run,
+}: {
+  entry: AboutEntry;
+  by: BuddyProjection | undefined;
+  online: boolean;
+  run: RunCommand;
+}) {
+  const palette = usePalette();
+  // The bodies come right after the page's first draw, in a space of their size, so they do not hold up opening it.
+  const drawn = useDeferredValue(true, false);
+  return (
+    <View style={local.aboutRow}>
+      <View style={[local.aboutMark, { backgroundColor: palette.well }]}>
+        {by ? (
+          drawn ? (
+            <BuddyFace buddy={by} size={22} body />
+          ) : null
+        ) : (
+          <Icon name="user" size={15} color={palette.muted} />
+        )}
+      </View>
+      <View style={local.toggleText}>
+        <Text style={[local.aboutText, { color: palette.text }]}>{entry.text}</Text>
+        <Text style={[local.aboutBy, { color: palette.dim }]}>
+          {by ? `Learned by ${by.name}` : entry.by ? "Learned by a buddy" : "Written by you"}
+        </Text>
+      </View>
+      <IconButton
+        icon="x"
+        label={`Forget: ${entry.text}`}
+        variant="plain"
+        disabled={!online}
+        onPress={() => void run({ type: "buddies.about.remove", noteId: entry.noteId }, "The note was not removed.")}
+      />
+    </View>
+  );
+});
 
 /** A number picked with - and +, shown between them, for small counts like jobs at once. */
 function Stepper({
@@ -825,14 +874,14 @@ function Stepper({
 /** What this app is and which build it is. */
 function AboutPage() {
   const palette = usePalette();
-  const { pairing } = useQuietSnapshot();
+  const desktopName = useLinkPart((link) => link.pairing.desktopName);
   const version = Constants.expoConfig?.version ?? "unknown";
   return (
     <>
       <View style={local.aboutHero}>
         <Text style={[local.aboutName, { color: palette.text }]}>ZLI Remote</Text>
         <Text style={[local.hint, { color: palette.muted }]}>
-          {`The phone side of ZLI. Agents and buddies run on ${pairing.desktopName}; this follows and steers them.`}
+          {`The phone side of ZLI. Agents and buddies run on ${desktopName}; this follows and steers them.`}
         </Text>
       </View>
       <Section>

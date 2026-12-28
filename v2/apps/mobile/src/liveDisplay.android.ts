@@ -1,6 +1,6 @@
 import { NativeModule, requireOptionalNativeModule } from "expo";
 
-import { agentLink, type LiveAction, type LiveDisplay } from "./lib/liveStatus.js";
+import type { LiveAction, LiveDisplay } from "./lib/liveStatus.js";
 
 type NativeStatus = {
   agent: string;
@@ -37,7 +37,7 @@ export const liveDisplay: LiveDisplay = {
       badge: status.badge,
       ...(status.others ? { others: status.others } : {}),
       needsYou: status.needsYou,
-      url: agentLink(status),
+      url: status.url,
       // Android only lets a tap on the notification itself open the app, which it does.
       actions: status.actions.filter((action) => action.kind !== "open"),
     });

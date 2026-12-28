@@ -533,6 +533,10 @@ const DEMO_CHECK_LOG = `  ✓ shows an error for a wrong password (812ms)
 
 1 failed, 11 passed (14.2s)`;
 
+const PRICING_WORKTREE = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c91";
+const PRICING_CHAT = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f90";
+const PRICING_TURN = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f91";
+
 function demoPullRequestStatus(worktreeId: string | undefined) {
   if (worktreeId === ids.feature) {
     return {
@@ -842,6 +846,42 @@ export function demoProjection(): RuntimeProjection {
   };
   return RuntimeProjection.parse({
     ...base,
+    worktrees: [
+      ...base.worktrees,
+      ...[{ worktreeId: PRICING_WORKTREE, branch: "feat/pricing" }].map((worktree) => ({
+        ...worktree,
+        projectId: ids.project,
+        path: `/home/dev/app-worktrees/${worktree.branch.replace("/", "-")}`,
+        status: "ready",
+      })),
+    ],
+    requests: [
+      ...(base.requests ?? []).map((request) => ({
+        ...request,
+        payload: {
+          toolName: "Bash",
+          input: { command: "rm -rf build && npm run build", description: "Delete the old build, then make a new one" },
+        },
+      })),
+      {
+        requestId: "r2",
+        threadId: PRICING_CHAT,
+        kind: "user-input",
+        payload: {
+          questions: [
+            {
+              id: "layout",
+              question: "Which layout should the pricing page use?",
+              isOther: true,
+              options: [
+                { label: "Three columns", description: "All plans side by side" },
+                { label: "Toggle", description: "One plan at a time, monthly or yearly" },
+              ],
+            },
+          ],
+        },
+      },
+    ],
     threads: [
       ...base.threads.map((thread) => ({
         ...thread,
@@ -854,6 +894,15 @@ export function demoProjection(): RuntimeProjection {
           : {}),
       })),
       ...demoHelperThreads(),
+      {
+        threadId: PRICING_CHAT,
+        worktreeId: PRICING_WORKTREE,
+        provider: "claude-code",
+        chatTitle: "Pricing page layout",
+        status: "waiting",
+        activeTurnId: PRICING_TURN,
+        capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
+      },
       {
         threadId: CHANGELOG_CHAT,
         worktreeId: ids.main,
@@ -894,7 +943,25 @@ export function demoProjection(): RuntimeProjection {
         detectedAt: new Date(Date.now() - 3_600_000).toISOString(),
       },
     ],
-    activities: [...demoActivities(), ...changelogActivities()],
+    activities: [
+      ...demoActivities(),
+      ...changelogActivities(),
+      {
+        activityId: "pp1",
+        threadId: PRICING_CHAT,
+        turnId: PRICING_TURN,
+        kind: "tool",
+        title: "Updated the plan",
+        status: "completed",
+        startedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+        todos: [
+          { text: "Read the new plans", status: "completed" },
+          { text: "Pick a layout for the page", status: "in_progress" },
+          { text: "Build the pricing page", status: "pending" },
+          { text: "Check it on a small screen", status: "pending" },
+        ],
+      },
+    ],
     buddies: [
       demoBuddy(buddyIds.nova, "Nova", "sky", 0, {
         title: "Lead",
@@ -1099,6 +1166,13 @@ export function demoProjection(): RuntimeProjection {
         threadId: ids.waiting,
         role: "assistant",
         text: "The build folder only holds generated output, so I can delete it and rebuild.",
+      },
+      { messageId: "p1", threadId: PRICING_CHAT, role: "user", text: "Build the pricing page from the new plans." },
+      {
+        messageId: "p2",
+        threadId: PRICING_CHAT,
+        role: "assistant",
+        text: "The three plans are in `src/plans.ts`. Two layouts fit them, so I need you to pick one.",
       },
       { messageId: "m6", threadId: ids.stopped, role: "user", text: "Update the README install steps." },
       {
@@ -1444,6 +1518,19 @@ function apply(
       };
     case "limits.read":
       return { result: demoLimits() };
+    case "accounts.list":
+      return {
+        result: {
+          accounts: demoLimits()
+            .readings.filter((reading) => reading.accountId !== "usual")
+            .map((reading) => ({
+              id: reading.accountId,
+              provider: reading.provider,
+              label: reading.label,
+              kind: "sign-in",
+            })),
+        },
+      };
     case "usage.read":
       return { result: demoUsage((command as Command & { range?: string }).range ?? "30d") };
     case "review.pr.status":
@@ -1490,10 +1577,16 @@ function apply(
       return { result: { path: command.path, binary: false, patch, truncated: false } };
     }
     case "thread.respond":
+    case "thread.user-input":
       return {
         next: {
           ...projection,
           requests: (projection.requests ?? []).filter((request) => request.requestId !== command.requestId),
+          threads: projection.threads.map((thread) =>
+            thread.threadId === command.threadId && thread.status === "waiting"
+              ? { ...thread, status: thread.activeTurnId ? "working" : "idle" }
+              : thread,
+          ),
         },
       };
     case "thread.stop": {

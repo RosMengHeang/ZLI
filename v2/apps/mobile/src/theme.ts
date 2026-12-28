@@ -2,14 +2,14 @@ import { Platform, useColorScheme } from "react-native";
 
 import { PALETTES, type Palette } from "./lib/palettes.js";
 import { CHAT_TEXT, resolveTheme } from "./lib/prefs.js";
-import { usePrefs } from "./PrefsContext.js";
+import { usePrefs, useThemeChoice } from "./PrefsContext.js";
 
 export type { Palette };
 
 export function usePalette(): Palette {
   const system = useColorScheme();
-  const { prefs } = usePrefs();
-  return PALETTES[resolveTheme(prefs, system === "dark" ? "dark" : "light")];
+  const choice = useThemeChoice();
+  return PALETTES[resolveTheme(choice, system === "dark" ? "dark" : "light")];
 }
 
 /** Body text for chat messages at the size picked in Settings > Chat. */

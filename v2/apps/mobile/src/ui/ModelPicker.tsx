@@ -3,7 +3,7 @@ import { type PermissionMode, permissionProblem } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 
-import { accountTag, type FoundProvider, filterModelOptions, type ProviderAccountOption } from "../lib/models.js";
+import { type FoundProvider, filterModelOptions, type ProviderAccountOption } from "../lib/models.js";
 import { PERMISSIONS, permissionColor, permissionOption } from "../lib/permissions.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
 import { Button, Sheet, Tappable } from "./components.js";
@@ -25,8 +25,6 @@ type AccountTile = {
   displayName: string;
   accountId: string | undefined;
   accountLabel: string | undefined;
-  /** Two-letter badge tucked on the bottom-right corner of the provider logo when a provider has 2+ accounts. */
-  tag: string | undefined;
   plan: string | undefined;
   models: FoundProvider["models"];
 };
@@ -35,7 +33,7 @@ type SubView = "models" | "reasoning" | "permissions";
 
 /**
  * Minimalist, high-scale Agent & Model picker built for 10+ accounts and 80+ models per provider:
- * - One calm horizontal row of squircle logo tiles with desktop-style bottom-right 2-letter badges.
+ * - One calm horizontal row of squircle logo tiles, each named under it by its account, else its agent.
  * - Instant search bar right above a virtualized FlatList so 80+ models filter and scroll at 60fps.
  * - Clean 1-line footer for Reasoning and Permissions that opens dedicated labeled controls on demand.
  */
@@ -98,7 +96,6 @@ export function ModelPicker({
             displayName: candidate.displayName,
             accountId: acc.accountId,
             accountLabel: acc.label,
-            tag: accountTag(acc.label),
             plan: acc.plan,
             models: candidate.models,
           });
@@ -111,7 +108,6 @@ export function ModelPicker({
           displayName: candidate.displayName,
           accountId: only?.accountId,
           accountLabel: only && only.label !== "Default" ? only.label : undefined,
-          tag: only && only.label !== "Default" ? accountTag(only.label) : undefined,
           plan: only?.plan,
           models: candidate.models,
         });
@@ -323,37 +319,36 @@ export function ModelPicker({
                         if (searching) setQuery("");
                       }}
                       focusRadius={14}
-                      style={({ pressed }) => [
-                        local.logoTile,
-                        {
-                          backgroundColor: on ? palette.surface : pressed ? palette.overlay : palette.well,
-                          borderColor: on ? palette.accent : isCurrent ? palette.borderStrong : "transparent",
-                          borderWidth: on ? 1.5 : 1,
-                        },
-                      ]}
+                      style={local.tile}
                     >
-                      <ProviderMark provider={tile.provider} size={20} color={palette.text} />
-                      {tile.tag ? (
-                        <View
-                          style={[
-                            local.cornerTag,
-                            {
-                              backgroundColor: on ? palette.primary : palette.surface,
-                              borderColor: on ? palette.surface : palette.border,
-                            },
-                          ]}
-                        >
-                          <Text style={[local.cornerTagText, { color: on ? palette.primaryInk : palette.text }]}>
-                            {tile.tag}
+                      {({ pressed }) => (
+                        <>
+                          <View
+                            style={[
+                              local.logoTile,
+                              {
+                                backgroundColor: on ? palette.surface : pressed ? palette.overlay : palette.well,
+                                borderColor: on ? palette.accent : isCurrent ? palette.borderStrong : "transparent",
+                                borderWidth: on ? 1.5 : 1,
+                              },
+                            ]}
+                          >
+                            <ProviderMark provider={tile.provider} size={20} color={palette.text} />
+                          </View>
+                          <Text
+                            style={[local.tileName, { color: on ? palette.text : palette.muted }]}
+                            numberOfLines={1}
+                          >
+                            {tile.accountLabel ?? tile.displayName}
                           </Text>
-                        </View>
-                      ) : null}
+                        </>
+                      )}
                     </Tappable>
                   );
                 })}
               </ScrollView>
 
-              {active && !searching ? (
+              {active && !searching && (active.accountLabel || active.plan) ? (
                 <View style={local.activeLine}>
                   <Text style={[local.activeName, { color: palette.muted }]} numberOfLines={1}>
                     {active.accountLabel ? `${active.displayName} · ${active.accountLabel}` : active.displayName}
@@ -550,32 +545,15 @@ const local = StyleSheet.create({
   },
   doneText: { ...type.meta, fontWeight: "600" },
   stripWrap: { paddingBottom: space.xs + 2, gap: 6 },
-  strip: { paddingHorizontal: space.md, paddingTop: 2, paddingBottom: 4, gap: 10 },
+  strip: { paddingHorizontal: space.md, paddingTop: 2, paddingBottom: 4, gap: 2 },
+  tile: { width: 74, alignItems: "center", gap: space.xs },
+  tileName: { ...type.caption, fontWeight: "500", maxWidth: "100%" },
   logoTile: {
-    position: "relative",
     width: 44,
     height: 44,
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
-  },
-  cornerTag: {
-    position: "absolute",
-    right: -4,
-    bottom: -4,
-    minWidth: 20,
-    height: 15,
-    paddingHorizontal: 3.5,
-    borderRadius: 7.5,
-    borderWidth: 1.5,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cornerTagText: {
-    fontSize: 8.5,
-    lineHeight: 10,
-    fontWeight: "800",
-    letterSpacing: 0.2,
   },
   activeLine: {
     flexDirection: "row",

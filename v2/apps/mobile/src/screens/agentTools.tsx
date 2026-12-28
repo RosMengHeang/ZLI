@@ -136,7 +136,9 @@ function agentTools(reach: Reach, threadId: string): ToolAction[] {
           {
             label: "Changes",
             icon: "diff" as const,
+            tile: true,
             description: totals ? spokenTotals(totals) : `On ${worktree.branch}`,
+            ...(totals && totals.files > 0 ? { note: spokenTotals(totals) } : {}),
             onPress: quick.changes.onPress,
           },
         ]
@@ -146,6 +148,7 @@ function agentTools(reach: Reach, threadId: string): ToolAction[] {
           {
             label: "Terminal",
             icon: "terminal" as const,
+            tile: true,
             description: shell ? `${shell.title || "Shell"} is running` : "Start a shell in this worktree",
             onPress: quick.terminal.onPress,
           },
@@ -156,6 +159,7 @@ function agentTools(reach: Reach, threadId: string): ToolAction[] {
           {
             label: "Browser",
             icon: "monitor" as const,
+            tile: true,
             description: "View desktop browser tabs or open localhost on this device",
             onPress: quick.browser.onPress,
           },

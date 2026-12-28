@@ -12,8 +12,8 @@ import { useLink, useMachine } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { activitiesOf } from "../lib/listIndex.js";
 import { useNavigation } from "../navigation.js";
-import { mono, space, TAP, type, usePalette } from "../theme.js";
-import { Button, Sheet, StatusDot, Tappable } from "../ui/components.js";
+import { mono, space, type, usePalette } from "../theme.js";
+import { Button } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 
 /** The agent's own servers are found by looking at the desktop's processes, so they are asked for, not pushed. */
@@ -71,57 +71,8 @@ export function useRunning(
   });
 }
 
-/** How many things run, on one line above the composer. A tap lists them with Stop and Open. */
-export function RunningRow({
-  entries,
-  thread,
-  online,
-}: {
-  entries: readonly RunningEntry[];
-  thread: ThreadProjection;
-  online: boolean;
-}) {
-  const palette = usePalette();
-  const [open, setOpen] = useState(false);
-  const first = entries[0];
-  if (!first && !open) return null;
-  return (
-    <>
-      {first ? (
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={`${entries.length} running, ${first.name}`}
-          accessibilityHint="Lists what runs on the desktop, to open or stop it"
-          onPress={() => setOpen(true)}
-          focusRadius={0}
-          style={({ pressed }) => [
-            local.card,
-            { borderColor: palette.border },
-            pressed ? { backgroundColor: palette.raised } : null,
-          ]}
-        >
-          <StatusDot tone="green" />
-          <Text style={[local.count, { color: palette.muted }]}>{`${entries.length} running`}</Text>
-          <Text style={[local.name, { color: palette.text }]} numberOfLines={1}>
-            {first.name}
-          </Text>
-          <Icon name="chevronUp" size={15} color={palette.dim} />
-        </Tappable>
-      ) : null}
-      <Sheet visible={open} title="Running on the desktop" onClose={() => setOpen(false)}>
-        {first ? (
-          entries.map((entry) => (
-            <Entry key={entry.id} entry={entry} thread={thread} online={online} close={() => setOpen(false)} />
-          ))
-        ) : (
-          <Text style={[local.none, { color: palette.muted }]}>Nothing is running now.</Text>
-        )}
-      </Sheet>
-    </>
-  );
-}
-
-function Entry({
+/** One thing that runs, with Stop and Open. */
+export function RunningEntryRow({
   entry,
   thread,
   online,
@@ -168,6 +119,7 @@ function Entry({
       <View style={local.actions}>
         {url ? (
           <Button
+            raised
             label="Open"
             disabled={!online}
             onPress={() => {
@@ -182,7 +134,14 @@ function Entry({
           />
         ) : null}
         {canStop(entry) ? (
-          <Button label="Stop" busy={stopping} busyLabel="Stopping" disabled={!online} onPress={() => void stop()} />
+          <Button
+            raised
+            label="Stop"
+            busy={stopping}
+            busyLabel="Stopping"
+            disabled={!online}
+            onPress={() => void stop()}
+          />
         ) : null}
       </View>
     </View>
@@ -190,18 +149,7 @@ function Entry({
 }
 
 const local = StyleSheet.create({
-  card: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-    minHeight: TAP,
-    paddingHorizontal: space.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  count: { ...type.meta, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  name: { ...type.meta, fontFamily: mono, flex: 1, minWidth: 0 },
-  none: { ...type.footnote, paddingHorizontal: space.md, paddingVertical: space.md },
-  entry: { gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm },
+  entry: { gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.md },
   entryHead: { flexDirection: "row", gap: space.md },
   entryText: { flex: 1, minWidth: 0, gap: 1 },
   entryName: { ...type.footnote, fontFamily: mono },

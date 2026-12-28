@@ -217,3 +217,10 @@ export const tide: Palette = {
 };
 
 export const PALETTES: Record<ThemeName, Palette> = { light, dark, midnight, tide };
+
+/** `from` moved toward `to` by `amount`, from 0 to 1. Both are `#rrggbb`. */
+export function mixHex(from: string, to: string, amount: number): string {
+  const channel = (hex: string, at: number) => Number.parseInt(hex.slice(at, at + 2), 16);
+  const mixed = [1, 3, 5].map((at) => Math.round(channel(from, at) + (channel(to, at) - channel(from, at)) * amount));
+  return `#${mixed.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}

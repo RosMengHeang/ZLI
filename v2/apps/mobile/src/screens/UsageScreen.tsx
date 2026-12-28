@@ -1,35 +1,20 @@
-import type { PlanLimitReading, PlanLimitsResult, PlanLimitWindow, UsageRange, UsageReport } from "@zli-v2/contracts";
+import type { UsageRange, UsageReport } from "@zli-v2/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useQuietSnapshot } from "../LinkContext.js";
-import {
-  formatTokens,
-  formatUsd,
-  limitTone,
-  type Read,
-  readLimits,
-  readUsage,
-  shownReadings,
-  totalTokens,
-  windowGroups,
-  windowLabel,
-} from "../lib/usage.js";
-import { formatResetIn } from "../lib/usageLimit.js";
+import { formatTokens, formatUsd, type Read, readUsage, totalTokens } from "../lib/usage.js";
 import { providerName } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
-import { Card, EmptyState, Header, Segmented, StatusText } from "../ui/components.js";
+import { Card, EmptyState, Header, Segmented } from "../ui/components.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
 type Metric = "cost" | "tokens";
 
-/**
- * The desktop's Usage page on the phone: each plan's limits first, since they decide whether an agent can keep
- * working, then tokens and cost from the agents' session logs on the desktop.
- */
+/** The desktop's Usage page on the phone: tokens and cost from the agents' session logs on the desktop. */
 export function UsageScreen() {
   const navigation = useNavigation();
   const link = useLink();
@@ -39,28 +24,24 @@ export function UsageScreen() {
   const online = snapshot.state.kind === "online";
   const [range, setRange] = useState<UsageRange>("30d");
   const [metric, setMetric] = useState<Metric>("cost");
-  const [limits, setLimits] = useState<Read<PlanLimitsResult>>();
   const [usage, setUsage] = useState<Read<UsageReport>>();
   const [reading, setReading] = useState(false);
 
-  const load = useCallback(
-    async (refresh: boolean) => {
-      if (!online) return;
-      setReading(true);
-      const [nextLimits, nextUsage] = await Promise.all([readLimits(link, refresh), readUsage(link, range)]);
-      setLimits(nextLimits);
-      setUsage(nextUsage);
-      setReading(false);
-    },
-    [link, online, range],
-  );
+  const load = useCallback(async () => {
+    if (online) setUsage(await readUsage(link, range));
+  }, [link, online, range]);
 
   useEffect(() => {
-    void load(false);
+    void load();
   }, [load]);
 
+  const pull = async () => {
+    setReading(true);
+    await load();
+    setReading(false);
+  };
+
   const providers = snapshot.projection?.providers;
-  const readings = limits?.kind === "loaded" ? shownReadings(limits.value) : [];
 
   return (
     <View style={[local.screen, { backgroundColor: palette.canvas }]}>
@@ -71,41 +52,18 @@ export function UsageScreen() {
         refreshControl={
           <RefreshControl
             refreshing={reading}
-            onRefresh={() => void load(true)}
+            onRefresh={() => void pull()}
             tintColor={palette.muted}
             colors={[palette.accent]}
             progressBackgroundColor={palette.raised}
           />
         }
       >
-        <Text accessibilityRole="header" style={[local.heading, { color: palette.muted }]}>
-          Plan limits
-        </Text>
-        {!limits ? (
-          <Text style={[local.note, { color: palette.muted }]}>{online ? "Reading your plans…" : "Offline"}</Text>
-        ) : limits.kind === "failed" ? (
-          <Text style={[local.note, { color: palette.muted }]}>{limits.message}</Text>
-        ) : readings.length === 0 ? (
-          <Text style={[local.note, { color: palette.muted }]}>
-            No plan limits to show. Sign in to an agent on the desktop to see them here.
-          </Text>
-        ) : (
-          readings.map((reading) => (
-            <LimitCard
-              key={`${reading.provider}:${reading.accountId}`}
-              reading={reading}
-              name={providerName(reading.provider, providers)}
-            />
-          ))
-        )}
-
-        <Text accessibilityRole="header" style={[local.heading, { color: palette.muted }]}>
-          Tokens and cost
-        </Text>
         <Segmented<UsageRange>
           label="Range"
           value={range}
           onChange={setRange}
+          compact
           options={[
             { value: "24h", label: "24h" },
             { value: "7d", label: "7d" },
@@ -129,83 +87,6 @@ export function UsageScreen() {
           Cost uses each model's API price, so on a subscription it shows what the same work would cost through the API.
         </Text>
       </ScrollView>
-    </View>
-  );
-}
-
-function LimitCard({ reading, name }: { reading: PlanLimitReading; name: string }) {
-  const palette = usePalette();
-  const now = Date.now();
-  const groups = windowGroups(reading.windows);
-  const freeResets = reading.state === "ok" ? (reading.freeResets?.available ?? 0) : 0;
-  return (
-    <Card>
-      <View style={local.limitHead}>
-        <ProviderMark provider={reading.provider} size={20} color={palette.text} />
-        <Text style={[local.limitName, { color: palette.text }]} numberOfLines={1}>
-          {name}
-        </Text>
-        {reading.plan ? <StatusText label={reading.plan} tone="neutral" /> : null}
-      </View>
-      {reading.state !== "ok" && reading.message ? (
-        <Text style={[local.note, { color: palette.muted }]}>{reading.message}</Text>
-      ) : null}
-      {groups.map((group) => (
-        <View key={group.title ?? "plan"} style={local.windowGroup}>
-          {group.title ? (
-            <Text style={[local.poolTitle, { color: palette.text, borderTopColor: palette.separator }]}>
-              {group.title}
-            </Text>
-          ) : null}
-          <View style={group.title ? local.pool : local.windowGroup}>
-            {group.windows.map((window) => (
-              <LimitWindow
-                key={`${window.durationMinutes ?? ""}:${window.scope ?? ""}:${window.kind ?? ""}`}
-                window={window}
-                pool={group.title}
-                now={now}
-              />
-            ))}
-          </View>
-        </View>
-      ))}
-      {freeResets > 0 ? (
-        <Text style={[local.reset, { color: palette.muted }]}>
-          {`${freeResets === 1 ? "1 free reset" : `${freeResets} free resets`}. Use ${freeResets === 1 ? "it" : "them"} in ZLI on your computer, under Settings, Providers.`}
-        </Text>
-      ) : null}
-    </Card>
-  );
-}
-
-/** One limit's length, how much of it is used, and when it starts over. In a pool the group already names it. */
-function LimitWindow({ window, pool, now }: { window: PlanLimitWindow; pool: string | undefined; now: number }) {
-  const palette = usePalette();
-  const label = windowLabel(pool ? { ...window, scope: undefined } : window);
-  const used = Math.round(window.usedPercent);
-  const resetIn = formatResetIn(window.resetsAt, now);
-  return (
-    <View
-      style={pool ? local.poolWindow : local.window}
-      accessible
-      accessibilityLabel={`${pool ? `${pool}, ` : ""}${label}, ${used}% used${resetIn ? `, resets in ${resetIn}` : ""}`}
-    >
-      <View style={local.windowHead}>
-        <Text style={[local.windowLabel, { color: palette.text }]}>{label}</Text>
-        <Text style={[local.windowValue, { color: palette.text }]}>{`${used}%`}</Text>
-      </View>
-      <View style={[local.track, { backgroundColor: palette.well }]}>
-        <View
-          style={[
-            local.fill,
-            {
-              width: `${Math.max(2, Math.min(100, window.usedPercent))}%`,
-              backgroundColor: palette.tones[limitTone(window.usedPercent)].ink,
-            },
-          ]}
-        />
-      </View>
-      {resetIn ? <Text style={[local.reset, { color: palette.muted }]}>{`Resets in ${resetIn}`}</Text> : null}
     </View>
   );
 }
@@ -377,27 +258,10 @@ function Breakdown({
 const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.md },
-  heading: { ...type.footnote, fontWeight: "600", marginTop: space.sm, paddingHorizontal: space.xs },
   note: { ...type.footnote, paddingHorizontal: space.xs },
   footnote: { ...type.caption, paddingHorizontal: space.xs, marginTop: space.sm },
-  limitHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  limitName: { ...type.headline, fontWeight: "600", flex: 1 },
-  window: { gap: 6 },
-  windowGroup: { gap: space.md },
-  pool: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg, rowGap: space.md },
-  poolWindow: { gap: 6, flexBasis: "42%", flexGrow: 1 },
-  poolTitle: {
-    ...type.meta,
-    fontWeight: "600",
-    paddingTop: space.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  windowHead: { flexDirection: "row", justifyContent: "space-between" },
-  windowLabel: { ...type.meta, fontWeight: "500" },
-  windowValue: { ...type.meta, fontFamily: mono, fontVariant: ["tabular-nums"] },
   track: { height: 8, borderRadius: 4, overflow: "hidden" },
   fill: { height: 8, borderRadius: 4 },
-  reset: { ...type.caption },
   stats: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   stat: {
     flexBasis: "47%",
