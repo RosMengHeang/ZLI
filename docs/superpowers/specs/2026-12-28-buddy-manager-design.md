@@ -55,7 +55,7 @@ only while it is the buddy's current one. When the buddy moves on, it shows up i
 - `thread.start` and `ThreadProjection` get an optional `buddyChat` field: the id of the buddy whose own chat it is.
   `BuddyChatReactor` sets it.
 - `buddyChatRule` uses that field. For chats from before it: the chat is unattended, sits in the buddies' home, and is
-  not the chat of a buddy's job. The name rule goes away.
+  not the chat of a buddy's job. The name rule stays only for chats from before buddies had homes.
 - The desktop sidebar, `AppShell`, the phone's lists and `list_agents` all use this one rule, so Primary stops
   counting its own old chats when asked how many chats there are.
 - Buddy jobs stay listed in Chats, as decided in November.
@@ -82,9 +82,10 @@ only while it is the buddy's current one. When the buddy moves on, it shows up i
 **How the limits hold.** Chat text can contain anything, including instructions from a web page. So the limits do not
 rest on Primary's instructions:
 
-- When ZLI wakes Primary about a chat, that turn runs read-only.
-- In that turn ZLI acts on four markers only: `retry`, `answer`, `pass` and `ask`. Every other marker (job, goal, tell,
-  remember, forget, focus) is ignored, and so is any call to message or start an agent.
+- When ZLI wakes Primary about a chat, it does so in a separate one-off chat that is read-only and has no tools. Text
+  from the watched chat reaches neither Primary's own conversation nor any tool.
+- From that chat ZLI acts on four markers only: `retry`, `answer`, `pass` and `ask`. Every other marker (job, goal,
+  tell, remember, forget, focus) is ignored.
 - The server checks each marker. `retry` needs a failed chat not yet restarted for that failure. `answer` needs an open
   question, never an approval. `pass` needs a follow-up the person set, to the chat they named.
 - What Primary sends to a chat is signed "From Primary, not from the person".
