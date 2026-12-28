@@ -3,8 +3,9 @@ import type { PhoneMachine } from "@zli-v2/remote-protocol";
 import { createContext, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 
-import { demoMode } from "./demo.js";
-import { openDemoSession } from "./lib/demoDesktop.js";
+import { demoMode, demoStates } from "./demo.js";
+import { openDemoDesktop, openDemoSession } from "./lib/demoDesktop.js";
+import { statesDesktop } from "./lib/demoStates.js";
 import { type LinkSnapshot, RemoteLink } from "./lib/link.js";
 import { liveStatus } from "./lib/liveStatus.js";
 import type { StoredPairing } from "./lib/pairingRecord.js";
@@ -13,6 +14,8 @@ import { liveDisplay } from "./liveDisplay.js";
 import { createSocket, newId, random, savePairing } from "./platform.js";
 import { pushRegistration } from "./push.js";
 import { useAppUpdates } from "./useAppUpdates.js";
+
+const openDemo = () => (demoStates ? openDemoDesktop(statesDesktop) : openDemoSession());
 
 const LinkContext = createContext<RemoteLink | undefined>(undefined);
 
@@ -26,7 +29,7 @@ export function LinkProvider({ pairing, children }: { pairing: StoredPairing; ch
         createSocket,
         newId,
         ...(demoMode
-          ? { openSession: openDemoSession }
+          ? { openSession: openDemo }
           : {
               // A failed write only means the next launch tries the older addresses first.
               onPairingChange: (next: StoredPairing) => void savePairing(next).catch(() => {}),
@@ -91,7 +94,7 @@ export function MachineLinkProvider({
         random,
         createSocket,
         newId,
-        ...(demoMode ? { openSession: openDemoSession } : {}),
+        ...(demoMode ? { openSession: openDemo } : {}),
       }),
   );
   const [machine] = useState<Machine>({ id: machineId, name });

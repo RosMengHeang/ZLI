@@ -53,7 +53,7 @@ describe("projectSections", () => {
     ]);
     expect(groups[0]?.items[0]?.line.text).toContain("rm -rf build");
     expect(groups[1]?.items[0]?.line.text).toBe("npm test");
-    expect(runningShells(sampleProjection()).map((entry) => entry.shell.terminalId)).toEqual([ids.shell]);
+    expect(runningShells(sampleProjection(), ids.feature).map((shell) => shell.terminalId)).toEqual([ids.shell]);
   });
 
   it("leaves what buddies are on to the Buddies page, but not a chat one started for the person", () => {

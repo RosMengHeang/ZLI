@@ -1,15 +1,14 @@
-import type { PhoneRunGroup, RuntimeProjection, TerminalProjection, WorktreeProjection } from "@zli-v2/contracts";
+import type { PhoneRunGroup, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
 import type { PhoneMachine, PhoneMachineChat } from "@zli-v2/remote-protocol";
 
 import {
-  type ActivityBucket,
+  type ActivityCardRow,
   type AgentRow,
   activityGroups,
   type ChatLine,
   chatLine,
   lastMessageAt,
   type ProjectSection,
-  runningShells,
   type Tone,
 } from "./views.js";
 
@@ -46,8 +45,9 @@ export type MachineItem = {
   kind: "machine";
   key: string;
   title: string;
-  /** Says why the chats can be old. */
-  note?: string | undefined;
+  cloud: boolean;
+  /** What it is, and whether the desktop reaches it, which says why the chats can be old. */
+  note: string;
   tone: Tone;
   count: number;
 };
@@ -57,7 +57,10 @@ export type MachineChatItem = {
   key: string;
   machineId: string;
   machineName: string;
+  cloud: boolean;
   chat: PhoneMachineChat;
+  /** Set in Needs you and Done, which mix machines, so the row says where the chat ran. */
+  mixed?: boolean | undefined;
 };
 
 export type HomeItem =
@@ -78,16 +81,9 @@ export type HomeItem =
   | { kind: "emptyFolder"; key: string; projectId: string }
   | { kind: "more"; key: string; projectId: string; hidden: number }
   | ChatItem
-  | RunsItem
-  | {
-      kind: "shell";
-      key: string;
-      shell: TerminalProjection;
-      worktree: WorktreeProjection;
-      project?: string | undefined;
-    };
+  | RunsItem;
 
-const ROWS: ReadonlySet<HomeItem["kind"]> = new Set(["chat", "shell", "more", "emptyFolder", "runs", "machineChat"]);
+const ROWS: ReadonlySet<HomeItem["kind"]> = new Set(["chat", "more", "emptyFolder", "runs", "machineChat"]);
 
 export function edgeOf(items: readonly HomeItem[], index: number): Edge {
   const row = (at: number) => {
@@ -95,6 +91,15 @@ export function edgeOf(items: readonly HomeItem[], index: number): Edge {
     return item !== undefined && ROWS.has(item.kind);
   };
   return { first: !row(index - 1), last: !row(index + 1) };
+}
+
+/** Whether an item is the heading or a row of the group that waits on the person, the one group drawn as a box. */
+export function waitsOnPerson(items: readonly HomeItem[], index: number): boolean {
+  for (let at = index; at >= 0; at -= 1) {
+    const item = items[at];
+    if (item && !ROWS.has(item.kind)) return item.key === "waiting";
+  }
+  return false;
 }
 
 const NO_RUNS: readonly PhoneRunGroup[] = [];
@@ -147,65 +152,112 @@ function runsHead(group: PhoneRunGroup): HomeItem {
 }
 
 /**
- * Chats by what they need: those waiting on the person, those working, then the finished ones. Done folds by itself
- * unless it is all there is; `doneOpen` is the person's own choice.
+ * Chats by what they need: those waiting on the person on any machine, those working, what other machines do, then every
+ * finished chat wherever it ran. Done folds by itself unless it is all there is; `doneOpen` is the person's own choice.
  */
 export function byNeed(
   projection: RuntimeProjection,
   doneOpen: boolean | undefined,
   runGroups: readonly PhoneRunGroup[] = NO_RUNS,
+  machines: readonly PhoneMachine[] = [],
 ): HomeItem[] {
   const runs = runLister(projection, runGroups);
   const groups = activityGroups(projection).flatMap((group) => {
     const chats = group.items.filter((item) => !runs.isRun(item.agent));
     return chats.length > 0 ? [{ ...group, items: chats }] : [];
   });
-  const shells = runningShells(projection);
   const items: HomeItem[] = [];
-  const add = (bucket: ActivityBucket) => {
-    const group = groups.find((candidate) => candidate.bucket === bucket);
-    if (!group) return;
-    const folds = bucket === "done";
-    const folded = folds && !(doneOpen ?? groups.length === 1);
-    const newest = group.items[0];
+  const rowOf = (item: ActivityCardRow): ChatItem => ({
+    kind: "chat",
+    key: item.agent.thread.threadId,
+    agent: item.agent,
+    worktree: item.worktree,
+    project: item.project.name,
+    line: item.line,
+    lastAt: item.lastAt,
+  });
+  const waiting = [
+    ...(groups.find((group) => group.bucket === "waiting")?.items ?? []).map((item) => ({
+      lastAt: item.lastAt,
+      rows: [rowOf(item), ...runs.under(item.agent)] as HomeItem[],
+    })),
+    ...machines.flatMap((machine) =>
+      machine.chats
+        .filter((chat) => canAnswer(machine, chat))
+        .map((chat) => ({ lastAt: chat.lastAt, rows: [{ ...machineRow(machine, chat), mixed: true }] as HomeItem[] })),
+    ),
+  ].sort(newestFirst);
+  if (waiting.length > 0) {
+    items.push({ kind: "group", key: "waiting", title: "Needs you", tone: "amber", count: waiting.length });
+    items.push(...waiting.flatMap((entry) => entry.rows));
+  }
+  for (const group of groups) {
+    if (group.bucket === "done" || group.bucket === "waiting") continue;
     items.push({
       kind: "group",
-      key: bucket,
+      key: group.bucket,
       title: group.title,
       tone: group.tone,
       count: group.items.length,
-      ...(folds ? { folded } : {}),
-      ...(folded && newest ? { newest: { name: newest.agent.name, lastAt: newest.lastAt } } : {}),
     });
-    if (folded) return;
-    for (const item of group.items) {
-      items.push({
-        kind: "chat",
-        key: item.agent.thread.threadId,
-        agent: item.agent,
-        worktree: item.worktree,
-        project: item.project.name,
-        line: item.line,
-        lastAt: item.lastAt,
-      });
-      items.push(...runs.under(item.agent));
-    }
-  };
-  add("waiting");
-  add("working");
-  add("scheduled");
-  // Done comes last, so its place is kept until it is known which chats it lists.
-  const at = items.length;
-  if (shells.length > 0) {
-    items.push({ kind: "group", key: "shells", title: "Terminals", tone: "neutral", count: shells.length });
-    for (const { shell, worktree, project } of shells) {
-      items.push({ kind: "shell", key: shell.terminalId, shell, worktree, project: project.name });
-    }
+    for (const item of group.items) items.push(rowOf(item), ...runs.under(item.agent));
   }
-  add("done");
-  items.splice(at, 0, ...runs.left().flatMap((group) => [runsHead(group), runs.row(group)]));
-  return items;
+  const busy = machineItems(
+    machines.map((machine) => ({
+      ...machine,
+      chats: machine.chats.filter((chat) => !isFinished(chat) && !canAnswer(machine, chat)),
+    })),
+  );
+  const finished = [
+    ...(groups.find((group) => group.bucket === "done")?.items ?? []).map((item) => ({
+      name: item.agent.name,
+      lastAt: item.lastAt,
+      rows: (): HomeItem[] => [rowOf(item), ...runs.under(item.agent)],
+    })),
+    ...machines.flatMap((machine) =>
+      machine.chats.filter(isFinished).map((chat) => ({
+        name: chat.title,
+        lastAt: chat.lastAt,
+        rows: (): HomeItem[] => [{ ...machineRow(machine, chat), mixed: true }],
+      })),
+    ),
+  ].sort(newestFirst);
+  const [newest] = finished;
+  const folded = !(doneOpen ?? (items.length === 0 && busy.length === 0));
+  // Built before the runs left over are listed, since those are the ones no chat here lists.
+  const done = folded ? [] : finished.flatMap((entry) => entry.rows());
+  items.push(...runs.left().flatMap((group) => [runsHead(group), runs.row(group)]), ...busy);
+  if (newest) {
+    items.push({
+      kind: "group",
+      key: "done",
+      title: "Done",
+      tone: "green",
+      count: finished.length,
+      folded,
+      ...(folded ? { newest: { name: newest.name, lastAt: newest.lastAt } } : {}),
+    });
+  }
+  return [...items, ...done];
 }
+
+type Timed = { lastAt?: string | undefined };
+const millis = ({ lastAt }: Timed) => (lastAt ? Date.parse(lastAt) : -1);
+const newestFirst = (left: Timed, right: Timed) => millis(right) - millis(left);
+
+/** Whether a chat waits on the person on a machine that can take the answer. */
+const canAnswer = (machine: PhoneMachine, chat: PhoneMachineChat) => chat.needsYou && machine.state !== "offline";
+
+/** How many chats on other machines wait on the person, for the count on the Chats tab. */
+export function machinesWaiting(machines: readonly PhoneMachine[] | undefined): number {
+  return (machines ?? []).reduce(
+    (total, machine) => total + machine.chats.filter((chat) => canAnswer(machine, chat)).length,
+    0,
+  );
+}
+
+const isFinished = (chat: PhoneMachineChat) =>
+  !chat.needsYou && chat.status !== "working" && chat.status !== "starting" && chat.status !== "waiting";
 
 /** Chats under the project they work in. */
 export function byFolder(
@@ -226,7 +278,6 @@ export function byFolder(
     const groups = runGroups.filter((group) =>
       group.runs.some((run) => run.worktreeId !== undefined && worktreeIds.has(run.worktreeId)),
     );
-    const shells = section.worktrees.flatMap(({ worktree, shells }) => shells.map((shell) => ({ shell, worktree })));
     const isCollapsed = collapsed.includes(projectId);
     items.push({
       kind: "folder",
@@ -240,7 +291,7 @@ export function byFolder(
       for (const group of groups) folded.add(group.groupId);
       continue;
     }
-    if (chats.length === 0 && shells.length === 0 && groups.length === 0) {
+    if (chats.length === 0 && groups.length === 0) {
       items.push({ kind: "emptyFolder", key: `empty:${projectId}`, projectId });
       continue;
     }
@@ -264,7 +315,6 @@ export function byFolder(
     if (chats.length > FOLDER_CHATS_SHOWN) {
       items.push({ kind: "more", key: `more:${projectId}`, projectId, hidden: chats.length - shown.length });
     }
-    for (const { shell, worktree } of shells) items.push({ kind: "shell", key: shell.terminalId, shell, worktree });
   }
   // Runs that have no folder yet, such as those whose worktrees are still being made.
   for (const group of runs.left()) {
@@ -273,7 +323,26 @@ export function byFolder(
   return items;
 }
 
-/** Chats on the desktop's other machines, one group each, to go after its own chats. */
+const KINDS = {
+  computer: "Another computer",
+  server: "Cloud server",
+  sandbox: "Cloud sandbox",
+  unknown: "Another machine",
+};
+const STATES = { connected: "", connecting: ", connecting", offline: ", not connected" };
+
+const isCloud = (machine: PhoneMachine) => machine.kind === "sandbox" || machine.kind === "server";
+
+const machineRow = (machine: PhoneMachine, chat: PhoneMachineChat): MachineChatItem => ({
+  kind: "machineChat",
+  key: `machine:${machine.id}:${chat.threadId}`,
+  machineId: machine.id,
+  machineName: machine.name,
+  cloud: isCloud(machine),
+  chat,
+});
+
+/** Chats on the desktop's other machines, one group each. */
 export function machineItems(machines: readonly PhoneMachine[] | undefined): HomeItem[] {
   return (machines ?? [])
     .filter((machine) => machine.chats.length > 0)
@@ -281,21 +350,12 @@ export function machineItems(machines: readonly PhoneMachine[] | undefined): Hom
       {
         kind: "machine",
         key: `machine:${machine.id}`,
-        title: `On ${machine.name}`,
-        ...(machine.state === "connected"
-          ? {}
-          : { note: machine.state === "connecting" ? "Connecting" : "Not connected" }),
+        title: machine.name,
+        cloud: isCloud(machine),
+        note: `${KINDS[machine.kind ?? "unknown"]}${STATES[machine.state]}`,
         tone: machine.state === "connected" ? "green" : "neutral",
         count: machine.chats.length,
       },
-      ...machine.chats.map(
-        (chat): MachineChatItem => ({
-          kind: "machineChat",
-          key: `machine:${machine.id}:${chat.threadId}`,
-          machineId: machine.id,
-          machineName: machine.name,
-          chat,
-        }),
-      ),
+      ...machine.chats.map((chat) => machineRow(machine, chat)),
     ]);
 }

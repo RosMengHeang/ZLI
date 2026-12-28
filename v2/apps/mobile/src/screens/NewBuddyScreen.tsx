@@ -211,7 +211,7 @@ const local = StyleSheet.create({
   content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.xl },
   hero: { alignItems: "center", gap: space.md },
   stage: { width: 148, height: 148, borderRadius: 74, alignItems: "center", justifyContent: "center" },
-  heroName: { ...type.title, fontWeight: "700" },
+  heroName: { ...type.title, fontWeight: "600" },
   group: { gap: space.sm },
   label: { ...type.footnote, fontWeight: "600", paddingHorizontal: space.xs },
   hint: { ...type.meta, paddingHorizontal: space.xs },

@@ -47,7 +47,7 @@ export function usageLimitCopy(limit: UsageLimit, now: number): UsageLimitCopy {
   const resetIn = formatResetIn(limit.resetsAt, now) ?? "";
   return limit.autoResume
     ? { short: `Continues in ${resetIn}`, detail: `Continues by itself in ${resetIn}.`, action: "cancel" }
-    : { short: `Resets in ${resetIn}`, detail: `Resets in ${resetIn}.`, action: "resume" };
+    : { short: `Limit reached, resets in ${resetIn}`, detail: `Resets in ${resetIn}.`, action: "resume" };
 }
 
 export type LimitedAgent = { thread: ThreadProjection; limit: UsageLimit; name: string };

@@ -15,6 +15,7 @@ import { PairingWindow } from "./PairingWindow.js";
 import type { PhoneDeviceHost } from "./PhoneDevices.js";
 import { type PhoneMachineSource, PhoneMachines } from "./PhoneMachines.js";
 import { PhonePush, type PushFetch } from "./PhonePush.js";
+import { savePhoneFile } from "./phoneFiles.js";
 import { shrinkForPhone } from "./phoneImage.js";
 import { RelayHost } from "./RelayHost.js";
 import { RunRelay } from "./RunRelay.js";
@@ -77,11 +78,13 @@ export async function registerMobileAccess(options: {
   browser?: () => BrowserHostBackend | undefined;
   /** The project for chats without a project, added when it is missing. */
   scratch?: () => Promise<ScratchAnswer>;
+  /** Where documents sent from phones are kept. */
+  filesFolder?: string;
   /** The other machines the desktop is connected to. */
   machines?: PhoneMachineSource | undefined;
   log?: (level: "info" | "warn" | "error", message: string, detail?: Record<string, unknown>) => void;
 }): Promise<{ stop(): Promise<void> }> {
-  const { window } = options;
+  const { window, filesFolder } = options;
   const store = new MobileAccessStore(options.settingsPath, keychainCodec, random);
   await store.load();
   const pairing = new PairingWindow(random);
@@ -230,6 +233,7 @@ export async function registerMobileAccess(options: {
     switches,
     runs,
     ...(options.scratch ? { scratch: options.scratch } : {}),
+    ...(filesFolder ? { saveFile: (name: string, data: Buffer) => savePhoneFile(filesFolder, name, data) } : {}),
     ...(phoneMachines ? { machines: phoneMachines } : {}),
     desktopName,
     hosts: reachableHosts,

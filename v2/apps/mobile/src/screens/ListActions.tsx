@@ -22,17 +22,15 @@ export type ToolAction = {
   onPress: () => void;
 };
 
-type Target =
-  | { kind: "agent"; thread: ThreadProjection; name: string; providerName: string; tools?: ToolAction[] }
-  | { kind: "shell"; terminal: TerminalProjection };
+type Target = { thread: ThreadProjection; name: string; providerName: string; tools?: ToolAction[] };
 
 function shellName(terminal: TerminalProjection): string {
   return terminal.title || "Shell";
 }
 
 /**
- * Rename, Stop, and Remove for agents and Stop for shells, shared by the swipe actions and the
- * long-press sheet so both always offer the same things.
+ * Rename, Stop, and Remove for agents, shared by the swipe actions and the long-press sheet so both always offer the
+ * same things, and Stop for the shell on the terminal screen.
  */
 export function useListActions(onError: (message: string | undefined) => void) {
   const link = useLink();
@@ -40,7 +38,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
   const palette = usePalette();
   const { prefs, setPref } = usePrefs();
   const [menu, setMenu] = useState<Target>();
-  const [renaming, setRenaming] = useState<Extract<Target, { kind: "agent" }>>();
+  const [renaming, setRenaming] = useState<Target>();
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [renameError, setRenameError] = useState<string>();
@@ -52,7 +50,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
     return outcome.ok;
   };
 
-  const startRename = (target: Extract<Target, { kind: "agent" }>) => {
+  const startRename = (target: Target) => {
     setMenu(undefined);
     setDraft(target.thread.name ?? "");
     setRenameError(undefined);
@@ -79,7 +77,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
     else setRenameError(outcome.error);
   };
 
-  const stopAgent = (target: Extract<Target, { kind: "agent" }>) => {
+  const stopAgent = (target: Target) => {
     setMenu(undefined);
     Alert.alert(
       `Stop ${target.name}?`,
@@ -96,7 +94,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
     );
   };
 
-  const removeAgent = (target: Extract<Target, { kind: "agent" }>) => {
+  const removeAgent = (target: Target) => {
     setMenu(undefined);
     const sessionId = target.thread.sessionId;
     if (!sessionId) {
@@ -118,7 +116,6 @@ export function useListActions(onError: (message: string | undefined) => void) {
   };
 
   const stopShell = (terminal: TerminalProjection) => {
-    setMenu(undefined);
     Alert.alert(`Stop ${shellName(terminal)}?`, "The shell and whatever runs in it end on the desktop.", [
       { text: "Keep running", style: "cancel" },
       {
@@ -141,7 +138,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
   };
 
   const agentActions = (thread: ThreadProjection, name: string, providerName: string): SwipeAction[] => {
-    const target = { kind: "agent", thread, name, providerName } as const;
+    const target = { thread, name, providerName };
     const live = thread.status !== "stopped" && thread.status !== "failed";
     const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
     if (machine) return live ? [{ label: "Stop", icon: "stop", onPress: () => stopAgent(target) }] : [];
@@ -158,18 +155,8 @@ export function useListActions(onError: (message: string | undefined) => void) {
     ];
   };
 
-  const shellActions = (terminal: TerminalProjection): SwipeAction[] => [
-    { label: "Stop", icon: "stop", tone: "danger", onPress: () => stopShell(terminal) },
-  ];
-
-  const menuActions =
-    menu?.kind === "agent"
-      ? agentActions(menu.thread, menu.name, menu.providerName)
-      : menu?.kind === "shell"
-        ? shellActions(menu.terminal)
-        : [];
-
-  const tools = menu?.kind === "agent" ? (menu.tools ?? []) : [];
+  const menuActions = menu ? agentActions(menu.thread, menu.name, menu.providerName) : [];
+  const tools = menu?.tools ?? [];
   const tiles = tools.filter((tool) => tool.tile);
   const rows = tools.filter((tool) => !tool.tile);
   // iOS drops an alert or a second sheet shown while this sheet is still closing.
@@ -184,7 +171,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
     <>
       <Sheet
         visible={menu !== undefined}
-        title={menu?.kind === "agent" ? menu.name : menu ? shellName(menu.terminal) : undefined}
+        title={menu?.name}
         subtitle={tiles.find((tool) => tool.note)?.note}
         onClose={() => setMenu(undefined)}
       >
@@ -233,7 +220,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
                     ? "Mark as done"
                     : action.label === "Active"
                       ? "Move back to active"
-                      : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
+                      : `${action.label} agent`
               }
               tone={action.tone ?? "default"}
               onPress={() => pick(action.onPress)}
@@ -285,10 +272,8 @@ export function useListActions(onError: (message: string | undefined) => void) {
 
   return {
     agentActions,
-    shellActions,
     openAgentMenu: (thread: ThreadProjection, name: string, providerName: string, tools?: ToolAction[]) =>
-      setMenu({ kind: "agent", thread, name, providerName, ...(tools ? { tools } : {}) }),
-    openShellMenu: (terminal: TerminalProjection) => setMenu({ kind: "shell", terminal }),
+      setMenu({ thread, name, providerName, ...(tools ? { tools } : {}) }),
     stopShell,
     sheets,
   };

@@ -111,14 +111,16 @@ export function pullLabel(url: string): string {
 
 /**
  * A pull request as a small chip in its state's color (green open, blue merged, gray closed), with "+2" stacked on it
- * when there are more. Without `onPress` it only shows.
+ * when there are more. Without `onPress` it only shows, and `plain` leaves out the chip for a line of text.
  */
 export function PullBadge({
   pullRequest,
   firstLink,
   more = 0,
+  plain = false,
   onPress,
 }: {
+  plain?: boolean;
   pullRequest: PullRequestInfo | undefined;
   firstLink?: string | undefined;
   more?: number;
@@ -151,7 +153,11 @@ export function PullBadge({
   );
   if (!onPress) {
     return (
-      <View style={[local.chip, { backgroundColor: tone.soft }]} accessible accessibilityLabel={label}>
+      <View
+        style={plain ? local.plain : [local.chip, { backgroundColor: tone.soft }]}
+        accessible
+        accessibilityLabel={label}
+      >
         {body}
       </View>
     );
@@ -178,9 +184,10 @@ const local = StyleSheet.create({
     height: 22,
     paddingLeft: 7,
     paddingRight: 4,
-    borderRadius: 11,
+    borderRadius: radius.round,
   },
-  text: { ...type.caption, fontWeight: "600", fontVariant: ["tabular-nums"], paddingRight: 3 },
+  plain: { flexDirection: "row", alignItems: "center", gap: 3, marginRight: -3 },
+  text: { ...type.caption, fontWeight: "500", fontVariant: ["tabular-nums"], paddingRight: 3 },
   stack: {
     minWidth: 18,
     height: 16,

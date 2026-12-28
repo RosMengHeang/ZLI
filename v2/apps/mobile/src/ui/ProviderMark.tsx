@@ -90,7 +90,7 @@ const logos: Record<string, Logo> = {
             </LinearGradient>
             <LinearGradient gradientUnits="userSpaceOnUse" id={`${id}-2`} x1="3.5" x2="17.5" y1="13.5" y2="12">
               <Stop stopColor="#FABC12" />
-              <Stop offset=".46" stopColor="#FABC12" stopOpacity="0" />
+              <Stop offset="0.46" stopColor="#FABC12" stopOpacity="0" />
             </LinearGradient>
           </Defs>
         </>

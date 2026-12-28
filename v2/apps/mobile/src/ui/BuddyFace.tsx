@@ -3,7 +3,7 @@ import { Image, StyleSheet, Text, View } from "react-native";
 
 import { BUDDY_HEX } from "../lib/buddies.js";
 import type { Tone } from "../lib/views.js";
-import { usePalette } from "../theme.js";
+import { type, usePalette } from "../theme.js";
 import { Icon } from "./Icon.js";
 import { lookOf, PixelBuddy, type PixelMood } from "./PixelBuddy.js";
 
@@ -166,7 +166,7 @@ const local = StyleSheet.create({
   group: { alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth },
   spot: { position: "absolute" },
   more: { alignItems: "center", justifyContent: "center" },
-  moreText: { fontSize: 11, lineHeight: 14, fontWeight: "600" },
+  moreText: { ...type.micro, fontWeight: "600" },
   tile: { alignItems: "center", justifyContent: "center" },
   eyes: { flexDirection: "row", alignItems: "center" },
   eye: { backgroundColor: "#16151a" },

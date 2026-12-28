@@ -25,7 +25,7 @@ import { type SettingsPage, useNavigation } from "../navigation.js";
 import { type NotificationAccess, openSystemSettings, useNotificationAccess } from "../notifications.js";
 import { usePrefs } from "../PrefsContext.js";
 import { createSocket, newId, random } from "../platform.js";
-import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
+import { GUTTER, mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { BuddyFace } from "../ui/BuddyFace.js";
 import {
   Button,
@@ -55,7 +55,7 @@ export const THEME_NAMES: Record<ThemeName, string> = {
 
 const THEME_HINTS: Record<ThemeName | "system", string> = {
   system: "Follows the phone",
-  light: "White on soft gray",
+  light: "Black on white",
   dark: "Pure black, for OLED",
   midnight: "Soft charcoal",
   tide: "Deep ocean blue",
@@ -181,7 +181,7 @@ function AppearancePage() {
       <Section title="Chats list">
         <ToggleRow
           title="One line per chat"
-          subtitle="Hide the branch line under each chat, so more fit on screen"
+          subtitle="More chats fit on screen. Chats that need you still say why."
           value={prefs.compactList}
           onChange={(value) => setPref("compactList", value)}
         />
@@ -247,7 +247,7 @@ function ThemeTile({
 function Miniature({ theme }: { theme: Palette }) {
   return (
     <View style={[local.mini, { backgroundColor: theme.canvas }]}>
-      <View style={[local.miniCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      <View style={[local.miniCard, { backgroundColor: theme.attention, borderColor: theme.border }]}>
         <View style={[local.miniLine, { backgroundColor: theme.text, width: "70%" }]} />
         <View style={[local.miniLine, { backgroundColor: theme.muted, width: "45%", opacity: 0.6 }]} />
       </View>
@@ -967,8 +967,8 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.xl },
   group: { gap: space.sm },
-  groupTitle: { ...type.footnote, fontWeight: "600", paddingHorizontal: space.xs },
-  footer: { ...type.meta, paddingHorizontal: space.xs },
+  groupTitle: { ...type.meta, fontWeight: "600" },
+  footer: { ...type.meta },
   tiles: { flexDirection: "row", flexWrap: "wrap", gap: space.md },
   tile: { flexBasis: "30%", flexGrow: 1, maxWidth: "48%", gap: 2 },
   preview: { borderRadius: radius.island, overflow: "hidden", height: 92 },
@@ -982,7 +982,7 @@ const local = StyleSheet.create({
   tileLabel: { flexDirection: "row", alignItems: "center", gap: space.xs, marginTop: space.xs },
   tileName: { ...type.footnote, fontWeight: "600" },
   tileHint: { ...type.caption },
-  control: { padding: space.lg, gap: space.md },
+  control: { paddingHorizontal: GUTTER, paddingVertical: space.sm, gap: space.md },
   sample: { borderRadius: radius.md, padding: space.md },
   hint: { ...type.meta },
   toggle: { flexDirection: "row", alignItems: "center", gap: space.md, padding: space.lg, minHeight: TAP + space.md },
@@ -1033,6 +1033,6 @@ const local = StyleSheet.create({
   aboutText: { ...type.body },
   addRow: { flexDirection: "row", alignItems: "flex-start", gap: space.sm },
   grow: { flex: 1 },
-  aboutHero: { gap: space.xs, paddingHorizontal: space.xs },
-  aboutName: { ...type.title, fontWeight: "700" },
+  aboutHero: { gap: space.xs },
+  aboutName: { ...type.title, fontWeight: "600" },
 });

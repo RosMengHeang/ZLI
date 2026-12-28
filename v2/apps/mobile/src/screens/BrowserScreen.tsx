@@ -487,7 +487,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: space.sm,
     fontFamily: mono,
-    fontSize: 13,
+    fontSize: type.meta.fontSize,
   },
   localBanner: {
     flexDirection: "row",
@@ -513,6 +513,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: space.sm,
-    fontSize: 14,
+    fontSize: type.footnote.fontSize,
   },
 });

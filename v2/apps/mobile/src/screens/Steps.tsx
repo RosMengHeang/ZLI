@@ -44,7 +44,7 @@ const KIND_ICON: Record<Activity["kind"], IconName> = {
 
 /** More output than this is slow to lay out on a phone. The Copy button still takes all of it. */
 const RENDER_LIMIT = 40_000;
-const SMALL = { fontSize: 13, lineHeight: 19 } as const;
+const SMALL = type.meta;
 
 /** One turn's tool calls, grouped as on the desktop: lookups fold together, edits name the file, the rest opens. */
 export const Steps = memo(function Steps({
@@ -348,7 +348,7 @@ const local = StyleSheet.create({
     borderRadius: radius.sm,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  output: { fontFamily: mono, fontSize: 11.5, lineHeight: 16 },
+  output: { fontFamily: mono, ...type.caption },
   more: { alignSelf: "flex-start", minHeight: 24, justifyContent: "center" },
   moreText: { ...type.caption, fontWeight: "500" },
   copy: {

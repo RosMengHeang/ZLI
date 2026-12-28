@@ -181,6 +181,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
             draftKey={`side:${mainId}`}
             thread={side ?? pending}
             name={name}
+            projectId={projection.worktrees.find((entry) => entry.worktreeId === main.worktreeId)?.projectId}
             placeholder="Ask a side question"
             provider={projection.providers?.find((entry) => entry.provider === main.provider)}
             hasMessages={items.length > 0}

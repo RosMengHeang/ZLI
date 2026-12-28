@@ -16,7 +16,7 @@ import {
   type ServerControl,
   type ServerUpdate,
 } from "@zli-v2/remote-protocol";
-
+import { DEMO_FILE_LIST, DEMO_ISSUE, DEMO_ISSUES, DEMO_PROMPTS, DEMO_SKILLS } from "./demoMenus.js";
 import { DEMO_PICTURE, DEMO_TALL_PICTURE, DEMO_VIDEO } from "./demoPicture.js";
 import { DemoRuns } from "./demoRuns.js";
 import { ids, sampleProjection } from "./fixtures.js";
@@ -337,13 +337,15 @@ const machineIds = {
   dark: "aa000000-0000-4000-8000-000000000002",
   notes: "aa000000-0000-4000-8000-000000000003",
   turn: "aa000000-0000-4000-8000-000000000004",
+  load: "aa000000-0000-4000-8000-000000000005",
 };
 
-/** The one other computer the demo desktop is connected to, with the chats it lists for the phone. */
+/** The other computer the demo desktop is connected to, with the chats it lists for the phone. */
 export function demoMachine(): PhoneMachine {
   return PhoneMachine.parse({
     id: "demo-laptop",
     name: "Laptop upstairs",
+    kind: "computer",
     state: "connected",
     chats: [
       {
@@ -369,6 +371,64 @@ export function demoMachine(): PhoneMachine {
         lastAt: new Date(Date.now() - 12 * 60_000).toISOString(),
       },
     ],
+  });
+}
+
+/** A cloud sandbox the demo desktop is connected to. */
+function demoSandbox(): PhoneMachine {
+  return PhoneMachine.parse({
+    id: "demo-sandbox",
+    name: "Load test box",
+    kind: "sandbox",
+    state: "connected",
+    chats: [
+      {
+        threadId: machineIds.load,
+        title: "Load test the sign-in",
+        provider: "codex",
+        project: "app",
+        branch: "main",
+        status: "idle",
+        needsYou: false,
+        text: "500 sign-ins a minute, and none failed.",
+        lastAt: new Date(Date.now() - 40 * 60_000).toISOString(),
+      },
+    ],
+  });
+}
+
+/** What that sandbox runs: one finished chat. */
+function demoSandboxProjection(): RuntimeProjection {
+  const laptop = demoMachineProjection();
+  return RuntimeProjection.parse({
+    ...laptop,
+    worktrees: laptop.worktrees.filter((worktree) => worktree.worktreeId === machineIds.main),
+    threads: [
+      {
+        threadId: machineIds.load,
+        worktreeId: machineIds.main,
+        provider: "codex",
+        name: "Load test the sign-in",
+        status: "idle",
+        capabilities: {},
+      },
+    ],
+    messages: [
+      {
+        messageId: "ml1",
+        threadId: machineIds.load,
+        role: "user",
+        text: "Send 500 sign-ins a minute for ten minutes.",
+      },
+      {
+        messageId: "ml2",
+        threadId: machineIds.load,
+        role: "assistant",
+        text: "500 sign-ins a minute, and none failed.",
+      },
+    ],
+    requests: [],
+    activities: [],
   });
 }
 
@@ -535,6 +595,8 @@ const DEMO_CHECK_LOG = `  ✓ shows an error for a wrong password (812ms)
 
 const PRICING_WORKTREE = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c91";
 const PRICING_CHAT = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f90";
+/** A chat that may only read and has answered with a plan. */
+const PLAN_CHAT = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f92";
 const PRICING_TURN = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f91";
 
 function demoPullRequestStatus(worktreeId: string | undefined) {
@@ -904,6 +966,15 @@ export function demoProjection(): RuntimeProjection {
         capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
       },
       {
+        threadId: PLAN_CHAT,
+        worktreeId: ids.main,
+        provider: "claude-code",
+        chatTitle: "Plan the settings search",
+        status: "idle",
+        permissionMode: "read-only",
+        capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
+      },
+      {
         threadId: CHANGELOG_CHAT,
         worktreeId: ids.main,
         provider: "droid",
@@ -913,6 +984,16 @@ export function demoProjection(): RuntimeProjection {
         suggestion: { id: "demo-notes", text: "Add the beta fixes too, then open a pull request." },
       },
     ],
+    usage: [
+      { threadId: ids.working, contextTokens: 84_000 },
+      { threadId: CHANGELOG_CHAT, contextTokens: 171_000 },
+    ].map(({ threadId, contextTokens }, index) => ({
+      usageId: `demo-usage-${index}`,
+      threadId,
+      turnId: `demo-turn-${index}`,
+      provider: "claude-code",
+      usage: { contextTokens, contextWindow: 200_000 },
+    })),
     queuedMessages: [
       {
         queueId: "9d000000-0000-4000-8000-000000000001",
@@ -1174,6 +1255,13 @@ export function demoProjection(): RuntimeProjection {
         role: "assistant",
         text: "The three plans are in `src/plans.ts`. Two layouts fit them, so I need you to pick one.",
       },
+      { messageId: "l1", threadId: PLAN_CHAT, role: "user", text: "Plan a search box for the settings page." },
+      {
+        messageId: "l2",
+        threadId: PLAN_CHAT,
+        role: "assistant",
+        text: "1. Index every setting by its name and help text in `src/settings/index.ts`.\n2. Add a search box above the list, with results as you type.\n3. Open the setting and mark it when a result is picked.",
+      },
       { messageId: "m6", threadId: ids.stopped, role: "user", text: "Update the README install steps." },
       {
         messageId: "n1",
@@ -1306,6 +1394,7 @@ type Command = {
   queueId?: string;
   sessionId?: string;
   text?: string;
+  permissionMode?: string | undefined;
   steer?: boolean;
   attachments?: { name: string; mimeType: string; dataBase64: string }[];
 };
@@ -1330,7 +1419,14 @@ function startTurn(projection: RuntimeProjection, command: Command): RuntimeProj
   return RuntimeProjection.parse({
     ...projection,
     threads: projection.threads.map((thread) =>
-      thread.threadId === command.threadId ? { ...thread, status: "working", activeTurnId: turnId } : thread,
+      thread.threadId === command.threadId
+        ? {
+            ...thread,
+            status: "working",
+            activeTurnId: turnId,
+            ...(command.permissionMode ? { permissionMode: command.permissionMode } : {}),
+          }
+        : thread,
     ),
     queuedMessages: (projection.queuedMessages ?? []).filter((entry) => entry.queueId !== command.queueId),
     messages: [
@@ -1601,6 +1697,18 @@ function apply(
         },
       };
     }
+    case "files.list":
+      return { result: DEMO_FILE_LIST };
+    case "skills.list":
+      return { result: DEMO_SKILLS };
+    case "issues.sources":
+      return { result: { sources: ["github"] } };
+    case "issues.list":
+      return { result: DEMO_ISSUES };
+    case "issues.get":
+      return { result: DEMO_ISSUE };
+    case "thread.history":
+      return { result: { messages: [], more: false, lost: false } };
     case "terminal.read":
       return { result: { terminalId: command.terminalId, text: TERMINAL_TEXT, truncated: false } };
     default: {
@@ -1769,13 +1877,28 @@ function applyBuddyCommand(projection: RuntimeProjection, command: Command): Run
   }
 }
 
+/** What a demo desktop shows: its own chats, its other machines, and what one of those runs. */
+export type DemoDesktop = {
+  projection: () => RuntimeProjection;
+  machines: () => PhoneMachine[];
+  machine: (machineId: string) => RuntimeProjection;
+};
+
+const sampleDesktop: DemoDesktop = {
+  projection: demoProjection,
+  machines: () => [demoMachine(), demoSandbox()],
+  machine: (machineId) => (machineId === "demo-sandbox" ? demoSandboxProjection() : demoMachineProjection()),
+};
+
+export const openDemoSession = (): Promise<RemoteSession> => openDemoDesktop(sampleDesktop);
+
 /**
  * A desktop inside the app, for screenshots and trying the app without one. It answers the runtime
  * handshake with the demo projection, accepts every command, and plays out answers and stops so the
  * live status reacts to its buttons.
  */
-export async function openDemoSession(): Promise<RemoteSession> {
-  let projection = demoProjection();
+export async function openDemoDesktop(desktop: DemoDesktop): Promise<RemoteSession> {
+  let projection = desktop.projection();
   const git: DemoGit = { ahead: 0 };
   let closed = false;
   const messageListeners = new Set<(message: unknown) => void>();
@@ -1846,12 +1969,12 @@ export async function openDemoSession(): Promise<RemoteSession> {
     send(input) {
       const deviceMessage = input as ClientControl;
       if (deviceMessage.type === "gateway.machines.follow") {
-        update({ type: "gateway.machines", machines: [demoMachine()] });
+        update({ type: "gateway.machines", machines: desktop.machines() });
         return;
       }
       if (deviceMessage.type === "gateway.machine.open") {
         // The environment stays the same, so the runtime handshake still answers; only the chats change.
-        projection = demoMachineProjection();
+        projection = desktop.machine(deviceMessage.machineId);
         return;
       }
       if (deviceMessage.type === "gateway.switches.follow") {
@@ -1863,7 +1986,12 @@ export async function openDemoSession(): Promise<RemoteSession> {
         update({
           type: "gateway.switch.answer",
           requestId,
-          answer: request.action === "context" ? {} : switches.act(request),
+          answer:
+            request.action === "context"
+              ? {}
+              : request.action === "prompts"
+                ? { prompts: DEMO_PROMPTS }
+                : switches.act(request),
         });
         return;
       }
@@ -1881,6 +2009,11 @@ export async function openDemoSession(): Promise<RemoteSession> {
       if (deviceMessage.type === "gateway.scratch.ensure") {
         const answer = runs.scratch();
         update({ type: "gateway.scratch", requestId: deviceMessage.requestId, answer });
+        return;
+      }
+      if (deviceMessage.type === "gateway.file.save") {
+        const { requestId, name } = deviceMessage;
+        update({ type: "gateway.file.saved", requestId, answer: { path: `/demo/files/${name}` } });
         return;
       }
       if (deviceMessage.type === "gateway.devices") {
@@ -1969,6 +2102,8 @@ export async function openDemoSession(): Promise<RemoteSession> {
       switches: true,
       runs: true,
       scratch: true,
+      files: true,
+      prompts: true,
       machines: true,
     },
   };

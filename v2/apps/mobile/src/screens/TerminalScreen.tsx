@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { chatName } from "../lib/chatName.js";
 import { TerminalFeed } from "../lib/terminalFeed.js";
-import { terminalStatus } from "../lib/views.js";
+import { runningShells, terminalStatus } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Header, IconButton, Notice, StatusText, Tappable } from "../ui/components.js";
@@ -31,7 +31,21 @@ const KEYS: { label: string; spoken: string; data: string }[] = [
   { label: "Enter", spoken: "Enter", data: "\r" },
 ];
 
+/** A shell in the chat's folder. When several run there, a row of names under the header switches between them. */
 export function TerminalScreen({ terminalId, threadId }: { terminalId: string; threadId?: string }) {
+  const [shown, setShown] = useState(terminalId);
+  return <Shell key={shown} terminalId={shown} threadId={threadId} onSwitch={setShown} />;
+}
+
+function Shell({
+  terminalId,
+  threadId,
+  onSwitch,
+}: {
+  terminalId: string;
+  threadId: string | undefined;
+  onSwitch: (terminalId: string) => void;
+}) {
   const navigation = useNavigation();
   const link = useLink();
   const snapshot = useQuietSnapshot();
@@ -75,12 +89,13 @@ export function TerminalScreen({ terminalId, threadId }: { terminalId: string; t
           icon="terminal"
           title="This terminal is gone"
           message="It was closed on the desktop."
-          action={{ label: "Back to the list", onPress: navigation.back }}
+          action={{ label: "Go back", onPress: navigation.back }}
         />
       </View>
     );
   }
 
+  const shells = snapshot.projection && worktree ? runningShells(snapshot.projection, worktree.worktreeId) : [];
   const status = terminal ? terminalStatus(terminal) : undefined;
   const thread = threadId
     ? snapshot.projection?.threads.find((candidate) => candidate.threadId === threadId)
@@ -118,6 +133,35 @@ export function TerminalScreen({ terminalId, threadId }: { terminalId: string; t
         }
       />
       <ConnectionBanner />
+      {shells.length > 1 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={local.tabs}
+          contentContainerStyle={local.tabsContent}
+        >
+          {shells.map((shell) => {
+            const open = shell.terminalId === terminalId;
+            return (
+              <Tappable
+                key={shell.terminalId}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: open }}
+                onPress={() => onSwitch(shell.terminalId)}
+                focusRadius={radius.round}
+                style={({ pressed }) => [
+                  local.tab,
+                  { backgroundColor: open || pressed ? palette.overlay : palette.raised },
+                ]}
+              >
+                <Text style={[local.tabLabel, { color: open ? palette.text : palette.muted }]} numberOfLines={1}>
+                  {shell.title || "Shell"}
+                </Text>
+              </Tappable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
       <ScrollView
         ref={scroll}
         style={[local.output, { backgroundColor: palette.surface }]}
@@ -154,7 +198,7 @@ export function TerminalScreen({ terminalId, threadId }: { terminalId: string; t
         {exited ? (
           <View style={[local.exited, { backgroundColor: palette.surface }]}>
             <Text style={[local.meta, { color: palette.muted }]}>
-              This shell has ended. Open a new one from the list.
+              This shell has ended. Open a new one from the chat's "..." menu.
             </Text>
           </View>
         ) : (
@@ -237,6 +281,10 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   subtitle: { flexDirection: "row", alignItems: "center", gap: space.sm, minWidth: 0 },
   branch: { flexShrink: 1, fontFamily: mono, ...type.caption },
+  tabs: { flexGrow: 0 },
+  tabsContent: { gap: space.sm, paddingHorizontal: space.md, paddingBottom: space.sm },
+  tab: { minHeight: TAP, justifyContent: "center", paddingHorizontal: space.lg, borderRadius: radius.round },
+  tabLabel: { ...type.meta, fontWeight: "500", maxWidth: 200 },
   output: { flex: 1, marginHorizontal: space.md, borderRadius: radius.island },
   outputContent: { padding: space.md, gap: space.sm },
   text: { fontFamily: mono, fontSize: 12, lineHeight: 17 },

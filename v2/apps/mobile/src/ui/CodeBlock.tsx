@@ -213,7 +213,7 @@ const local = StyleSheet.create({
     paddingVertical: 1,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  language: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, fontWeight: "500", flexShrink: 1 },
+  language: { fontFamily: mono, ...type.caption, flexShrink: 1 },
   tools: { flexDirection: "row", alignItems: "center", gap: space.xs },
   views: { width: 148 },
   copy: {

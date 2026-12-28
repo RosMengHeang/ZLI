@@ -1,14 +1,14 @@
-import type { TerminalProjection, WorktreeProjection } from "@zli-v2/contracts";
+import type { WorktreeProjection } from "@zli-v2/contracts";
 import { StyleSheet, Text, View } from "react-native";
 
 import { useLiveLine } from "../LinkContext.js";
 import { listTime } from "../lib/buddies.js";
 import { usageLimitCopy } from "../lib/usageLimit.js";
-import { type AgentRow, type ChatLine, limitState, type Tone, terminalStatus } from "../lib/views.js";
+import { type AgentRow, type ChatLine, limitState, type Tone } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { mono, space, type, usePalette } from "../theme.js";
+import { GUTTER, mono, space, type, usePalette } from "../theme.js";
 import { SwipeRow, Tappable } from "../ui/components.js";
-import { Icon } from "../ui/Icon.js";
+import { Icon, type IconName } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { PullBadge, useWorktreePullRequest } from "../ui/PullBadge.js";
 import type { ListActions, ToolAction } from "./ListActions.js";
@@ -19,8 +19,8 @@ export const MARK_COLUMN = 28;
 const MORE = [{ name: "longpress", label: "More actions" }];
 
 /**
- * One chat in a list: its name and time, then what it is doing or asks for, then where it works. Its actions come up
- * on a swipe or a long press.
+ * One chat in a list, on two lines: its name, pull request and time, then what it is doing or asks for and where it
+ * works. Its actions come up on a swipe or a long press.
  */
 export function ChatRow({
   agent,
@@ -45,7 +45,7 @@ export function ChatRow({
   /** The agent's name, such as Claude Code. */
   provider: string;
   now: number;
-  /** Leaves out where it works, for people who keep many chats. */
+  /** One line, for people who keep many chats. */
   compact: boolean;
   actions: ListActions;
   toolsFor: (threadId: string) => ToolAction[];
@@ -62,6 +62,8 @@ export function ChatRow({
     : live
       ? { text: live }
       : line;
+  // A chat that waits or failed keeps its second line, since that line says why.
+  const short = compact && !doing.tone;
   const time = listTime(lastAt);
   const where = project ? `${project} · ${worktree.branch}` : worktree.branch;
   const openMenu = () => actions.openAgentMenu(thread, name, provider, toolsFor(thread.threadId));
@@ -90,7 +92,11 @@ export function ChatRow({
             }
           : {})}
         focusRadius={0}
-        style={({ pressed }) => [chatRowStyles.row, pressed ? { backgroundColor: palette.raised } : null]}
+        style={({ pressed }) => [
+          chatRowStyles.row,
+          short ? chatRowStyles.short : null,
+          pressed ? { backgroundColor: palette.raised } : null,
+        ]}
       >
         <View style={chatRowStyles.mark}>
           <ProviderMark provider={agent.thread.provider} size={22} color={palette.text} />
@@ -100,23 +106,21 @@ export function ChatRow({
             <Text style={[chatRowStyles.title, { color: palette.text }]} numberOfLines={1}>
               {name}
             </Text>
+            {helpers > 0 && !compact ? (
+              <View style={chatRowStyles.helpers}>
+                <Icon name="users" size={12} color={palette.dim} />
+                <Text style={[chatRowStyles.time, { color: palette.dim }]}>{helpers}</Text>
+              </View>
+            ) : null}
+            {pullRequest && !compact ? <PullBadge pullRequest={pullRequest} plain /> : null}
             {time ? <Text style={[chatRowStyles.time, { color: palette.dim }]}>{time}</Text> : null}
           </View>
-          <Text style={[chatRowStyles.doing, { color: inkOf(palette, doing.tone) }]} numberOfLines={1}>
-            {doing.text}
-          </Text>
-          {compact ? null : (
+          {short ? null : (
             <View style={chatRowStyles.line}>
-              <Text style={[chatRowStyles.where, { color: palette.dim }]} numberOfLines={1}>
-                {where}
+              <Text style={[chatRowStyles.doing, { color: inkOf(palette, doing.tone) }]} numberOfLines={1}>
+                {doing.text}
               </Text>
-              {helpers > 0 ? (
-                <View style={chatRowStyles.helpers}>
-                  <Icon name="users" size={12} color={palette.dim} />
-                  <Text style={[chatRowStyles.time, { color: palette.dim }]}>{helpers}</Text>
-                </View>
-              ) : null}
-              {pullRequest ? <PullBadge pullRequest={pullRequest} /> : null}
+              {compact ? null : <Place project={project} branch={worktree.branch} />}
             </View>
           )}
         </View>
@@ -129,57 +133,60 @@ export function inkOf(palette: ReturnType<typeof usePalette>, tone: Tone | undef
   return tone ? palette.tones[tone].ink : palette.muted;
 }
 
-/** A running terminal in a list, laid out like the chats beside it. */
-export function ShellRow({
-  shell,
-  worktree,
-  project,
-  online,
-  actions,
-}: {
-  shell: TerminalProjection;
-  worktree: WorktreeProjection;
-  project?: string | undefined;
-  online: boolean;
-  actions: ListActions;
-}) {
-  const navigation = useNavigation();
+/** Where a row works, at its right end: the project in a list that mixes projects, or the branch. */
+export function Place({ project, branch }: { project?: string | undefined; branch?: string | undefined }) {
   const palette = usePalette();
-  const status = terminalStatus(shell);
-  const name = shell.title || "Shell";
-  const where = project ? `${project} · ${worktree.branch}` : worktree.branch;
-  const openMenu = () => actions.openShellMenu(shell);
+  const text = project ?? branch;
+  if (!text) return null;
   return (
-    <SwipeRow actions={online ? () => actions.shellActions(shell) : undefined}>
-      <Tappable
-        accessibilityRole="button"
-        accessibilityLabel={`${name}, shell, ${status.label}, ${where}`}
-        accessibilityHint={online ? "Opens the terminal. Hold for more." : "Opens the terminal."}
-        onPress={() => navigation.push({ name: "terminal", terminalId: shell.terminalId })}
-        {...(online
-          ? {
-              onLongPress: openMenu,
-              delayLongPress: 400,
-              accessibilityActions: MORE,
-              onAccessibilityAction: openMenu,
-            }
-          : {})}
-        focusRadius={0}
-        style={({ pressed }) => [chatRowStyles.row, pressed ? { backgroundColor: palette.raised } : null]}
-      >
-        <View style={chatRowStyles.mark}>
-          <Icon name="terminal" size={20} color={palette.text} />
-        </View>
-        <View style={chatRowStyles.text}>
-          <Text style={[chatRowStyles.title, { color: palette.text }]} numberOfLines={1}>
-            {name}
-          </Text>
-          <Text style={[chatRowStyles.where, { color: palette.dim }]} numberOfLines={1}>
-            {where}
-          </Text>
-        </View>
-      </Tappable>
-    </SwipeRow>
+    <Text
+      style={[chatRowStyles.place, project ? null : chatRowStyles.branch, { color: palette.dim }]}
+      numberOfLines={1}
+    >
+      {text}
+    </Text>
+  );
+}
+
+/** A name with the searched words in it heavier than the rest. */
+export function Marked({ text, words }: { text: string; words: string }) {
+  const at = words ? text.toLowerCase().indexOf(words.toLowerCase()) : -1;
+  if (at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <Text style={chatRowStyles.marked}>{text.slice(at, at + words.length)}</Text>
+      {text.slice(at + words.length)}
+    </>
+  );
+}
+
+/** Heads a group of rows: what it holds, how many, and at the far end what kind of place that is. */
+export function ListHead({
+  title,
+  count,
+  icon,
+  note,
+}: {
+  title: string;
+  count?: number | undefined;
+  icon?: IconName | undefined;
+  note?: string | undefined;
+}) {
+  const palette = usePalette();
+  return (
+    <View style={chatRowStyles.head}>
+      {icon ? <Icon name={icon} size={15} color={palette.muted} /> : null}
+      <Text accessibilityRole="header" style={[chatRowStyles.headTitle, { color: palette.muted }]} numberOfLines={1}>
+        {title}
+      </Text>
+      {count === undefined ? null : <Text style={[chatRowStyles.time, { color: palette.dim }]}>{count}</Text>}
+      {note ? (
+        <Text style={[chatRowStyles.note, { color: palette.dim }]} numberOfLines={1}>
+          {note}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 
@@ -188,16 +195,30 @@ export const chatRowStyles = StyleSheet.create({
   row: {
     flexDirection: "row",
     gap: space.md,
-    minHeight: 60,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm + 3,
+    minHeight: 64,
+    paddingHorizontal: GUTTER,
+    paddingVertical: space.sm + 2,
   },
+  short: { minHeight: 48, alignItems: "center" },
   mark: { width: MARK_COLUMN, alignItems: "center", paddingTop: 1 },
   text: { flex: 1, minWidth: 0, gap: 1, justifyContent: "center" },
   line: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  title: { ...type.body, fontWeight: "600", flex: 1, minWidth: 0 },
+  title: { ...type.body, fontWeight: "500", flex: 1, minWidth: 0 },
   time: { ...type.caption, fontVariant: ["tabular-nums"] },
-  doing: { ...type.footnote },
-  where: { ...type.caption, fontFamily: mono, flex: 1, minWidth: 0, lineHeight: 20 },
+  doing: { ...type.footnote, flex: 1, minWidth: 0 },
+  // What the chat is doing matters more, so a long branch gives way first.
+  place: { ...type.caption, flexShrink: 1, maxWidth: "42%" },
+  branch: { fontFamily: mono },
+  marked: { fontWeight: "700" },
   helpers: { flexDirection: "row", alignItems: "center", gap: 3 },
+  head: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingHorizontal: GUTTER,
+    paddingTop: space.md,
+    paddingBottom: space.xxs,
+  },
+  headTitle: { ...type.meta, fontWeight: "600", flexShrink: 1 },
+  note: { ...type.caption, flex: 1, minWidth: 0, textAlign: "right" },
 });

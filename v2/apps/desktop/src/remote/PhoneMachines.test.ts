@@ -135,7 +135,7 @@ describe("the list a phone gets", () => {
   it("says what each chat is, does and needs, in a shape the phone accepts", () => {
     const { phones } = fixture();
     const [machine] = phones.list();
-    expect(machine).toMatchObject({ name: "devbox", state: "connected" });
+    expect(machine).toMatchObject({ name: "devbox", kind: "computer", state: "connected" });
     expect(ServerUpdate.safeParse({ type: "gateway.machines", machines: phones.list() }).success).toBe(true);
     const chat = (title: string) => machine?.chats.find((entry) => entry.title === title);
     expect(chat("Fix login")).toEqual({
@@ -174,6 +174,7 @@ describe("the list a phone gets", () => {
       expect(sent).not.toContain(secret);
     }
     expect(phones.list().map((machine) => machine.name)).toEqual(["devbox", "Remote computer", "Sandbox", "Studio PC"]);
+    expect(phones.list().map((machine) => machine.kind)).toEqual(["computer", "computer", "sandbox", "computer"]);
   });
 
   it("keeps a name the person gave a machine added by address, and tells unnamed ones apart", () => {

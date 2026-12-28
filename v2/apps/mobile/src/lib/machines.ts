@@ -19,7 +19,8 @@ function keepMachine(before: PhoneMachine | undefined, machine: PhoneMachine): P
     return old && sameChat(old, chat) ? old : chat;
   });
   const sameChats = sameItems(before.chats, chats);
-  if (sameChats && before.name === machine.name && before.state === machine.state) return before;
+  if (sameChats && before.name === machine.name && before.kind === machine.kind && before.state === machine.state)
+    return before;
   return { ...machine, chats: sameChats ? before.chats : chats };
 }
 

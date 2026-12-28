@@ -1,12 +1,12 @@
 import { type FrameMode, frameDocument } from "@zli-v2/client-runtime";
 import { useMemo, useState } from "react";
-import { Modal, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Modal, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 
 import { framePage, frameTheme, readHeight } from "../lib/framePage.js";
 import { newId } from "../platform.js";
-import { radius, space, type, usePalette } from "../theme.js";
+import { GUTTER, radius, space, type, usePalette } from "../theme.js";
 import { IconButton, Tappable } from "./components.js";
 import { Icon } from "./Icon.js";
 
@@ -83,6 +83,11 @@ export function PageFrame({
     >
       <View style={{ height: document ? 260 : Math.min(MAX_HEIGHT, height ?? STARTING_HEIGHT) }}>
         {full ? null : <Frame page={page} onHeight={setHeight} />}
+        {height === undefined && !document ? (
+          <View style={local.loading} pointerEvents="none">
+            <ActivityIndicator accessibilityLabel={`Loading ${title}`} color={palette.muted} />
+          </View>
+        ) : null}
       </View>
       <Tappable
         accessibilityRole="button"
@@ -114,7 +119,7 @@ export function PageFrame({
               </Text>
               <IconButton icon="x" label="Close" variant="plain" onPress={() => setFull(false)} />
             </View>
-            <View style={[local.full, { backgroundColor: ground, paddingBottom: insets.bottom }]}>
+            <View style={[local.full, local.margin, { backgroundColor: ground, paddingBottom: insets.bottom }]}>
               <Frame page={page} scrolls />
             </View>
           </View>
@@ -127,6 +132,7 @@ export function PageFrame({
 const local = StyleSheet.create({
   box: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   web: { flex: 1, backgroundColor: "transparent" },
+  loading: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center" },
   open: {
     flexDirection: "row",
     alignItems: "center",
@@ -138,6 +144,7 @@ const local = StyleSheet.create({
   },
   openText: { ...type.caption, fontWeight: "500", flexShrink: 1 },
   full: { flex: 1 },
+  margin: { paddingHorizontal: GUTTER, paddingTop: space.md },
   bar: {
     flexDirection: "row",
     alignItems: "center",

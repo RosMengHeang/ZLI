@@ -52,7 +52,7 @@ export function BuddyRequests({
           focusRadius={radius.md}
           style={({ pressed }) => [
             local.helper,
-            { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
+            { backgroundColor: pressed ? palette.raised : palette.attention, borderColor: palette.border },
           ]}
         >
           <BuddyFace buddy={buddy} size={18} body />

@@ -3,7 +3,7 @@ import { type PermissionMode, permissionProblem } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 
-import { type FoundProvider, filterModelOptions, type ProviderAccountOption } from "../lib/models.js";
+import { accountForModel, type FoundProvider, filterModelOptions, type ProviderAccountOption } from "../lib/models.js";
 import { PERMISSIONS, permissionColor, permissionOption } from "../lib/permissions.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
 import { Button, Sheet, Tappable } from "./components.js";
@@ -156,7 +156,9 @@ export function ModelPicker({
   };
   const picked = (providerId: string, accountId: string | undefined, id: string | undefined) =>
     !isDifferentAgent(providerId, accountId) && value.model === id;
-  const viewingOtherAgent = active ? isDifferentAgent(active.provider, active.accountId) : false;
+  const viewingOtherAgent = active
+    ? isDifferentAgent(active.provider, accountForModel(active.provider, active, value))
+    : false;
   const chosen = permissionOption(permission);
   const effortLabel = effort ? reasoningLabel(effort) : defaultLevel ? reasoningLabel(defaultLevel) : "Default";
 
@@ -427,8 +429,7 @@ export function ModelPicker({
               </View>
             }
             renderItem={({ item: row }) => {
-              const rowAccount =
-                !searching && active && row.provider === active.provider ? active.accountId : undefined;
+              const rowAccount = accountForModel(row.provider, active, value);
               const on = picked(row.provider, rowAccount, row.id);
               const blocked = Boolean(agentSwitchBlocked) && isDifferentAgent(row.provider, rowAccount);
               const disabled = !onModel || blocked;

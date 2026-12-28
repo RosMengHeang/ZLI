@@ -3,10 +3,16 @@ import type { Tone } from "./views.js";
 
 export type Palette = {
   readonly scheme: "light" | "dark";
-  /** The window: screens and the space between islands. */
+  /** The page. Lists, settings and replies sit straight on it. */
   readonly canvas: string;
-  /** Islands: grouped lists, the terminal, request cards. */
+  /** A box on the page: the composer, a request, the terminal. Never an ordinary row. */
   readonly surface: string;
+  /** The box around what waits on the person. Opaque, because swipe actions hide behind its rows. */
+  readonly attention: string;
+  /** A sheet over the page. */
+  readonly sheet: string;
+  /** The picked option on a segmented track. */
+  readonly thumb: string;
   /** Controls, the composer, and the user's own messages. */
   readonly raised: string;
   /** Pressed controls. */
@@ -52,11 +58,14 @@ export type SyntaxName =
   | "deleted"
   | "invalid";
 
-/** The desktop's Dark (onyx) theme, with islands lifted one step off the black canvas. */
+/** The desktop's Dark (onyx) theme, with boxes lifted one step off the black page. */
 export const dark: Palette = {
   scheme: "dark",
   canvas: "#000000",
   surface: "#111113",
+  attention: "#1c1710",
+  sheet: "#111113",
+  thumb: "#2b2b31",
   raised: "#18181b",
   overlay: "#26262b",
   well: "#0a0a0b",
@@ -101,12 +110,15 @@ export const dark: Palette = {
   },
 };
 
-/** The desktop's Light (daylight) theme: white islands on a soft gray ground. */
+/** The desktop's Light (daylight) theme: the page is the desktop's white work card, and boxes are its soft gray. */
 export const light: Palette = {
   scheme: "light",
-  canvas: "#ececeb",
-  surface: "#ffffff",
-  raised: "#f5f5f4",
+  canvas: "#ffffff",
+  surface: "#f7f7f5",
+  attention: "#fbf4e6",
+  sheet: "#ffffff",
+  thumb: "#ffffff",
+  raised: "#eeeeec",
   overlay: "#e4e4e1",
   well: "#f3f3f1",
   separator: "rgba(0, 0, 0, 0.07)",
@@ -150,11 +162,14 @@ export const light: Palette = {
   },
 };
 
-/** The desktop's Midnight theme: near black with soft charcoal islands and a calm blue accent. */
+/** The desktop's Midnight theme: near black with soft charcoal boxes and a calm blue accent. */
 export const midnight: Palette = {
   ...dark,
   canvas: "#0f0f0f",
   surface: "#1a1a1a",
+  attention: "#221e16",
+  sheet: "#1a1a1a",
+  thumb: "#313131",
   raised: "#212121",
   overlay: "#2c2c2c",
   well: "#121212",
@@ -172,6 +187,9 @@ export const tide: Palette = {
   scheme: "dark",
   canvas: "#070b16",
   surface: "#0d1324",
+  attention: "#1c1c1e",
+  sheet: "#0d1324",
+  thumb: "#243156",
   raised: "#131b31",
   overlay: "#1c2643",
   well: "#0a0f1d",

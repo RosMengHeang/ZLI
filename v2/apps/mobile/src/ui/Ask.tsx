@@ -3,7 +3,7 @@ import { StyleSheet, View } from "react-native";
 
 import { space, usePalette } from "../theme.js";
 
-/** Wraps the message box together with what comes next in the chat. Its edge is stronger when that waits on the person. */
+/** Wraps the message box together with what comes next in the chat. It takes the attention ground when that waits on the person. */
 export function NextFrame({ tone, children }: { tone: "none" | "quiet" | "ask"; children: ReactNode }) {
   const palette = usePalette();
   // The same views stay in every tone, so the message box keeps its focus and its unsent picks.
@@ -14,7 +14,10 @@ export function NextFrame({ tone, children }: { tone: "none" | "quiet" | "ask"; 
           ? null
           : [
               local.frame,
-              { backgroundColor: palette.raised, borderColor: tone === "ask" ? palette.borderStrong : palette.border },
+              {
+                backgroundColor: tone === "ask" ? palette.attention : palette.raised,
+                borderColor: tone === "ask" ? palette.borderStrong : palette.border,
+              },
             ]
       }
     >

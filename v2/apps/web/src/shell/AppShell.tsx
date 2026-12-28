@@ -78,6 +78,7 @@ import {
   rememberActionApproval,
   usePluginContributions,
 } from "../plugins/plugins.js";
+import { phonePrompts } from "../prompts/phonePrompts.js";
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
 import { copyFilesFrom, pullRequestBranch } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
@@ -462,6 +463,7 @@ function WorkspaceApp() {
     const publish = () => void phones.publish(chatSwitches.summary()).catch(() => undefined);
     const stops = [
       phones.onRequest(async (action) => {
+        if (action.action === "prompts") return { prompts: await phonePrompts(dispatch, action.projectId) };
         if (action.action !== "context") return chatSwitches.act(action);
         const thread = runtimeStore.getSnapshot()?.threads.find((entry) => entry.threadId === action.threadId);
         const context = thread?.continues && (await chatSwitchContext(runtimeStore, dispatch, thread.continues));

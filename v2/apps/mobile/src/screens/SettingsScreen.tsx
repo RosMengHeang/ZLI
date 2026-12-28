@@ -6,7 +6,7 @@ import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
 import { type SettingsPage, useNavigation } from "../navigation.js";
 import { useNotificationAccess } from "../notifications.js";
 import { usePrefs } from "../PrefsContext.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
+import { GUTTER, mono, space, type, usePalette } from "../theme.js";
 import { Header, Row, Section, StatusText, Tappable } from "../ui/components.js";
 import { Icon, type IconName } from "../ui/Icon.js";
 import { useLinkPart } from "../useLinkPart.js";
@@ -107,13 +107,10 @@ function DesktopCard({ onPress }: { onPress: () => void }) {
       accessibilityLabel={`${pairing.desktopName}, ${connection}, ${address}`}
       accessibilityHint="Shows the pairing and lets you forget this desktop"
       onPress={onPress}
-      focusRadius={radius.island + 4}
-      style={({ pressed }) => [
-        local.hero,
-        { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
-      ]}
+      focusRadius={0}
+      style={({ pressed }) => [local.hero, pressed ? { backgroundColor: palette.raised } : null]}
     >
-      <View style={[local.heroIcon, { backgroundColor: palette.well }]}>
+      <View style={local.icon}>
         <Icon name="monitor" size={24} color={palette.text} />
       </View>
       <View style={local.heroText}>
@@ -157,8 +154,8 @@ function PageRow({
   return (
     <Row
       leading={
-        <View style={[local.tile, { backgroundColor: palette.well }]}>
-          <Icon name={icon} size={18} color={palette.text} />
+        <View style={local.icon}>
+          <Icon name={icon} size={20} color={palette.muted} />
         </View>
       }
       title={title}
@@ -171,18 +168,17 @@ function PageRow({
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.xl },
+  content: { paddingHorizontal: GUTTER, paddingTop: space.xs, gap: space.lg },
   mono: { fontFamily: mono, ...type.meta },
   hero: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.md,
-    padding: space.lg,
-    borderRadius: radius.island + 4,
-    borderWidth: StyleSheet.hairlineWidth,
+    marginHorizontal: -GUTTER,
+    paddingHorizontal: GUTTER,
+    paddingVertical: space.md,
   },
-  heroIcon: { width: 44, height: 44, borderRadius: radius.md + 2, alignItems: "center", justifyContent: "center" },
   heroText: { flex: 1, gap: 2 },
-  heroName: { ...type.headline, fontWeight: "700" },
-  tile: { width: 32, height: 32, borderRadius: radius.sm, alignItems: "center", justifyContent: "center" },
+  heroName: { ...type.headline, fontWeight: "600" },
+  icon: { width: 28, alignItems: "center" },
 });

@@ -54,6 +54,7 @@ describe("demo desktop", () => {
       "Write the login tests",
       "Review the new tests",
       "Pricing page layout",
+      "Plan the settings search",
       "Write the changelog",
       "Run 1",
       "Run 2",
@@ -351,6 +352,25 @@ describe("demo desktop", () => {
     expect(link.getSnapshot().projection?.worktrees.some((worktree) => worktree.projectId === projectId)).toBe(true);
     // Asking again answers with the same project, without another folder.
     expect(await link.ensureScratch()).toEqual({ projectId });
+    link.pause();
+    await link.settled();
+  });
+
+  it("moves a chat to the access its message asks for, as approving a plan does", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    const planned = () =>
+      link.getSnapshot().projection?.threads.find((thread) => thread.chatTitle === "Plan the settings search");
+    expect(planned()?.permissionMode).toBe("read-only");
+    await link.command({
+      type: "thread.queue",
+      threadId: planned()?.threadId ?? "",
+      queueId: crypto.randomUUID(),
+      text: "Go ahead with the plan.",
+      permissionMode: "full-access",
+    });
+    await until(() => planned()?.permissionMode === "full-access");
     link.pause();
     await link.settled();
   });

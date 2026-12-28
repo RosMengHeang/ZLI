@@ -17,8 +17,8 @@ import {
 import { formatResetIn } from "../lib/usageLimit.js";
 import { providerName } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { mono, space, type, usePalette } from "../theme.js";
-import { Card, EmptyState, Header, StatusText } from "../ui/components.js";
+import { GUTTER, radius, space, type, usePalette } from "../theme.js";
+import { Block, EmptyState, Header } from "../ui/components.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
@@ -86,9 +86,10 @@ export function QuotaScreen() {
             No quota to show. Sign in to an agent on the desktop to see it here.
           </Text>
         ) : (
-          readings.map((entry) => (
-            <LimitCard
+          readings.map((entry, index) => (
+            <Login
               key={`${entry.provider}:${entry.accountId}`}
+              first={index === 0}
               reading={entry}
               name={providerName(entry.provider, providers)}
               login={loginName(entry, readings, accounts)}
@@ -100,31 +101,38 @@ export function QuotaScreen() {
   );
 }
 
-function LimitCard({ reading, name, login }: { reading: PlanLimitReading; name: string; login: string | undefined }) {
+/** One signed-in login: its agent, name and plan, then a bar for each of its limits. */
+function Login({
+  reading,
+  name,
+  login,
+  first,
+}: {
+  reading: PlanLimitReading;
+  name: string;
+  login: string | undefined;
+  first: boolean;
+}) {
   const palette = usePalette();
   const now = Date.now();
   const groups = windowGroups(reading.windows);
   const freeResets = reading.state === "ok" ? (reading.freeResets?.available ?? 0) : 0;
   return (
-    <Card>
+    <Block first={first}>
       <View style={local.limitHead}>
         <ProviderMark provider={reading.provider} size={20} color={palette.text} />
         <Text style={[local.limitName, { color: palette.text }]} numberOfLines={1}>
           {name}
           {login ? <Text style={[local.login, { color: palette.muted }]}>{`  ${login}`}</Text> : null}
         </Text>
-        {reading.plan ? <StatusText label={reading.plan} tone="neutral" /> : null}
+        {reading.plan ? <Text style={[local.plan, { color: palette.dim }]}>{reading.plan}</Text> : null}
       </View>
       {reading.state !== "ok" && reading.message ? (
         <Text style={[local.note, { color: palette.muted }]}>{reading.message}</Text>
       ) : null}
       {groups.map((group) => (
         <View key={group.title ?? "plan"} style={local.windowGroup}>
-          {group.title ? (
-            <Text style={[local.poolTitle, { color: palette.text, borderTopColor: palette.separator }]}>
-              {group.title}
-            </Text>
-          ) : null}
+          {group.title ? <Text style={[local.poolTitle, { color: palette.muted }]}>{group.title}</Text> : null}
           <View style={group.title ? local.pool : local.windowGroup}>
             {group.windows.map((window) => (
               <LimitWindow
@@ -142,7 +150,7 @@ function LimitCard({ reading, name, login }: { reading: PlanLimitReading; name: 
           {`${freeResets === 1 ? "1 free reset" : `${freeResets} free resets`}. Use ${freeResets === 1 ? "it" : "them"} in ZLI on your computer, under Settings, Providers.`}
         </Text>
       ) : null}
-    </Card>
+    </Block>
   );
 }
 
@@ -162,7 +170,7 @@ function LimitWindow({ window, pool, now }: { window: PlanLimitWindow; pool: str
         <Text style={[local.windowLabel, { color: palette.text }]}>{label}</Text>
         <Text style={[local.windowValue, { color: palette.text }]}>{`${used}% used`}</Text>
       </View>
-      <View style={[local.track, { backgroundColor: palette.well }]}>
+      <View style={[local.track, { backgroundColor: palette.raised }]}>
         <View
           style={[
             local.fill,
@@ -180,8 +188,9 @@ function LimitWindow({ window, pool, now }: { window: PlanLimitWindow; pool: str
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.md },
-  note: { ...type.footnote, paddingHorizontal: space.xs },
+  content: { paddingHorizontal: GUTTER, paddingTop: space.sm },
+  note: { ...type.footnote },
+  plan: { ...type.meta },
   limitHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
   limitName: { ...type.headline, fontWeight: "600", flex: 1 },
   login: { ...type.meta, fontWeight: "400" },
@@ -189,16 +198,11 @@ const local = StyleSheet.create({
   windowGroup: { gap: space.md },
   pool: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg, rowGap: space.md },
   poolWindow: { gap: 6, flexBasis: "42%", flexGrow: 1 },
-  poolTitle: {
-    ...type.meta,
-    fontWeight: "600",
-    paddingTop: space.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
+  poolTitle: { ...type.meta, fontWeight: "600", paddingTop: space.xs },
   windowHead: { flexDirection: "row", justifyContent: "space-between" },
-  windowLabel: { ...type.meta, fontWeight: "500" },
-  windowValue: { ...type.meta, fontFamily: mono, fontVariant: ["tabular-nums"] },
-  track: { height: 8, borderRadius: 4, overflow: "hidden" },
-  fill: { height: 8, borderRadius: 4 },
+  windowLabel: { ...type.meta },
+  windowValue: { ...type.meta, fontVariant: ["tabular-nums"] },
+  track: { height: 6, borderRadius: radius.round, overflow: "hidden" },
+  fill: { height: 6, borderRadius: radius.round },
   reset: { ...type.caption },
 });

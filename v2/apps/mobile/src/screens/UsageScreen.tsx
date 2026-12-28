@@ -7,8 +7,8 @@ import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { formatTokens, formatUsd, type Read, readUsage, totalTokens } from "../lib/usage.js";
 import { providerName } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
-import { Card, EmptyState, Header, Segmented } from "../ui/components.js";
+import { GUTTER, mono, radius, space, type, usePalette } from "../theme.js";
+import { Block, EmptyState, Header, Segmented } from "../ui/components.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
@@ -138,7 +138,7 @@ function UsageReportView({
         <Stat label="Est. cost" value={formatUsd(report.totals.costUsd)} />
       </View>
 
-      <Card>
+      <Block>
         <View style={local.cardHead}>
           <Text style={[local.cardTitle, { color: palette.text }]}>
             {metric === "cost" ? "Cost by day" : "Tokens by day"}
@@ -148,6 +148,7 @@ function UsageReportView({
               label="Show"
               value={metric}
               onChange={onMetric}
+              compact
               options={[
                 { value: "cost", label: "Cost" },
                 { value: "tokens", label: "Tokens" },
@@ -177,7 +178,7 @@ function UsageReportView({
           <Text style={[local.axisText, { color: palette.dim }]}>{`Peak ${format(peak)}`}</Text>
           <Text style={[local.axisText, { color: palette.dim }]}>{shortDate(days.at(-1)?.date)}</Text>
         </View>
-      </Card>
+      </Block>
 
       <Breakdown title="By agent" rows={rows} total={total} format={format} />
       <Breakdown title="Top models" rows={models} total={total} format={format} mono />
@@ -195,11 +196,7 @@ function shortDate(date: string | undefined): string {
 function Stat({ label, value }: { label: string; value: string }) {
   const palette = usePalette();
   return (
-    <View
-      style={[local.stat, { backgroundColor: palette.surface, borderColor: palette.border }]}
-      accessible
-      accessibilityLabel={`${label}, ${value}`}
-    >
+    <View style={local.stat} accessible accessibilityLabel={`${label}, ${value}`}>
       <Text style={[local.statLabel, { color: palette.muted }]}>{label}</Text>
       <Text style={[local.statValue, { color: palette.text }]} numberOfLines={1} adjustsFontSizeToFit>
         {value}
@@ -224,8 +221,10 @@ function Breakdown({
   const palette = usePalette();
   if (rows.length === 0) return null;
   return (
-    <Card>
-      <Text style={[local.cardTitle, { color: palette.text }]}>{title}</Text>
+    <Block>
+      <Text accessibilityRole="header" style={[local.cardTitle, { color: palette.text }]}>
+        {title}
+      </Text>
       {rows.map((row) => {
         const share = total > 0 ? row.amount / total : 0;
         return (
@@ -245,38 +244,30 @@ function Breakdown({
               </Text>
               <Text style={[local.breakValue, { color: palette.text }]}>{format(row.amount)}</Text>
             </View>
-            <View style={[local.track, { backgroundColor: palette.well }]}>
+            <View style={[local.track, { backgroundColor: palette.raised }]}>
               <View style={[local.fill, { width: `${Math.max(1, share * 100)}%`, backgroundColor: palette.text }]} />
             </View>
           </View>
         );
       })}
-    </Card>
+    </Block>
   );
 }
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.md },
-  note: { ...type.footnote, paddingHorizontal: space.xs },
-  footnote: { ...type.caption, paddingHorizontal: space.xs, marginTop: space.sm },
-  track: { height: 8, borderRadius: 4, overflow: "hidden" },
-  fill: { height: 8, borderRadius: 4 },
-  stats: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-  stat: {
-    flexBasis: "47%",
-    flexGrow: 1,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: space.md,
-    paddingHorizontal: space.md,
-    gap: 2,
-  },
+  content: { paddingHorizontal: GUTTER, paddingTop: space.sm },
+  note: { ...type.footnote, paddingTop: space.lg },
+  footnote: { ...type.caption, marginTop: space.sm },
+  track: { height: 6, borderRadius: radius.round, overflow: "hidden" },
+  fill: { height: 6, borderRadius: radius.round },
+  stats: { flexDirection: "row", gap: space.md, paddingVertical: space.lg },
+  stat: { flex: 1, minWidth: 0, gap: 2 },
   statLabel: { ...type.caption },
-  statValue: { ...type.title, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  statValue: { ...type.title, fontWeight: "600", fontVariant: ["tabular-nums"] },
   cardHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
   cardTitle: { ...type.footnote, fontWeight: "600" },
-  metric: { width: 150 },
+  metric: { width: 176 },
   chart: { flexDirection: "row", alignItems: "flex-end", height: 124, gap: 2 },
   barSlot: { flex: 1, justifyContent: "flex-end" },
   bar: { borderTopLeftRadius: 3, borderTopRightRadius: 3 },

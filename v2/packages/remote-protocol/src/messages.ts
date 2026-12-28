@@ -175,10 +175,22 @@ export const MAX_PHONE_MACHINE_CHATS = 50;
 export const PhoneMachine = z.object({
   id: PhoneMachineId,
   name: z.string().min(1).max(80),
+  /** Unset by a desktop from before it said so. */
+  kind: z.enum(["computer", "server", "sandbox"]).optional(),
   state: z.enum(["connected", "connecting", "offline"]),
   chats: z.array(PhoneMachineChat).max(MAX_PHONE_MACHINE_CHATS),
 });
 export type PhoneMachine = z.infer<typeof PhoneMachine>;
+
+/** The largest document a phone sends. As base64 inside one frame it stays under the gateway's 8 MB frame limit. */
+export const MAX_PHONE_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_PHONE_FILE_CHARS = Math.ceil(MAX_PHONE_FILE_BYTES / 3) * 4;
+
+export const SavedFileAnswer = z.union([
+  z.object({ path: z.string().min(1).max(4_000) }),
+  z.object({ error: z.string().min(1).max(2_000) }),
+]);
+export type SavedFileAnswer = z.infer<typeof SavedFileAnswer>;
 
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
@@ -225,6 +237,16 @@ export const ClientControl = z.discriminatedUnion("type", [
   }),
   /** Asks for the project of chats without a project, adding it when it is missing. Answered with gateway.scratch. */
   z.object({ type: z.literal("gateway.scratch.ensure"), requestId: z.string().min(1).max(200) }),
+  /**
+   * A document for the next message. The desktop keeps it and answers with its path in gateway.file.saved, and the
+   * message names that path, the same as a file picked on the desktop. Only sent when gateway.ready says `files`.
+   */
+  z.object({
+    type: z.literal("gateway.file.save"),
+    requestId: z.string().min(1).max(200),
+    name: z.string().min(1).max(255),
+    dataBase64: z.string().min(1).max(MAX_PHONE_FILE_CHARS),
+  }),
   /** The phone lists chats on the desktop's other machines. Answered with gateway.machines, now and when they change. */
   z.object({ type: z.literal("gateway.machines.follow") }),
   /**
@@ -372,6 +394,10 @@ export const ServerControl = z.discriminatedUnion("type", [
     runs: z.boolean().optional(),
     /** The gateway takes gateway.scratch.ensure. Older desktops close the connection on it. */
     scratch: z.boolean().optional(),
+    /** The gateway takes gateway.file.save. Older desktops close the connection on it. */
+    files: z.boolean().optional(),
+    /** gateway.switch takes the `prompts` action. Older desktops close the connection on it. */
+    prompts: z.boolean().optional(),
     /** The gateway takes gateway.machines.follow and gateway.machine.open. Left out while the person has it off. */
     machines: z.boolean().optional(),
     /** The gateway takes gateway.keepalive. Older desktops close the connection on it. */
@@ -452,6 +478,7 @@ export const ServerUpdate = z.discriminatedUnion("type", [
     answer: PhoneRunAnswer,
   }),
   z.object({ type: z.literal("gateway.scratch"), requestId: z.string().min(1).max(200), answer: ScratchAnswer }),
+  z.object({ type: z.literal("gateway.file.saved"), requestId: z.string().min(1).max(200), answer: SavedFileAnswer }),
   z.object({ type: z.literal("gateway.machines"), machines: z.array(PhoneMachine).max(MAX_PHONE_MACHINES) }),
   /** Why the connection to another machine is about to close, sent sealed because a close carries only a code. */
   z.object({ type: z.literal("gateway.machine.closed"), message: z.string().min(1).max(300) }),

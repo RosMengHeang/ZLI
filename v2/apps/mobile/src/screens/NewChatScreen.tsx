@@ -1,6 +1,6 @@
 import { reasoningLevels } from "@zli-v2/client-runtime";
 import { type GitBranchesResult, type PermissionMode, startingPermission } from "@zli-v2/contracts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -16,6 +16,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { type BranchTarget, branchChoices, filterBranches } from "../lib/branches.js";
+import { composeMessage, hasMessage, saidText } from "../lib/composerChips.js";
+import { changeChips, leaveFailure, returnDraft, takeDraft, useDraft } from "../lib/drafts.js";
 import { type LaunchStep, launchAgent, type Placement, sendCommand, waitForProject } from "../lib/launch.js";
 import {
   branchSuffix,
@@ -30,6 +32,7 @@ import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
 import { mono, radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
+import { ChipStrip, ComposerMenu, useComposerMenu } from "../ui/ComposerMenu.js";
 import {
   EmptyState,
   Field,
@@ -89,14 +92,38 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   const { prefs, setPref } = usePrefs();
   const remembered = prefs.newChat;
   const [pickedPermission, setPermissionMode] = useState<PermissionMode>(remembered.permissionMode);
-  const [draft, setDraft] = useState("");
+  const draftKey = `start:${projectId ?? ""}`;
+  const [draft, setDraft] = useDraft(draftKey);
   const [focused, setFocused] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>();
   const [query, setQuery] = useState("");
   const [branches, setBranches] = useState<Record<string, BranchRead>>({});
   const [step, setStep] = useState<LaunchStep | "opening-folder">();
   const [error, setError] = useState<string>();
-  const drafts = usePhotoDrafts(setError);
+  const openMenu = (close: () => void, character: "@" | "/") => {
+    close();
+    menuRef.current?.(character);
+    // The keyboard cannot open under the sheet, so the box takes focus once that is gone.
+    setTimeout(() => setCaretAt((count) => count + 1), 250);
+  };
+  const menuRef = useRef<((character: "@" | "/") => void) | undefined>(undefined);
+  const drafts = usePhotoDrafts(setError, draftKey, (close) => (
+    <>
+      <SheetOption
+        icon="folder"
+        label="Project files and context"
+        description="Or type @ for files, # for chats and changes, $ for skills"
+        disabled={!project}
+        onPress={() => openMenu(close, "@")}
+      />
+      <SheetOption
+        icon="zap"
+        label="Saved prompts"
+        description="Or type / at the start of a message"
+        onPress={() => openMenu(close, "/")}
+      />
+    </>
+  ));
   const clipboardImage = useClipboardImage(focused);
   const waiting = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => waiting.current?.abort(), []);
@@ -113,6 +140,27 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   // Branches are read through a worktree the project already has; the checkout reads them best.
   const reader = checkout ?? worktrees[0];
   const read = project ? branches[project.projectId] : undefined;
+
+  const [caretAt, setCaretAt] = useState(0);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  useEffect(() => {
+    if (caretAt > 0) input.current?.focus();
+  }, [caretAt]);
+  const picksFrom =
+    chosenTarget?.kind === "existing" ? chosenTarget.worktreeId : (reader?.worktreeId as string | undefined);
+  const menu = useComposerMenu({
+    draftKey,
+    draft,
+    setDraft,
+    enabled: true,
+    worktreeId: picksFrom,
+    projectId: project?.projectId,
+    provider: picked?.provider ?? remembered.provider ?? providers[0]?.provider,
+  });
+  const { chips } = menu;
+  menuRef.current = menu.open;
+  /** Files and context belong to the project they were picked in. */
+  const dropPicks = () => changeChips(draftKey, (current) => current.filter((chip) => chip.kind === "skill"));
 
   const loadBranches = useCallback(async () => {
     if (!project || !reader || noGit) return;
@@ -185,7 +233,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
         : target.kind === "new" && !safeBranchName(newBranch)
           ? "Name the new branch."
           : undefined;
-  const canSend = online && !starting && !missing && (draft.trim().length > 0 || hasPhotos) && !drafts.attaching;
+  const canSend = online && !starting && !missing && hasMessage(draft, drafts.photos, chips) && !drafts.attaching;
 
   const openBranches = () => {
     setQuery("");
@@ -195,7 +243,6 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
 
   const send = async () => {
     if (!(project || noProject) || !providerEntry || !choice) return;
-    const text = draft.trim() || "Look at these photos.";
     const placement: Placement =
       target.kind === "new"
         ? { kind: "new", branch: newBranch, base: defaultBranch }
@@ -233,23 +280,38 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
       setError(outcome.error);
       return;
     }
-    const sent = await sendCommand(
-      link,
-      {
-        type: "thread.queue",
-        threadId: outcome.threadId,
-        queueId: newId(),
-        text,
-        ...(choice.model ? { model: choice.model } : {}),
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-        ...(hasPhotos ? { attachments: attachmentUploads(drafts.photos) } : {}),
-      },
-      "The agent started, but the message did not reach it.",
-    );
+    const taken = takeDraft(draftKey);
+    const message = await composeMessage({
+      text: saidText(taken.text, taken.photos),
+      chips: taken.chips,
+      photos: taken.photos,
+      provider: providerEntry.provider,
+      knownSkills: menu.knownSkills(),
+    });
+    const uploads = attachmentUploads(taken.photos);
+    const sent = !message.ok
+      ? message
+      : await sendCommand(
+          link,
+          {
+            type: "thread.queue",
+            threadId: outcome.threadId,
+            queueId: newId(),
+            text: message.text,
+            ...(choice.model ? { model: choice.model } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+            ...(uploads.length > 0 ? { attachments: uploads } : {}),
+          },
+          "The message did not reach the desktop.",
+        );
     setStep(undefined);
     setPref("newChat", { provider: choice.provider, model: choice.model, permissionMode: pickedPermission });
+    if (!sent.ok) {
+      // This screen goes away now, so the chat that opens has the message in its box and says what went wrong.
+      returnDraft(outcome.threadId, taken);
+      leaveFailure(outcome.threadId, `The agent started, but your message was not sent. ${sent.error}`);
+    }
     navigation.replace({ name: "agent", threadId: outcome.threadId });
-    if (!sent.ok) setError(sent.error);
   };
 
   const close = () => setSheet(undefined);
@@ -364,13 +426,16 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
           ]}
         >
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
+          <ChipStrip chips={chips} onRemove={menu.removeChip} />
+          {focused && !starting ? <ComposerMenu view={menu.menu} /> : null}
           <TextInput
+            ref={input}
             accessibilityLabel="First message"
             value={draft}
-            onChangeText={setDraft}
+            {...menu.inputProps}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            placeholder={hasPhotos ? "Say what to do with the photos" : "Describe the task"}
+            placeholder={hasPhotos ? "Say what to do with them" : "Describe the task"}
             placeholderTextColor={palette.dim}
             selectionColor={palette.accent}
             cursorColor={palette.accent}
@@ -381,10 +446,10 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
           <View style={local.footer}>
             <IconButton
               icon="plus"
-              label="Attach photos"
+              label="Add photos, files or context"
               variant="plain"
               busy={drafts.attaching}
-              disabled={!online || drafts.room === 0 || starting}
+              disabled={!online || starting}
               onPress={drafts.openSheet}
             />
             <View style={[local.rule, { backgroundColor: palette.borderStrong }]} />
@@ -423,6 +488,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
               checked={noProject}
               onPress={() => {
                 setWithoutProject(true);
+                dropPicks();
                 setTarget(undefined);
                 close();
               }}
@@ -437,6 +503,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
               checked={candidate.projectId === project?.projectId}
               onPress={() => {
                 setWithoutProject(false);
+                if (candidate.projectId !== project?.projectId) dropPicks();
                 setChosenProject(candidate.projectId);
                 setTarget(undefined);
                 close();
@@ -589,7 +656,7 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { flexGrow: 1, justifyContent: "center", padding: space.xl },
   intro: { alignItems: "center", gap: space.sm },
-  introTitle: { fontSize: 28, lineHeight: 34, fontWeight: "700", letterSpacing: -0.3, textAlign: "center" },
+  introTitle: { ...type.largeTitle, fontWeight: "600", letterSpacing: -0.3, textAlign: "center" },
   projectPill: {
     flexDirection: "row",
     alignItems: "center",
@@ -604,7 +671,7 @@ const local = StyleSheet.create({
   projectTile: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
   projectName: { ...type.headline, fontWeight: "600", flexShrink: 1 },
   noProject: { ...type.meta, textAlign: "center" },
-  projectPath: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, maxWidth: "100%" },
+  projectPath: { fontFamily: mono, ...type.micro, maxWidth: "100%" },
   where: {
     flexDirection: "row",
     alignItems: "center",
@@ -614,7 +681,7 @@ const local = StyleSheet.create({
     minHeight: TAP - 8,
     paddingHorizontal: space.sm,
   },
-  whereBranch: { fontFamily: mono, fontSize: 13, fontWeight: "500", flexShrink: 1 },
+  whereBranch: { fontFamily: mono, ...type.meta, flexShrink: 1 },
   whereNote: { ...type.caption, flexShrink: 1 },
   dock: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
   status: { paddingHorizontal: space.sm },

@@ -4,7 +4,7 @@ import { StyleSheet, Text, View } from "react-native";
 import type { RunsItem } from "../lib/homeList.js";
 import { runStatus, runsLine } from "../lib/runs.js";
 import { useNavigation } from "../navigation.js";
-import { space, TAP, type, usePalette } from "../theme.js";
+import { GUTTER, space, TAP, type, usePalette } from "../theme.js";
 import { Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
@@ -111,12 +111,12 @@ const local = StyleSheet.create({
     gap: space.sm,
     minHeight: TAP,
     // Starts where the chat's own words start.
-    paddingLeft: space.md + MARK_COLUMN + space.md,
-    paddingRight: space.md,
+    paddingLeft: GUTTER + MARK_COLUMN + space.md,
+    paddingRight: GUTTER,
   },
   words: { flex: 1, minWidth: 0 },
   title: { ...type.caption },
-  text: { ...type.footnote, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  text: { ...type.footnote, fontWeight: "500", fontVariant: ["tabular-nums"] },
   marks: { flexDirection: "row", alignItems: "center", gap: space.md },
   mark: { flexDirection: "row", alignItems: "center", gap: 3 },
   dot: { width: 6, height: 6, marginHorizontal: 3, borderRadius: 3 },

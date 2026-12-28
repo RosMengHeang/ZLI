@@ -1,6 +1,6 @@
 import type { PullRequestInfo, PullRequestStatusResult, WorktreeProjection } from "@zli-v2/contracts";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useQuietSnapshot } from "../LinkContext.js";
@@ -14,9 +14,9 @@ import {
   timeAgo,
 } from "../lib/pullRequests.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
+import { GUTTER, mono, radius, space, type, usePalette } from "../theme.js";
 import { AuthorAvatar } from "../ui/AuthorAvatar.js";
-import { Button, EmptyState, Header, Segmented, Tappable } from "../ui/components.js";
+import { Button, EmptyState, Header, SearchField, Section, Segmented, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
@@ -156,31 +156,12 @@ export function PullRequestsScreen() {
         >
           {rows.length > 0 ? (
             <View style={local.controls}>
-              <View style={[local.searchWrap, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-                <Icon name="search" size={16} color={palette.dim} />
-                <TextInput
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder="Search title, #number, @author, branch"
-                  placeholderTextColor={palette.dim}
-                  returnKeyType="search"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[local.searchInput, { color: palette.text }]}
-                  accessibilityLabel="Search pull requests"
-                />
-                {query.length > 0 ? (
-                  <Tappable
-                    accessibilityRole="button"
-                    accessibilityLabel="Clear search"
-                    onPress={() => setQuery("")}
-                    focusRadius={radius.round}
-                    style={local.clearBtn}
-                  >
-                    <Icon name="x" size={14} color={palette.muted} />
-                  </Tappable>
-                ) : null}
-              </View>
+              <SearchField
+                label="Search pull requests"
+                placeholder="Title, #number, @author, branch"
+                value={query}
+                onChangeText={setQuery}
+              />
               <Segmented<Filter>
                 label="Filter pull requests"
                 value={filter}
@@ -210,17 +191,17 @@ export function PullRequestsScreen() {
           ) : null}
 
           {shown.length > 0 ? (
-            <View style={local.cards}>
+            <Section>
               {shown.map((row) => (
-                <PullCard key={row.worktree.worktreeId} row={row} project={projectName(row.worktree)} />
+                <PullRow key={row.worktree.worktreeId} row={row} project={projectName(row.worktree)} />
               ))}
-            </View>
+            </Section>
           ) : null}
 
           {filteredReady.length > 0 && filter === "open" ? (
-            <Group label="Ready to open" count={filteredReady.length}>
+            <Section title={`Ready to open  ${filteredReady.length}`}>
               {filteredReady.map((entry) => (
-                <ReadyCard
+                <ReadyRow
                   key={entry.worktree.worktreeId}
                   entry={entry}
                   project={projectName(entry.worktree)}
@@ -228,7 +209,7 @@ export function PullRequestsScreen() {
                   onOpened={() => void read()}
                 />
               ))}
-            </Group>
+            </Section>
           ) : null}
         </ScrollView>
       )}
@@ -236,27 +217,13 @@ export function PullRequestsScreen() {
   );
 }
 
-function Group({ label, count, children }: { label: string; count: number; children: ReactNode }) {
-  const palette = usePalette();
-  return (
-    <View style={local.group}>
-      <Text accessibilityRole="header" style={[local.heading, { color: palette.dim }]}>
-        {label}
-        <Text style={local.headingCount}>{`  ${count}`}</Text>
-      </Text>
-      <View style={local.cards}>{children}</View>
-    </View>
-  );
-}
-
-function PullCard({ row, project }: { row: Row; project: string | undefined }) {
+function PullRow({ row, project }: { row: Row; project: string | undefined }) {
   const navigation = useNavigation();
   const palette = usePalette();
   const { pullRequest, worktree } = row;
   const points = pullRequestPoints(pullRequest).slice(0, POINTS_SHOWN);
   const title = pullRequest.title ?? worktree.branch;
   const age = timeAgo(pullRequest.updatedAt)?.replace(" ago", "");
-  const branch = pullRequest.headRefName ?? worktree.branch;
   const author = pullRequest.author?.login;
   const { additions, deletions } = pullRequest;
 
@@ -274,12 +241,8 @@ function PullCard({ row, project }: { row: Row; project: string | undefined }) {
         .join(", ")}
       accessibilityHint="Shows its summary, checks and code"
       onPress={() => navigation.push({ name: "pull", worktreeId: worktree.worktreeId })}
-      focusRadius={radius.island}
-      style={({ pressed }) => [
-        local.card,
-        local.pull,
-        { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
-      ]}
+      focusRadius={0}
+      style={({ pressed }) => [local.row, local.pull, pressed ? { backgroundColor: palette.raised } : null]}
     >
       <AuthorAvatar login={author ?? project ?? `pr-${pullRequest.number}`} size={32} />
       <View style={local.cardBody}>
@@ -299,12 +262,9 @@ function PullCard({ row, project }: { row: Row; project: string | undefined }) {
             ))}
           </Text>
         ) : null}
-        <Text style={[local.metaText, { color: palette.muted }]} numberOfLines={1}>
-          {[`#${pullRequest.number}`, author, project].filter(Boolean).join("  ·  ")}
-        </Text>
-        <View style={local.branchLine}>
-          <Text style={[local.branchMono, { color: palette.dim }]} numberOfLines={1}>
-            {branch}
+        <View style={local.metaLine}>
+          <Text style={[local.metaText, local.grow, { color: palette.dim }]} numberOfLines={1}>
+            {[`#${pullRequest.number}`, author, project].filter(Boolean).join("  ·  ")}
           </Text>
           {additions !== undefined && deletions !== undefined ? (
             <Text style={local.lines}>
@@ -319,7 +279,7 @@ function PullCard({ row, project }: { row: Row; project: string | undefined }) {
 }
 
 /** A branch with commits and no pull request: what it is, and the two ways to open one. */
-function ReadyCard({
+function ReadyRow({
   entry,
   project,
   online,
@@ -371,7 +331,7 @@ function ReadyCard({
   };
 
   return (
-    <View style={[local.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+    <View style={local.row}>
       <View style={local.readyHead}>
         <View style={[local.tile, { backgroundColor: palette.well }]}>
           <Icon name="branch" size={17} color={palette.muted} strokeWidth={2} />
@@ -408,40 +368,20 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: space.lg, paddingTop: space.xs, gap: space.md },
   controls: { gap: space.sm + 2 },
-  searchWrap: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-    minHeight: 42,
-    paddingHorizontal: space.md,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  searchInput: { flex: 1, ...type.footnote, paddingVertical: space.xs },
-  clearBtn: { width: 24, height: 24, alignItems: "center", justifyContent: "center" },
-  empty: { ...type.footnote, paddingHorizontal: space.xs, paddingTop: space.sm },
-  group: { gap: space.sm },
-  heading: { ...type.caption, fontWeight: "600", paddingHorizontal: space.xs, paddingTop: space.xs },
-  headingCount: { fontWeight: "400", fontVariant: ["tabular-nums"] },
-  cards: { gap: space.md },
-  card: {
-    borderRadius: radius.island,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: space.md + 2,
-    gap: space.sm + 2,
-  },
+  empty: { ...type.footnote, paddingTop: space.sm },
+  row: { paddingHorizontal: GUTTER, paddingVertical: space.md, gap: space.sm + 2 },
   pull: { flexDirection: "row", alignItems: "flex-start", gap: space.md },
-  cardBody: { flex: 1, minWidth: 0, gap: 4 },
+  grow: { flex: 1 },
+  cardBody: { flex: 1, minWidth: 0, gap: 2 },
   titleLine: { flexDirection: "row", alignItems: "flex-start", gap: space.sm },
-  title: { ...type.footnote, fontWeight: "600", flex: 1 },
-  time: { fontSize: 11, lineHeight: 16, fontVariant: ["tabular-nums"], paddingTop: 1 },
-  points: { ...type.meta, fontWeight: "500" },
+  title: { ...type.body, fontWeight: "500", flex: 1 },
+  time: { ...type.caption, fontVariant: ["tabular-nums"], paddingTop: 3 },
+  points: { ...type.footnote },
   metaText: { ...type.caption },
-  branchLine: { flexDirection: "row", alignItems: "center", gap: space.md },
-  branchMono: { fontFamily: mono, fontSize: 12, lineHeight: 16, flex: 1 },
-  lines: { fontFamily: mono, fontSize: 12, lineHeight: 16, fontVariant: ["tabular-nums"] },
-  tile: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
+  metaLine: { flexDirection: "row", alignItems: "center", gap: space.md, marginTop: 2 },
+  lines: { ...type.caption, fontFamily: mono, fontVariant: ["tabular-nums"] },
+  tile: { width: 32, height: 32, borderRadius: radius.round, alignItems: "center", justifyContent: "center" },
   readyHead: { flexDirection: "row", alignItems: "center", gap: space.md },
-  branchTitle: { ...type.footnote, fontWeight: "600" },
-  actions: { flexDirection: "row", gap: space.sm, paddingLeft: 36 + space.md },
+  branchTitle: { ...type.footnote, fontFamily: mono },
+  actions: { flexDirection: "row", gap: space.sm, paddingLeft: 32 + space.md },
 });

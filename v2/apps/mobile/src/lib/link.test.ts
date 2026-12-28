@@ -772,6 +772,12 @@ describe("the light feed", () => {
       link.startRuns("1b4e28ba-2fa1-4d2b-883f-0016d3cca427", "Fix it", [{ provider: "codex" }, { provider: "codex" }]),
     ).resolves.toMatchObject({ error: expect.stringContaining("Update ZLI") });
     await expect(link.ensureScratch()).resolves.toMatchObject({ error: expect.stringContaining("Update ZLI") });
+    await expect(link.saveFile("a.pdf", "AA==")).resolves.toMatchObject({
+      error: expect.stringContaining("Update ZLI"),
+    });
+    await expect(link.savedPrompts(undefined)).resolves.toMatchObject({
+      error: expect.stringContaining("Update ZLI"),
+    });
     expect(controls(older.desktop.sent)).toEqual([]);
     link.pause();
     await link.settled();
@@ -924,6 +930,8 @@ describe("RemoteLink machines", () => {
       previewTunnel: false,
       runs: false,
       scratch: false,
+      files: false,
+      prompts: false,
     });
     expect(link.getMachines()).toBeUndefined();
     link.pause();

@@ -61,6 +61,19 @@ export function filterModelOptions(
   });
 }
 
+/**
+ * The account a model in the picker runs on. The agent that is open there gives its own account. A search also lists
+ * other agents' models, and one of the chat's own agent keeps the chat's account.
+ */
+export function accountForModel(
+  provider: string,
+  open: { provider: string; accountId: string | undefined } | undefined,
+  chat: { provider: string; accountId?: string | undefined },
+): string | undefined {
+  if (open?.provider === provider && open.accountId) return open.accountId;
+  return provider === chat.provider ? chat.accountId : undefined;
+}
+
 export type ProviderAccountOption = {
   provider: string;
   accountId: string;

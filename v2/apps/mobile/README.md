@@ -79,7 +79,8 @@ try it.
 
 Set `EXPO_PUBLIC_ZLI_DEMO=1` to run the app against a demo desktop inside it
 (`src/lib/demoDesktop.ts`) instead of a paired one. It shows the sample agents and accepts every
-command. The flag is read at build time, so never set it for a build people install.
+command. `EXPO_PUBLIC_ZLI_DEMO=states` fills Chats with a chat in every state, on the desktop, another
+computer and in the cloud (`src/lib/demoStates.ts`). The flag is read at build time, so never set it for a build people install.
 
 ## Builds and updates
 

@@ -2,7 +2,13 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatSwitches } from "@zli-v2/client-runtime";
-import type { ChatSwitchAction, MobileStreamEvent, PhoneRunAction, PhoneRunGroup } from "@zli-v2/contracts";
+import type {
+  ChatSwitchAction,
+  ChatSwitchAnswer,
+  MobileStreamEvent,
+  PhoneRunAction,
+  PhoneRunGroup,
+} from "@zli-v2/contracts";
 import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import {
   type CreateWebSocket,
@@ -179,6 +185,14 @@ async function fakeRelay(onDesktop: (socket: WsSocket, client: string) => void) 
   };
 }
 
+/** What the window answers by itself, without the waiting switches. */
+function phoneRead(action: ChatSwitchAction): ChatSwitchAnswer | undefined {
+  if (action.action === "context") return {};
+  if (action.action === "prompts")
+    return { prompts: [{ key: "own-1", name: "Tidy", prompt: "Tidy this up.", source: "personal" }] };
+  return undefined;
+}
+
 function closeCode(socket: WsSocket) {
   return new Promise<number>((resolve) => socket.once("close", (code) => resolve(code)));
 }
@@ -236,7 +250,7 @@ describe("MobileGateway", () => {
     switches = new ChatSwitches();
     const switchRelay = new SwitchRelay({
       send: ({ requestId, action }) => {
-        switchRelay.answer({ requestId, answer: action.action === "context" ? {} : switches.act(action) });
+        switchRelay.answer({ requestId, answer: phoneRead(action) ?? switches.act(action as never) });
         return true;
       },
       projection: () => undefined,
@@ -1638,6 +1652,51 @@ describe("MobileGateway", () => {
     session.transport.close();
     await until(() => following.includes(false));
     expect(runRelay.following()).toBe(false);
+  });
+
+  it("keeps a document from the phone, and answers with the saved prompts", async () => {
+    const saved: { name: string; text: string }[] = [];
+    await restartGateway({
+      saveFile: async (name, data) => {
+        if (name === "full.pdf") throw new Error("disk full");
+        saved.push({ name, text: data.toString() });
+        return `/data/phone-files/1/${name}`;
+      },
+    });
+    const { session } = await pairPhone();
+    expect(session.ready).toMatchObject({ files: true, prompts: true });
+    const updates: ServerUpdate[] = [];
+    session.transport.onUpdate?.((update) => updates.push(update));
+    const save = (requestId: string, name: string) =>
+      session.transport.send({
+        type: "gateway.file.save",
+        requestId,
+        name,
+        dataBase64: Buffer.from("Notes").toString("base64"),
+      });
+    save("file-1", "notes.md");
+    save("file-2", "full.pdf");
+    const answers = () => updates.flatMap((update) => (update.type === "gateway.file.saved" ? [update] : []));
+    await until(() => answers().length === 2);
+    expect(saved).toEqual([{ name: "notes.md", text: "Notes" }]);
+    expect(answers().find((update) => update.requestId === "file-1")?.answer).toEqual({
+      path: "/data/phone-files/1/notes.md",
+    });
+    expect(answers().find((update) => update.requestId === "file-2")?.answer).toEqual({
+      error: "The file could not be saved on the computer.",
+    });
+
+    session.transport.send({ type: "gateway.switch", requestId: "prompts-1", request: { action: "prompts" } });
+    await until(() => updates.some((update) => update.type === "gateway.switch.answer"));
+    expect(updates.find((update) => update.type === "gateway.switch.answer")).toMatchObject({
+      requestId: "prompts-1",
+      answer: { prompts: [{ key: "own-1", name: "Tidy" }] },
+    });
+  });
+
+  it("tells a phone when documents cannot be kept", async () => {
+    const { session } = await pairPhone();
+    expect(session.ready.files).toBe(false);
   });
 
   describe("the light feed", () => {

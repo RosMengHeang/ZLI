@@ -2,7 +2,9 @@ import { createContext, useContext } from "react";
 
 export type Route =
   | { name: "home" }
-  | { name: "agent"; threadId: string }
+  /** With `messageId`, the chat opens at that message. */
+  | { name: "agent"; threadId: string; messageId?: string }
+  | { name: "search" }
   /** A chat on another machine, reached through the desktop. */
   | { name: "machineChat"; machineId: string; machineName: string; threadId: string }
   | { name: "subAgent"; threadId: string; activityId: string; worktreeId?: string }

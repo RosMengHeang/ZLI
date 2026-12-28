@@ -15,7 +15,7 @@ import {
   turnStarts,
 } from "../lib/transcript.js";
 import { isSwitchLine } from "../lib/views.js";
-import { mono, radius, space, type, useChatText, usePalette } from "../theme.js";
+import { mono, radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
 import { ChatFiles, PictureGroup } from "../ui/ChatFiles.js";
 import { Sheet, SheetOption, ShimmerText, Tappable, useScreenReader } from "../ui/components.js";
 import { useCopy } from "../ui/copy.js";
@@ -23,7 +23,9 @@ import { Icon } from "../ui/Icon.js";
 import { CitationContext, SourcesRow } from "../ui/Links.js";
 import { Markdown, SelectableContext } from "../ui/Markdown.js";
 import { VisualPage } from "../ui/VisualPage.js";
+import { type Quotable, QuoteSheet } from "./QuoteSheet.js";
 import { SubAgentsCard } from "./SubAgentsCard.js";
+import type { OlderMessages } from "./useOlderMessages.js";
 import { WorkBlock } from "./WorkBlock.js";
 
 /** Turns a chat shows before the older ones fold under "Show earlier messages". */
@@ -37,6 +39,15 @@ const FAR_UP = 480;
 const SCROLL_NOISE = 6;
 
 type Held = { text: string; key: string };
+
+/** The way to messages from before the ones the phone has. */
+export type Older = Pick<OlderMessages, "more" | "lost" | "loading" | "error" | "load">;
+
+/** Rows after a found message that the chat opens with, and how many more each "Show newer messages" adds. */
+const AFTER_FOUND = 8;
+const NEWER_STEP = 40;
+const KEEP_PLACE = { minIndexForVisible: 0 };
+const FOUND_MS = 2_500;
 
 /** A conversation, newest at the bottom: messages, folded work, sub-agents, and whatever `tail` puts after them. */
 export function ChatLog({
@@ -52,6 +63,10 @@ export function ChatLog({
   useReply,
   onRegenerate,
   onEdit,
+  onQuote,
+  replaced,
+  older,
+  showMessageId,
 }: {
   threadId: string;
   worktreeId: string;
@@ -69,10 +84,29 @@ export function ChatLog({
   /** Asks for the last message's answer again. Left out while that cannot be done. */
   onRegenerate?: (() => void) | undefined;
   /** Puts a sent message's words back in the message box. */
-  onEdit?: ((text: string) => void) | undefined;
+  onEdit?: ((text: string, messageId: string) => void) | undefined;
+  /** Adds part of a message to the next one. */
+  onQuote?: ((text: string, message: Quotable) => void) | undefined;
+  /** Rows that a new version of an older message replaced. */
+  replaced?: ReadonlySet<string> | undefined;
+  older?: Older | undefined;
+  /** Opens the chat at this message, for one found by a search. */
+  showMessageId?: string | undefined;
 }) {
   const palette = usePalette();
-  const [everything, setEverything] = useState(false);
+  const [everything, setEverything] = useState(showMessageId !== undefined);
+  const [quoting, setQuoting] = useState<Quotable>();
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [found, setFound] = useState(showMessageId);
+  // A list can only jump to rows it has drawn, so a chat opened at a message far back ends a little after it.
+  const [until, setUntil] = useState(() => {
+    const at = showMessageId === undefined ? -1 : items.findIndex((item) => item.key === showMessageId);
+    return at < 0 ? undefined : items[at + AFTER_FOUND]?.key;
+  });
+  const touched = useRef(false);
+  // Until the end has been reached, newer rows must not move what is being read.
+  const [openedBack] = useState(until !== undefined);
+  const [atEnd, setAtEnd] = useState(!openedBack);
   // Going back down offers the way to the end. While reading upward it would only cover the text.
   const [jump, setJump] = useState(false);
   const lastY = useRef(0);
@@ -81,21 +115,48 @@ export function ChatLog({
   const readsAloud = useScreenReader();
   const list = useRef<FlatList<TranscriptItem>>(null);
   const { copied, copy } = useCopy();
+  const untilAt = until === undefined ? -1 : items.findIndex((item) => item.key === until);
+  const cut = untilAt >= 0 && untilAt < items.length - 1;
   const folded = useMemo(
-    () => (everything ? { shown: items, hidden: 0 } : lastTurns(items, TURNS_SHOWN)),
-    [items, everything],
+    () =>
+      everything ? { shown: cut ? items.slice(0, untilAt + 1) : items, hidden: 0 } : lastTurns(items, TURNS_SHOWN),
+    [items, everything, cut, untilAt],
   );
+  const lastSent = items.findLast((item) => item.kind === "message" && item.message.role === "user")?.key;
+  const [firstSent] = useState(lastSent);
+  const [sentBefore, setSentBefore] = useState(lastSent);
+  if (lastSent !== sentBefore) {
+    setSentBefore(lastSent);
+    setUntil(undefined);
+    setAtEnd(true);
+  }
+  // What the person sends is at the end, so the chat goes there. Rows that just came in are drawn first.
+  useEffect(() => {
+    if (!atEnd || (!openedBack && lastSent === firstSent)) return undefined;
+    const go = setTimeout(() => {
+      list.current?.scrollToOffset({ offset: 0, animated: false });
+      // An instant jump may send no scroll event for where it landed.
+      lastY.current = 0;
+      setJump(false);
+    }, 60);
+    return () => clearTimeout(go);
+  }, [atEnd, openedBack, lastSent, firstSent]);
   const newestFirst = useMemo(() => [...folded.shown].reverse(), [folded]);
   const ends = useMemo(() => turnEnds(items), [items]);
   const starts = useMemo(() => turnStarts(items), [items]);
   const sources = useMemo(() => sourcesByTurn(items), [items]);
   const lastSaid = items.findLast((item) => item.kind === "message")?.key;
   // Rows are memoized, so what they call must stay the same function.
+  const quote = (message: Quotable) => {
+    setQuoting(message);
+    setQuoteOpen(true);
+  };
   const handlers = useRef({ onRegenerate, onEdit, onUse: useReply?.onPress });
   handlers.current = { onRegenerate, onEdit, onUse: useReply?.onPress };
   const [stable] = useState(() => ({
     regenerate: () => handlers.current.onRegenerate?.(),
-    edit: (text: string) => handlers.current.onEdit?.(text),
+    edit: (text: string, messageId: string) => handlers.current.onEdit?.(text, messageId),
+    quote,
     use: (text: string) => handlers.current.onUse?.(text),
     hold: (message: Held) => {
       setHeld(message);
@@ -108,7 +169,44 @@ export function ChatLog({
   // A reply still being written gets its Copy once the turn ends.
   const writingKey = running ? items.findLast((item) => item.kind === "message")?.key : undefined;
 
-  const foot = (
+  // The list is upside down, so the end of a row is its first line.
+  const seek = () => {
+    const index = newestFirst.findIndex((item) => item.key === found);
+    if (index >= 0) list.current?.scrollToIndex({ index, viewPosition: 1, animated: false });
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat opens.
+  useEffect(() => {
+    if (!found) return undefined;
+    // Rows above and below take their real heights as they draw, so the place is found again, unless the person moved.
+    const tries = [0, 250, 700].map((wait) =>
+      setTimeout(() => {
+        if (!touched.current) seek();
+      }, wait),
+    );
+    const done = setTimeout(() => setFound(undefined), FOUND_MS);
+    return () => {
+      for (const attempt of tries) clearTimeout(attempt);
+      clearTimeout(done);
+    };
+  }, []);
+
+  const foot = cut ? (
+    <View style={local.newer}>
+      <Tappable
+        accessibilityRole="button"
+        onPress={() => setUntil(items[untilAt + NEWER_STEP]?.key)}
+        focusRadius={radius.round}
+        hitSlop={4}
+        style={({ pressed }) => [
+          local.earlier,
+          { backgroundColor: pressed ? palette.overlay : palette.raised, borderColor: palette.border },
+        ]}
+      >
+        <Icon name="chevronDown" size={14} color={palette.muted} />
+        <Text style={[local.earlierText, { color: palette.muted }]}>Show newer messages</Text>
+      </Tappable>
+    </View>
+  ) : (
     <View style={local.tail}>
       {tail}
       {running && !liveKey ? <WorkingStatus key={turnId ?? "turn"} label={liveLabel} /> : null}
@@ -140,6 +238,35 @@ export function ChatLog({
         <Icon name="chevronUp" size={14} color={palette.muted} />
         <Text style={[local.earlierText, { color: palette.muted }]}>Show earlier messages</Text>
       </Tappable>
+    ) : older && (older.more || older.lost) ? (
+      <View style={local.older}>
+        {older.error ? <Text style={[local.meta, { color: palette.muted }]}>{older.error}</Text> : null}
+        {older.more ? (
+          <Tappable
+            accessibilityRole="button"
+            accessibilityState={{ busy: older.loading }}
+            disabled={older.loading}
+            onPress={older.load}
+            focusRadius={radius.round}
+            hitSlop={4}
+            style={({ pressed }) => [
+              local.earlier,
+              { backgroundColor: pressed ? palette.overlay : palette.raised, borderColor: palette.border },
+            ]}
+          >
+            {older.loading ? (
+              <ActivityIndicator size="small" color={palette.muted} />
+            ) : (
+              <Icon name="chevronUp" size={14} color={palette.muted} />
+            )}
+            <Text style={[local.earlierText, { color: palette.muted }]}>
+              {older.loading ? "Loading older messages" : older.error ? "Try again" : "Load older messages"}
+            </Text>
+          </Tappable>
+        ) : (
+          <Text style={[local.meta, { color: palette.muted }]}>Older messages are no longer stored.</Text>
+        )}
+      </View>
     ) : undefined;
 
   const row = (item: TranscriptItem): ReactElement => {
@@ -156,7 +283,7 @@ export function ChatLog({
       case "agents":
         return <SubAgentsCard agents={item.agents} worktreeId={worktreeId} />;
       case "compacted":
-        return <Compacted summary={item.summary} />;
+        return <Compacted summary={item.summary} running={running && item.key === items.at(-1)?.key} />;
       case "message":
         return (
           <Message
@@ -172,6 +299,7 @@ export function ChatLog({
             sources={item.message.turnId ? sources.get(item.message.turnId) : undefined}
             onRegenerate={onRegenerate && item.key === lastSaid ? stable.regenerate : undefined}
             onEdit={onEdit ? stable.edit : undefined}
+            onQuote={onQuote ? stable.quote : undefined}
             onHold={stable.hold}
             buttons={readsAloud}
           />
@@ -186,28 +314,53 @@ export function ChatLog({
         inverted
         data={newestFirst}
         keyExtractor={(item) => item.key}
-        renderItem={({ item }) => row(item)}
+        renderItem={({ item }) =>
+          replaced?.has(item.key) ? (
+            <View style={local.replaced}>
+              {item.kind === "message" && item.message.role === "user" ? (
+                <Text style={[local.stamp, { color: palette.muted }]}>Replaced by your edit</Text>
+              ) : null}
+              <View style={local.faded}>{row(item)}</View>
+            </View>
+          ) : item.key === found ? (
+            <View style={[local.found, { backgroundColor: palette.well }]}>{row(item)}</View>
+          ) : (
+            row(item)
+          )
+        }
+        onScrollBeginDrag={() => {
+          touched.current = true;
+        }}
+        // Before the first rows have their heights. The next try finds them.
+        onScrollToIndexFailed={() => {}}
+        // Newer rows go in below what is being read, which must not move.
+        maintainVisibleContentPosition={!atEnd ? KEEP_PLACE : undefined}
         contentContainerStyle={local.transcript}
         keyboardShouldPersistTaps="handled"
-        initialNumToRender={8}
+        initialNumToRender={showMessageId ? AFTER_FOUND + 4 : 8}
         maxToRenderPerBatch={6}
         windowSize={7}
         ListHeaderComponent={foot}
         ListFooterComponent={earlier}
         onScroll={({ nativeEvent: { contentOffset } }) => {
           const moved = contentOffset.y - lastY.current;
+          if (contentOffset.y <= 1 && !cut && touched.current) setAtEnd(true);
           if (contentOffset.y <= FAR_UP) setJump(false);
           else if (Math.abs(moved) > SCROLL_NOISE) setJump(moved < 0);
           lastY.current = contentOffset.y;
         }}
         scrollEventThrottle={100}
       />
-      {jump || (readsAloud && lastY.current > FAR_UP) ? (
+      {jump || cut || (readsAloud && lastY.current > FAR_UP) ? (
         <View style={local.jump} pointerEvents="box-none">
           <Tappable
             accessibilityRole="button"
             accessibilityLabel="Jump to the latest message"
-            onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+            onPress={() => {
+              setUntil(undefined);
+              setAtEnd(true);
+              if (atEnd) list.current?.scrollToOffset({ offset: 0, animated: true });
+            }}
             hitSlop={8}
             focusRadius={radius.round}
             style={({ pressed }) => [
@@ -236,11 +389,31 @@ export function ChatLog({
             description="Puts the words back in the message box"
             onPress={() => {
               setHolding(false);
-              if (held) onEdit(held.text);
+              if (held) onEdit(held.text, held.key);
+            }}
+          />
+        ) : null}
+        {onQuote ? (
+          <SheetOption
+            icon="message"
+            label="Quote"
+            description="Adds part of it to your next message"
+            onPress={() => {
+              setHolding(false);
+              if (held) quote({ messageId: held.key, role: "user", text: held.text });
             }}
           />
         ) : null}
       </Sheet>
+      <QuoteSheet
+        message={quoting}
+        visible={quoteOpen}
+        onClose={() => setQuoteOpen(false)}
+        onQuote={(text, message) => {
+          setQuoteOpen(false);
+          onQuote?.(text, message);
+        }}
+      />
     </View>
   );
 }
@@ -266,16 +439,17 @@ function WorkingStatus({ label }: { label: string }) {
 }
 
 /** Where the conversation was compacted. The summary the agent carries on from opens under it. */
-const Compacted = memo(function Compacted({ summary }: { summary: string | undefined }) {
+const Compacted = memo(function Compacted({ summary, running }: { summary: string | undefined; running: boolean }) {
   const palette = usePalette();
   const chatText = useChatText();
   const [open, setOpen] = useState(false);
   const line = <View style={[local.line, { backgroundColor: palette.border }]} />;
+  const label = running ? "Compacting the conversation" : "Conversation compacted";
   return (
     <View style={local.compacted}>
       <Tappable
         accessibilityRole={summary ? "button" : "text"}
-        accessibilityLabel="Conversation compacted"
+        accessibilityLabel={label}
         {...(summary ? { accessibilityState: { expanded: open }, accessibilityHint: "Shows the summary" } : {})}
         disabled={!summary}
         onPress={() => setOpen((value) => !value)}
@@ -283,7 +457,7 @@ const Compacted = memo(function Compacted({ summary }: { summary: string | undef
         style={local.divider}
       >
         {line}
-        <Text style={[local.meta, { color: palette.muted }]}>Conversation compacted</Text>
+        <Text style={[local.meta, { color: palette.muted }]}>{label}</Text>
         {summary ? <Icon name={open ? "chevronUp" : "chevronDown"} size={14} color={palette.muted} /> : null}
         {line}
       </Tappable>
@@ -348,7 +522,7 @@ const UserBubble = memo(function UserBubble({
   time: string | undefined;
   copied: boolean;
   onCopy: (text: string, key: string) => void;
-  onEdit: ((text: string) => void) | undefined;
+  onEdit: ((text: string, messageId: string) => void) | undefined;
   onHold: (message: Held) => void;
   /** Shows Copy and Edit under the message, for people who cannot see that it can be held. */
   buttons: boolean;
@@ -379,10 +553,7 @@ const UserBubble = memo(function UserBubble({
         disabled={!said}
         delayLongPress={300}
         onLongPress={() => onHold({ text: said, key: message.messageId })}
-        style={({ pressed }) => [
-          local.bubble,
-          { backgroundColor: pressed ? palette.raised : palette.well, borderColor: palette.border },
-        ]}
+        style={({ pressed }) => [local.bubble, { backgroundColor: pressed ? palette.overlay : palette.raised }]}
       >
         {message.steered ? (
           <View style={local.steered}>
@@ -458,7 +629,7 @@ const UserBubble = memo(function UserBubble({
               label="Edit and send again"
               bare
               color={palette.dim}
-              onPress={() => onEdit(said)}
+              onPress={() => onEdit(said, message.messageId)}
             />
           ) : null}
         </View>
@@ -480,6 +651,7 @@ const Message = memo(function Message({
   sources,
   onRegenerate,
   onEdit,
+  onQuote,
   onHold,
   buttons,
 }: {
@@ -496,7 +668,8 @@ const Message = memo(function Message({
   /** The pages the message's turn looked at. */
   sources: TurnSources | undefined;
   onRegenerate: (() => void) | undefined;
-  onEdit: ((text: string) => void) | undefined;
+  onEdit: ((text: string, messageId: string) => void) | undefined;
+  onQuote: ((message: Quotable) => void) | undefined;
   onHold: (message: Held) => void;
   buttons: boolean;
 }) {
@@ -563,6 +736,14 @@ const Message = memo(function Message({
                 color={copied ? palette.tones.green.ink : palette.muted}
                 onPress={() => onCopy(message.text, message.messageId)}
               />
+              {onQuote && message.role === "assistant" ? (
+                <ReplyAction
+                  icon="message"
+                  label="Quote"
+                  color={palette.muted}
+                  onPress={() => onQuote({ messageId: message.messageId, role: "assistant", text })}
+                />
+              ) : null}
               {onRegenerate ? (
                 <ReplyAction icon="reload" label="Regenerate" color={palette.muted} onPress={onRegenerate} />
               ) : null}
@@ -589,7 +770,7 @@ function ReplyAction({
   color,
   onPress,
 }: {
-  icon: "check" | "copy" | "arrowUp" | "reload" | "pencil";
+  icon: "check" | "copy" | "arrowUp" | "reload" | "pencil" | "message";
   label: string;
   /** The icon alone. The label is still read aloud. */
   bare?: boolean;
@@ -626,6 +807,8 @@ const local = StyleSheet.create({
   workingSpinner: { transform: [{ scale: 0.78 }] },
   workingLabel: { ...type.footnote, fontWeight: "500" },
   workingTime: { ...type.meta, fontVariant: ["tabular-nums"] },
+  // Clear of the Latest button, which floats over the end of the list.
+  newer: { paddingBottom: TAP + space.sm },
   earlier: {
     flexDirection: "row",
     alignItems: "center",
@@ -637,6 +820,10 @@ const local = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   earlierText: { ...type.footnote, fontWeight: "500" },
+  older: { alignItems: "center", gap: space.sm },
+  replaced: { gap: space.xs },
+  faded: { opacity: 0.55 },
+  found: { borderRadius: radius.md, marginHorizontal: -space.sm, padding: space.sm },
   jump: { position: "absolute", left: 0, right: 0, bottom: space.sm, alignItems: "center" },
   jumpButton: {
     flexDirection: "row",
@@ -664,8 +851,7 @@ const local = StyleSheet.create({
     gap: space.sm,
     paddingHorizontal: space.md + 2,
     paddingVertical: space.sm + 2,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.composer,
   },
   tagRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   smallChip: {

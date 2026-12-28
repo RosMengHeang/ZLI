@@ -25,6 +25,7 @@ import { NewGroupScreen } from "./screens/NewGroupScreen.js";
 import { PullRequestScreen } from "./screens/PullRequestScreen.js";
 import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
 import { QuotaScreen } from "./screens/QuotaScreen.js";
+import { SearchScreen } from "./screens/SearchScreen.js";
 import { SettingsPageScreen } from "./screens/SettingsPages.js";
 import { SettingsScreen } from "./screens/SettingsScreen.js";
 import { SideChatScreen } from "./screens/SideChatScreen.js";
@@ -197,7 +198,15 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
     case "home":
       return <HomeScreen />;
     case "agent":
-      return <AgentScreen key={route.threadId} threadId={route.threadId} />;
+      return (
+        <AgentScreen
+          key={route.threadId}
+          threadId={route.threadId}
+          {...(route.messageId ? { messageId: route.messageId } : {})}
+        />
+      );
+    case "search":
+      return <SearchScreen />;
     case "machineChat":
       return (
         <MachineChatScreen

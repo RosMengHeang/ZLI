@@ -24,7 +24,7 @@ import {
 } from "../lib/changes.js";
 import { chatName } from "../lib/chatName.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
+import { GUTTER, mono, radius, space, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Field, Header, IconButton, Notice, Row, Section } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
@@ -367,11 +367,11 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   grow: { flex: 1 },
   totals: { ...type.meta, fontVariant: ["tabular-nums"], flexShrink: 1 },
-  content: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.lg, flexGrow: 1 },
+  content: { paddingHorizontal: GUTTER, paddingTop: space.xs, gap: space.lg, flexGrow: 1 },
   counts: { ...type.meta, fontFamily: mono, fontVariant: ["tabular-nums"] },
   badge: { width: 24, height: 24, borderRadius: radius.sm - 2, alignItems: "center", justifyContent: "center" },
   badgeLetter: { fontFamily: mono, ...type.caption, fontWeight: "700" },
-  commit: { padding: space.md, gap: space.md },
+  commit: { paddingHorizontal: GUTTER, paddingVertical: space.xs, gap: space.md },
   done: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.xs },
   doneText: { ...type.footnote, flex: 1 },
 });

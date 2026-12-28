@@ -5,8 +5,9 @@ import { Animated, Easing, Platform, StyleSheet, Text, View } from "react-native
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
-import { useQuietProjection } from "../LinkContext.js";
+import { useMachines, useQuietProjection } from "../LinkContext.js";
 import { buddyRows } from "../lib/buddies.js";
+import { machinesWaiting } from "../lib/homeList.js";
 import { glassTabBar } from "../lib/prefs.js";
 import { limitedAgents } from "../lib/usageLimit.js";
 import { pendingRequests } from "../lib/views.js";
@@ -123,14 +124,16 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const projection = useQuietProjection();
+  const machines = useMachines();
   const dark = palette.scheme === "dark";
   // Counts of things waiting on the person, the only reason a tab carries a number.
   const badges: Partial<Record<TabName, number>> = {
-    home: pendingRequests(projection).length + limitedAgents(projection).length,
+    home: pendingRequests(projection).length + limitedAgents(projection).length + machinesWaiting(machines),
     buddies: buddyRows(projection).filter((row) => row.status.tone === "amber").length,
   };
-  // The picked tab sits in a rounded capsule: a lighter pane of glass on the glass bar, the raised fill on the strip.
-  const capsule = glass ? (dark ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.7)") : palette.raised;
+  // The picked tab sits in a rounded capsule: a pane of glass on the glass bar, the raised fill on the strip. On
+  // white, a lighter pane would not show, so there it is a darker one.
+  const capsule = glass ? (dark ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.06)") : palette.raised;
   // One capsule for the whole row, measured from the tabs and sprung across to the picked one, so changing tab
   // slides rather than jumps.
   const reduced = useReducedMotion();
@@ -149,7 +152,7 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
       slide.setValue(frame.x);
       return;
     }
-    Animated.spring(slide, { toValue: frame.x, useNativeDriver: true, speed: 18, bounciness: 5 }).start();
+    Animated.spring(slide, { toValue: frame.x, useNativeDriver: true, speed: 18, bounciness: 0 }).start();
   }, [frame, reduced, slide]);
   const capsuleView = frame ? (
     <Animated.View
@@ -203,8 +206,8 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
             <Icon name={tab.icon} size={22} color={color} strokeWidth={selected ? 2.25 : 1.75} />
           )}
           {badge > 0 ? (
-            <View style={[local.badge, { backgroundColor: palette.tones.amber.ink, borderColor: palette.surface }]}>
-              <Text style={[local.badgeText, { color: palette.surface }]}>{badge > 9 ? "9+" : badge}</Text>
+            <View style={[local.badge, { backgroundColor: palette.tones.amber.ink, borderColor: palette.canvas }]}>
+              <Text style={[local.badgeText, { color: palette.canvas }]}>{badge > 9 ? "9+" : badge}</Text>
             </View>
           ) : null}
         </View>
@@ -219,7 +222,7 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
         accessibilityRole="tabbar"
         style={[
           local.bar,
-          { paddingBottom: insets.bottom + space.xs, backgroundColor: palette.surface, borderColor: palette.border },
+          { paddingBottom: insets.bottom + space.xs, backgroundColor: palette.canvas, borderColor: palette.border },
         ]}
       >
         {capsuleView}
@@ -247,7 +250,7 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
         </Svg>
       </View>
       <View pointerEvents="box-none" style={[local.floatWrap, { bottom: bottomOffset }]}>
-        <View style={[local.shadow, { shadowOpacity: dark ? 0.45 : 0.16, elevation: dark ? 0 : 10 }]}>
+        <View style={[local.shadow, { shadowOpacity: dark ? 0.45 : 0.1, elevation: dark ? 0 : 3 }]}>
           {nativeGlass ? (
             <GlassView style={local.float} glassEffectStyle="regular" isInteractive>
               <View accessibilityRole="tabbar" style={local.floatRow}>
@@ -256,9 +259,7 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
               </View>
             </GlassView>
           ) : (
-            <View
-              style={[local.float, { borderColor: dark ? "rgba(255, 255, 255, 0.16)" : "rgba(255, 255, 255, 0.85)" }]}
-            >
+            <View style={[local.float, { borderColor: dark ? "rgba(255, 255, 255, 0.16)" : palette.border }]}>
               {Platform.OS === "ios" ? (
                 <BlurView intensity={dark ? 60 : 80} tint={dark ? "dark" : "light"} style={StyleSheet.absoluteFill} />
               ) : null}

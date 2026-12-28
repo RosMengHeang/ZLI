@@ -4,7 +4,15 @@ import { describe, expect, it } from "vitest";
 
 import { demoProjection } from "./demoDesktop.js";
 import { ids } from "./fixtures.js";
-import { byFolder, byNeed, edgeOf, FOLDER_CHATS_SHOWN, machineItems } from "./homeList.js";
+import {
+  byFolder,
+  byNeed,
+  edgeOf,
+  FOLDER_CHATS_SHOWN,
+  machineItems,
+  machinesWaiting,
+  waitsOnPerson,
+} from "./homeList.js";
 import { runsLine } from "./runs.js";
 import { projectSections } from "./views.js";
 
@@ -16,7 +24,6 @@ describe("byNeed", () => {
     expect(items.filter((item) => item.kind === "group").map((item) => item.title)).toEqual([
       "Needs you",
       "Working",
-      "Terminals",
       "Done",
     ]);
     const done = items.at(-1);
@@ -40,7 +47,14 @@ describe("byNeed", () => {
     expect(byNeed(quiet, undefined)[0]).toMatchObject({ key: "done", folded: false });
   });
 
-  it("rounds only the ends of each island", () => {
+  it("boxes the group that waits on the person and nothing else", () => {
+    const items = byNeed(projection, true);
+    const next = items.findIndex((item, index) => index > 0 && item.kind === "group");
+    expect(items[0]?.key).toBe("waiting");
+    expect(items.map((_, index) => waitsOnPerson(items, index))).toEqual(items.map((_, index) => index < next));
+  });
+
+  it("marks the first and last row of each group", () => {
     const items = byNeed(projection, true);
     for (const [index, item] of items.entries()) {
       if (item.kind === "group") continue;
@@ -171,10 +185,11 @@ describe("best-of runs", () => {
     const items = byFolder(withRuns, sections, { collapsed: [], expanded: new Set() }, [group]);
     const chatAt = items.findIndex((item) => item.kind === "chat" && item.key === ids.working);
     expect(items[chatAt + 1]?.kind).toBe("runs");
-    expect(items.filter((item) => item.kind === "chat")).toEqual(
-      byFolder(projection, projectSections(projection), { collapsed: [], expanded: new Set() }).filter(
-        (item) => item.kind === "chat",
-      ),
+    // Every chat still has its own row, and no run has one. Runs may move their folder's worktrees about.
+    const whole = { collapsed: [], expanded: new Set<string>([ids.project]) };
+    const chatKeys = (list: typeof items) => list.flatMap((item) => (item.kind === "chat" ? [item.key] : [])).sort();
+    expect(chatKeys(byFolder(withRuns, sections, whole, [group]))).toEqual(
+      chatKeys(byFolder(projection, projectSections(projection), whole)),
     );
 
     const stopped = { ...group, sourceThreadId: "not-listed", sourceSessionId: "not-listed" };
@@ -190,6 +205,7 @@ describe("machineItems", () => {
   const machine: PhoneMachine = PhoneMachine.parse({
     id: "demo-laptop",
     name: "Laptop upstairs",
+    kind: "computer",
     state: "connected",
     chats: [
       {
@@ -224,7 +240,9 @@ describe("machineItems", () => {
     expect(items[own.length]).toMatchObject({
       kind: "machine",
       key: "machine:demo-laptop",
-      title: "On Laptop upstairs",
+      title: "Laptop upstairs",
+      cloud: false,
+      note: "Another computer",
       tone: "green",
       count: 2,
     });
@@ -237,15 +255,86 @@ describe("machineItems", () => {
     expect(machineItems(undefined)).toEqual([]);
   });
 
+  it("keeps Done last, with what finished on every machine in it", () => {
+    const [chat] = machine.chats;
+    if (!chat) throw new Error("no chat");
+    const ran = {
+      ...chat,
+      threadId: ids.stopped as typeof chat.threadId,
+      title: "Load test",
+      status: "idle",
+      lastAt: "2099-01-01T00:00:00.000Z",
+    };
+    const box: PhoneMachine = { ...machine, id: "box", name: "Load test box", kind: "sandbox", chats: [ran] };
+    const mixed: PhoneMachine = {
+      ...machine,
+      chats: [...machine.chats, { ...ran, status: "failed", lastAt: undefined }],
+    };
+    const own = byNeed(projection, true).filter((item) => item.kind === "chat").length;
+
+    const folded = byNeed(projection, undefined, [], [mixed, box]);
+    expect(folded.slice(-3).map((item) => item.key)).toEqual([
+      "machine:demo-laptop",
+      `machine:demo-laptop:${chat.threadId}`,
+      "done",
+    ]);
+    expect(folded.at(-3)).toMatchObject({ count: 1 });
+    expect(folded.at(-1)).toMatchObject({ folded: true, newest: { name: "Load test" } });
+
+    const open = byNeed(projection, true, [], [mixed, box]);
+    const at = open.findIndex((item) => item.key === "done");
+    // The newest comes first wherever it ran, and one with no time comes last.
+    expect(open[at + 1]).toMatchObject({ kind: "machineChat", machineName: "Load test box", cloud: true, mixed: true });
+    expect(open.at(-1)).toMatchObject({ kind: "machineChat", machineName: "Laptop upstairs", cloud: false });
+    expect(open.filter((item) => item.kind === "chat")).toHaveLength(own);
+    const head = open[at];
+    expect(head?.kind === "group" && head.count).toBe(open.length - at - 1);
+  });
+
+  it("puts what waits on the person on any machine under Needs you, unless it cannot take an answer", () => {
+    const asks = `machine:demo-laptop:${machine.chats[1]?.threadId}`;
+    const items = byNeed(projection, false, [], [machine]);
+    const at = items.findIndex((item) => item.key === asks);
+    expect(waitsOnPerson(items, at)).toBe(true);
+    expect(items[at]).toMatchObject({ mixed: true, machineName: "Laptop upstairs" });
+    const own = byNeed(projection, false)[0];
+    expect(items[0]).toMatchObject({ key: "waiting", count: (own?.kind === "group" ? own.count : 0) + 1 });
+    expect(machinesWaiting([machine])).toBe(1);
+
+    // With nothing of the desktop's own to answer, the group is still there.
+    const calm = { ...projection, threads: [], requests: [] } as unknown as typeof projection;
+    expect(
+      byNeed(calm, false, [], [machine])
+        .map((item) => item.key)
+        .slice(0, 2),
+    ).toEqual(["waiting", asks]);
+
+    const offline: PhoneMachine = { ...machine, state: "offline" };
+    const away = byNeed(projection, false, [], [offline]);
+    expect(
+      waitsOnPerson(
+        away,
+        away.findIndex((item) => item.key === asks),
+      ),
+    ).toBe(false);
+    expect(machinesWaiting([offline])).toBe(0);
+    expect(machinesWaiting(undefined)).toBe(0);
+  });
+
   it("leaves out machines without chats and notes the ones it cannot reach", () => {
     expect(machineItems([{ ...machine, chats: [] }])).toEqual([]);
     expect(machineItems([{ ...machine, state: "offline" }])[0]).toMatchObject({
       kind: "machine",
-      title: "On Laptop upstairs",
-      note: "Not connected",
+      title: "Laptop upstairs",
+      note: "Another computer, not connected",
       tone: "neutral",
       count: 2,
     });
-    expect(machineItems([{ ...machine, state: "connecting" }])[0]).toMatchObject({ note: "Connecting" });
+    expect(machineItems([{ ...machine, state: "connecting" }])[0]).toMatchObject({
+      note: "Another computer, connecting",
+    });
+    expect(machineItems([{ ...machine, kind: "sandbox" }])[0]).toMatchObject({ note: "Cloud sandbox", cloud: true });
+    // A desktop from before this does not say what the machine is.
+    expect(machineItems([{ ...machine, kind: undefined }])[0]).toMatchObject({ note: "Another machine", cloud: false });
   });
 });

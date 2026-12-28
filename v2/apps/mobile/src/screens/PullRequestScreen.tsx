@@ -35,7 +35,7 @@ import {
 } from "../lib/pullRequests.js";
 import type { Tone } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { mono, type Palette, radius, space, type, useChatText, usePalette } from "../theme.js";
+import { GUTTER, mono, type Palette, radius, space, type, useChatText, usePalette } from "../theme.js";
 import { AuthorAvatar } from "../ui/AuthorAvatar.js";
 import { Button, EmptyState, Header, IconButton, Notice, Tappable } from "../ui/components.js";
 import { Icon, type IconName } from "../ui/Icon.js";
@@ -97,7 +97,7 @@ export function PullRequestScreen({ worktreeId }: { worktreeId: string }) {
   };
 
   return (
-    <View style={[local.screen, { backgroundColor: palette.surface }]}>
+    <View style={[local.screen, { backgroundColor: palette.canvas }]}>
       <Header
         title={noun === "merge request" ? "Merge request" : "Pull request"}
         onBack={navigation.back}
@@ -315,7 +315,7 @@ function Tabs({
   return (
     <View
       accessibilityRole="tablist"
-      style={[local.tabs, { backgroundColor: palette.surface, borderColor: palette.border }]}
+      style={[local.tabs, { backgroundColor: palette.canvas, borderColor: palette.border }]}
     >
       {item("summary", "Summary")}
       {item("code", "Code", pullRequest.changedFiles)}
@@ -740,12 +740,12 @@ function Avatar({ login }: { login: string }) {
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  head: { gap: space.sm + 2, paddingHorizontal: space.xl, paddingTop: space.sm, paddingBottom: space.md },
-  title: { fontSize: 19, lineHeight: 26, fontWeight: "600", letterSpacing: -0.2 },
+  head: { gap: space.sm + 2, paddingHorizontal: GUTTER, paddingTop: space.sm, paddingBottom: space.md },
+  title: { ...type.title, fontWeight: "600", letterSpacing: -0.2 },
   byline: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm - 2, rowGap: space.xs },
   byText: { ...type.meta },
   branches: { flexDirection: "row", alignItems: "center", gap: 5, maxWidth: "100%", flexShrink: 1 },
-  mono: { fontFamily: mono, fontSize: 12 },
+  mono: { fontFamily: mono, ...type.caption },
   state: {
     flexDirection: "row",
     alignItems: "center",
@@ -773,11 +773,17 @@ const local = StyleSheet.create({
     borderRadius: radius.sm,
   },
   tabText: { ...type.footnote, fontWeight: "600" },
-  tabCount: { minWidth: 20, paddingHorizontal: 6, borderRadius: 999, alignItems: "center" },
-  tabCountText: { fontSize: 11, lineHeight: 17, fontVariant: ["tabular-nums"] },
+  tabCount: {
+    minWidth: 20,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.round,
+    alignItems: "center",
+  },
+  tabCountText: { ...type.micro, fontVariant: ["tabular-nums"] },
   spacer: { flex: 1 },
-  size: { fontFamily: mono, fontSize: 12, lineHeight: 16 },
-  body: { gap: space.xl, paddingHorizontal: space.xl, paddingTop: space.lg },
+  size: { fontFamily: mono, ...type.caption },
+  body: { gap: space.xl, paddingHorizontal: GUTTER, paddingTop: space.lg },
   section: { gap: space.sm + 2 },
   sectionHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
   sectionTitle: { ...type.meta, fontWeight: "600", flex: 1 },
@@ -810,7 +816,7 @@ const local = StyleSheet.create({
     padding: space.md,
     gap: space.xs,
   },
-  logText: { fontFamily: mono, fontSize: 11.5, lineHeight: 16 },
+  logText: { fontFamily: mono, ...type.caption },
   card: { padding: space.md, gap: space.sm },
   cardHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
   threadHead: {
@@ -822,12 +828,12 @@ const local = StyleSheet.create({
     paddingBottom: space.sm,
   },
   author: { ...type.footnote, fontWeight: "600", flex: 1 },
-  path: { fontFamily: mono, fontSize: 12, flex: 1 },
+  path: { fontFamily: mono, ...type.caption, flex: 1 },
   hunk: { flexGrow: 0 },
   hunkLines: { paddingHorizontal: space.md, paddingBottom: space.md },
-  hunkLine: { fontFamily: mono, fontSize: 11.5, lineHeight: 16 },
+  hunkLine: { fontFamily: mono, ...type.caption },
   comment: { gap: space.sm, padding: space.md },
   authorChip: { flexDirection: "row", alignItems: "center", gap: 5 },
   file: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, paddingHorizontal: space.md },
-  filePath: { fontFamily: mono, fontSize: 12.5, flex: 1 },
+  filePath: { fontFamily: mono, ...type.caption, flex: 1 },
 });

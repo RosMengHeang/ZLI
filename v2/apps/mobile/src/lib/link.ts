@@ -6,6 +6,7 @@ import {
   type PhoneRunAction,
   type PhoneRunAnswer,
   type PhoneRunGroup,
+  ProjectId,
   type RpcResponse,
   type RuntimeProjection,
   type ScratchAnswer,
@@ -26,6 +27,7 @@ import {
   type RemoteFailure,
   type RemoteSession,
   type RemoteTransport,
+  type SavedFileAnswer,
   type ServerControl,
 } from "@zli-v2/remote-protocol";
 
@@ -56,6 +58,8 @@ const NO_MACHINES_MESSAGE =
 /** Longer than the desktop itself waits, so its own words about what went wrong arrive first. */
 const RUNS_TIMEOUT_MS = 70_000;
 const SCRATCH_TIMEOUT_MS = 20_000;
+/** A few megabytes over the relay on a phone connection. */
+const FILE_TIMEOUT_MS = 90_000;
 /** The screen is redrawn for new events at most this often. */
 const PROJECTION_INTERVAL_MS = 100;
 /** A connection that drops sooner than this counts as a failed attempt, so a flapping desktop backs off. */
@@ -98,6 +102,10 @@ export type LinkSnapshot = {
     readonly runs: boolean;
     /** It has a project for chats without one. */
     readonly scratch: boolean;
+    /** It keeps documents sent from a phone. */
+    readonly files: boolean;
+    /** It lists its saved prompts. */
+    readonly prompts: boolean;
   };
 };
 
@@ -157,8 +165,8 @@ export class RemoteLink {
   /** The current connection, when its desktop takes agent switches. */
   #switching: RemoteTransport | undefined;
   readonly #answers = new Map<string, (answer: ChatSwitchAnswer) => void>();
-  /** Requests about runs and the no-project folder that wait for the desktop's answer. */
-  readonly #asks = new Map<string, (answer: PhoneRunAnswer | ScratchAnswer) => void>();
+  /** Requests about runs, documents and the no-project folder that wait for the desktop's answer. */
+  readonly #asks = new Map<string, (answer: PhoneRunAnswer | ScratchAnswer | SavedFileAnswer) => void>();
   #away = false;
   /** The current connection, when its desktop sends the light feed. */
   #slim: RemoteTransport | undefined;
@@ -191,7 +199,7 @@ export class RemoteLink {
       generation: 0,
       pairing: options.pairing,
       route: undefined,
-      capabilities: { browser: false, previewTunnel: false, runs: false, scratch: false },
+      capabilities: { browser: false, previewTunnel: false, runs: false, scratch: false, files: false, prompts: false },
     };
   }
 
@@ -325,6 +333,26 @@ export class RemoteLink {
     }));
   }
 
+  /** Puts a document on the computer, where agents read it from the path this answers with. */
+  saveFile(name: string, dataBase64: string): Promise<SavedFileAnswer> {
+    return this.#ask<SavedFileAnswer>(this.#snapshot.capabilities.files, FILE_TIMEOUT_MS, (requestId) => ({
+      type: "gateway.file.save",
+      requestId,
+      name,
+      dataBase64,
+    }));
+  }
+
+  /** The prompts saved on the computer: the project's, the person's own, and those of plugins. */
+  savedPrompts(projectId: string | undefined): Promise<ChatSwitchAnswer> {
+    if (!this.#snapshot.capabilities.prompts)
+      return Promise.resolve({ error: "Update ZLI on the desktop to use your saved prompts here." });
+    return this.switchAgent({
+      action: "prompts",
+      ...(projectId ? { projectId: ProjectId.parse(projectId) } : {}),
+    });
+  }
+
   /** Keeps one run and deletes the group's other runs with their worktrees and branches. */
   keepRun(groupId: string, threadId: string): Promise<PhoneRunAnswer> {
     return this.#ask(this.#snapshot.capabilities.runs, RUNS_TIMEOUT_MS, (requestId) => ({
@@ -343,7 +371,7 @@ export class RemoteLink {
     }));
   }
 
-  #ask<Answer extends PhoneRunAnswer | ScratchAnswer>(
+  #ask<Answer extends PhoneRunAnswer | ScratchAnswer | SavedFileAnswer>(
     supported: boolean,
     timeoutMs: number,
     message: (requestId: string) => ClientControl,
@@ -355,7 +383,7 @@ export class RemoteLink {
     if (!supported) return Promise.resolve({ error: "Update ZLI on the desktop to do this from the phone." });
     return new Promise((resolve) => {
       const requestId = this.#options.newId();
-      const finish = (answer: PhoneRunAnswer | ScratchAnswer) => {
+      const finish = (answer: PhoneRunAnswer | ScratchAnswer | SavedFileAnswer) => {
         clearTimeout(timer);
         this.#asks.delete(requestId);
         // The desktop answers each kind of request with its own kind of answer.
@@ -715,6 +743,8 @@ export class RemoteLink {
         previewTunnel: machineId === undefined && session.ready.previewTunnel === true,
         runs: machineId === undefined && session.ready.runs === true,
         scratch: machineId === undefined && session.ready.scratch === true,
+        files: machineId === undefined && session.ready.files === true,
+        prompts: machineId === undefined && session.ready.prompts === true,
       },
     });
     if (pairingChanged) this.#options.onPairingChange?.(pairing);
@@ -724,7 +754,11 @@ export class RemoteLink {
       if (update.type === "gateway.switches") this.#update({ switches: update.switches });
       else if (update.type === "gateway.switch.answer") this.#answers.get(update.requestId)?.(update.answer);
       else if (update.type === "gateway.runs") this.#update({ runs: update.groups });
-      else if (update.type === "gateway.runs.answer" || update.type === "gateway.scratch")
+      else if (
+        update.type === "gateway.runs.answer" ||
+        update.type === "gateway.scratch" ||
+        update.type === "gateway.file.saved"
+      )
         this.#asks.get(update.requestId)?.(update.answer);
       else if (update.type === "gateway.machines") this.#showMachines(update.machines);
     });

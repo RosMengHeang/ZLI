@@ -90,6 +90,8 @@ export interface MobileGatewayOptions {
   };
   /** The project for chats without a project, added when it is missing. */
   scratch?: () => Promise<ScratchAnswer>;
+  /** Keeps a document a phone sent and resolves with its path. */
+  saveFile?: (name: string, data: Buffer) => Promise<string>;
   /** Chats on the desktop's other machines. */
   machines?: PhoneMachines;
   desktopName: () => string;
@@ -779,6 +781,8 @@ export class MobileGateway {
                 switches: options.switches !== undefined,
                 runs: options.runs !== undefined,
                 scratch: options.scratch !== undefined,
+                files: options.saveFile !== undefined,
+                prompts: options.switches !== undefined,
                 ...(options.machines?.enabled ? { machines: true } : {}),
                 keepalive: true,
                 slim: true,
@@ -909,6 +913,16 @@ export class MobileGateway {
               type: "gateway.scratch",
               requestId: control.data.requestId,
               answer,
+            } satisfies ServerUpdate);
+            return;
+          }
+          case "gateway.file.save": {
+            const { requestId, name, dataBase64 } = control.data;
+            const path = await options.saveFile?.(name, Buffer.from(dataBase64, "base64")).catch(() => undefined);
+            sendSealed({
+              type: "gateway.file.saved",
+              requestId,
+              answer: path ? { path } : { error: "The file could not be saved on the computer." },
             } satisfies ServerUpdate);
             return;
           }

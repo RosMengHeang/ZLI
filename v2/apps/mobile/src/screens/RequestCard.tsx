@@ -73,7 +73,7 @@ function Card({ request, provider, docked = false, more = 0, onAnswering, onPick
     <View
       style={[
         local.card,
-        docked ? local.docked : [local.alone, { backgroundColor: palette.surface, borderColor: palette.border }],
+        docked ? local.docked : [local.alone, { backgroundColor: palette.attention, borderColor: palette.border }],
       ]}
     >
       {approval ? (
@@ -468,11 +468,11 @@ const local = StyleSheet.create({
   ask: { gap: space.xs },
   lead: { ...type.meta },
   title: { ...type.body, fontWeight: "600", lineHeight: 22 },
-  command: { fontFamily: mono, fontSize: 15, lineHeight: 22 },
+  command: { fontFamily: mono, ...type.footnote },
   body: { ...type.footnote, lineHeight: 20 },
   field: { gap: space.xxs },
   beside: { flexDirection: "row", gap: space.md },
-  besideLabel: { width: 76 },
+  besideLabel: { minWidth: 76, flexShrink: 0 },
   fieldLabel: { ...type.meta, lineHeight: 20 },
   code: { fontFamily: mono, ...type.meta, lineHeight: 20 },
   choices: { gap: space.md, paddingTop: 2 },

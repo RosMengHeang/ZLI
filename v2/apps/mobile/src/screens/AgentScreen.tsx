@@ -1,4 +1,4 @@
-import { conversationThreads, latestThread, movedText } from "@zli-v2/client-runtime";
+import { clipQuoteText, conversationThreads, latestThread, movedText, quoteKey } from "@zli-v2/client-runtime";
 import { savedPermission, startingPermission } from "@zli-v2/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Linking, StyleSheet, Text, View } from "react-native";
@@ -6,8 +6,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useLinkSnapshot, useMachine } from "../LinkContext.js";
 import { chatName } from "../lib/chatName.js";
 import { chatStatusLine } from "../lib/chatStatus.js";
-import { addToDraft, chatDraftKey } from "../lib/drafts.js";
+import { compactView } from "../lib/compact.js";
+import { addChip } from "../lib/composerChips.js";
+import { addToDraft, changeChips, chatDraftKey, readDraft, setDraft, startEdit, takeFailure } from "../lib/drafts.js";
+import { editPlan, replacedKeys } from "../lib/editMessage.js";
 import { sendCommand } from "../lib/launch.js";
+import { APPROVE_TEXT, approveNote, CHANGE_TEXT, planToApprove } from "../lib/planApproval.js";
 import { regenerable, regenerateCommand } from "../lib/regenerate.js";
 import { sideChatOf } from "../lib/sideChat.js";
 import { pullRequestLinks } from "../lib/transcript.js";
@@ -46,22 +50,25 @@ import { Devices } from "./Devices.js";
 import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
 import { NextRequest } from "./NextStep.js";
+import { PlanAnswer } from "./PlanAnswer.js";
 import { useRunning } from "./Running.js";
 import { SideChatScreen } from "./SideChatScreen.js";
 import { UpNext } from "./UpNext.js";
 import { UsageLimitNotice } from "./UsageLimitNotice.js";
 import { useInterrupt } from "./useInterrupt.js";
+import { useOlderMessages } from "./useOlderMessages.js";
+import { markReplaced, useReplaced } from "./useReplaced.js";
 import { useTranscript } from "./useTranscript.js";
 
 /** A chat. One that was opened beside another chat shows as that chat's side chat. */
-export function AgentScreen({ threadId }: { threadId: string }) {
+export function AgentScreen({ threadId, messageId }: { threadId: string; messageId?: string }) {
   const main = useLinkSnapshot().projection?.threads.find((thread) => thread.threadId === threadId)?.forkOf;
   const machine = useMachine();
   // Side chats ask the desktop to open one, which a machine connection does not allow.
-  return main && !machine ? <SideChatScreen mainId={main} /> : <ChatScreen threadId={threadId} />;
+  return main && !machine ? <SideChatScreen mainId={main} /> : <ChatScreen threadId={threadId} messageId={messageId} />;
 }
 
-function ChatScreen({ threadId: openedId }: { threadId: string }) {
+function ChatScreen({ threadId: openedId, messageId }: { threadId: string; messageId: string | undefined }) {
   const navigation = useNavigation();
   const link = useLink();
   const machine = useMachine();
@@ -73,7 +80,11 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   // The chat may have moved to another agent since, here or on the desktop, so the screen follows it.
   const thread = projection && latestThread(projection.threads, openedId);
   const threadId = thread?.threadId ?? openedId;
-  const [error, setError] = useState<string>();
+  // A new chat whose first message did not go out opens with the reason, and the message back in the box.
+  const [error, setError] = useState<string | undefined>(() => takeFailure(openedId));
+  const [focusAt, setFocusAt] = useState(0);
+  const [approved, setApproved] = useState<string>();
+  const [approving, setApproving] = useState(false);
   const [pullsOpen, setPullsOpen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const closeDevices = useCallback(() => setDevicesOpen(false), []);
@@ -82,7 +93,6 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const regenerating = useRef(false);
   const tools = useAgentTools(threadId, setError);
   const actions = useListActions(setError);
-  const { items, liveLabel, plan } = useTranscript(projection, thread);
   const { interrupting, interrupt } = useInterrupt(thread, setError);
   // The agents before it first, so the one that has the chat now is the one a new connection asks for again.
   const chain =
@@ -91,6 +101,10 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
           .map((entry) => entry.threadId)
           .join(" ")
       : threadId;
+  const older = useOlderMessages(projection, chain);
+  const { items, liveLabel, plan } = useTranscript(projection, thread, older.pages);
+  const ranges = useReplaced();
+  const replaced = useMemo(() => replacedKeys(items, ranges), [items, ranges]);
   useEffect(() => {
     for (const id of chain.split(" ")) link.viewThread(id);
   }, [link, chain]);
@@ -176,6 +190,35 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
     regenerating.current = false;
     if (!outcome.ok) setError(outcome.error);
   };
+  const draftKey = chatDraftKey(thread, projection.threads);
+  const movesChats = !machine && snapshot.switches !== undefined;
+  const compact = machine
+    ? undefined
+    : compactView(projection, thread, conversationMessages(projection, thread), {
+        movesChats,
+        ended: over,
+        openRequests: requests.length,
+      });
+  const planId = over || waiting || compact?.compacting ? undefined : planToApprove(thread, items, settled);
+  const planWaits = planId !== undefined && planId !== approved;
+  const approvePlan = async () => {
+    setApproving(true);
+    setError(undefined);
+    const outcome = await sendCommand(
+      link,
+      {
+        type: "thread.queue",
+        threadId,
+        queueId: newId(),
+        text: APPROVE_TEXT,
+        ...(thread.capabilities.permissionSwitch === "in-session" ? { permissionMode: "full-access" } : {}),
+      },
+      "The answer did not reach the desktop.",
+    );
+    setApproving(false);
+    if (outcome.ok) setApproved(planId);
+    else setError(outcome.error);
+  };
   const asked = over ? undefined : requests[0]?.request;
   const inAnswer = asked !== undefined && answering && typing;
   // What waits on the person goes on the message box; progress sits there only when nothing does.
@@ -191,7 +234,10 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
       asking={asked !== undefined}
     />
   );
-  const askAside = () => navigation.push({ name: "side", mainId: threadId });
+  const askAside = (question = "") => {
+    if (question) addToDraft(`side:${threadId}`, question);
+    navigation.push({ name: "side", mainId: threadId });
+  };
   const canSide = said && !ended && !machine;
   /** For a desktop too old to move a chat itself: the new agent starts without the conversation. */
   const switchAgent = async (nextProvider: string, nextModel: string | undefined, nextAccountId?: string) => {
@@ -236,7 +282,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
               label: "Side chat",
               icon: "message" as const,
               description: hasSide ? "Return to the side chat" : "Ask an aside without interrupting",
-              onPress: askAside,
+              onPress: () => askAside(),
             },
           ]
         : []),
@@ -297,7 +343,26 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
         liveLabel={liveLabel}
         turnId={thread.activeTurnId}
         onRegenerate={again ? () => void regenerate() : undefined}
-        onEdit={over ? undefined : (text) => addToDraft(chatDraftKey(thread, projection.threads), text)}
+        onEdit={
+          over
+            ? undefined
+            : (text, messageId) => {
+                startEdit(draftKey, { messageId, text });
+                setFocusAt((count) => count + 1);
+              }
+        }
+        onQuote={
+          over || machine
+            ? undefined
+            : (text, message) => {
+                const quote = { ...message, id: quoteKey(message.messageId, text), text: clipQuoteText(text) };
+                changeChips(draftKey, (chips) => addChip(chips, { kind: "quote", quote }));
+                setFocusAt((count) => count + 1);
+              }
+        }
+        replaced={replaced}
+        older={older}
+        showMessageId={messageId}
         nameOf={(id) => {
           const sender = projection.threads.find((candidate) => candidate.threadId === id);
           return sender && chatName(projection, sender);
@@ -349,7 +414,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
             )}
           </View>
         ) : (
-          <NextFrame tone={asked ? "ask" : joined ? "quiet" : "none"}>
+          <NextFrame tone={asked || planWaits ? "ask" : joined ? "quiet" : "none"}>
             {asked ? (
               <NextRequest
                 request={asked}
@@ -360,17 +425,42 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
                 progress={progress}
                 onAnswering={setAnswering}
               />
-            ) : joined ? (
-              progress
-            ) : null}
+            ) : (
+              <>
+                {joined ? progress : null}
+                {planWaits && !typing ? (
+                  <PlanAnswer
+                    note={approveNote(thread)}
+                    online={online}
+                    busy={approving}
+                    onApprove={() => void approvePlan()}
+                    onChange={() => {
+                      setDraft(draftKey, `${CHANGE_TEXT}${readDraft(draftKey)}`);
+                      setFocusAt((count) => count + 1);
+                    }}
+                  />
+                ) : null}
+              </>
+            )}
             <View style={inAnswer ? local.hidden : null}>
               <Composer
                 key={threadId}
-                draftKey={chatDraftKey(thread, projection.threads)}
+                draftKey={draftKey}
+                projectId={worktree?.projectId}
+                compact={compact}
+                onNew={
+                  machine || !online
+                    ? undefined
+                    : () => navigation.push({ name: "start", ...(worktree ? { projectId: worktree.projectId } : {}) })
+                }
+                onAside={canSide ? askAside : undefined}
+                planEdit={(edit) => editPlan(items, edit)}
+                onReplaced={markReplaced}
+                focusAt={focusAt}
                 thread={thread}
                 queued={queued}
                 waiting={waiting}
-                movesChats={!machine && snapshot.switches !== undefined}
+                movesChats={movesChats}
                 needsContext={needsContext}
                 name={agentName}
                 provider={projection.providers?.find((entry) => entry.provider === thread.provider)}

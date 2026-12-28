@@ -701,6 +701,9 @@ async function main(): Promise<void> {
       fetch: (url, init) => net.fetch(url, init),
       browser: () => browserManager,
       machines,
+      filesFolder: process.env.ZLI_DATABASE_PATH
+        ? `${databasePath}.phone-files`
+        : join(app.getPath("userData"), "phone-files"),
       scratch: async () => {
         const client = runtime;
         if (!client || !scratchFolderPath) return { error: "ZLI is still starting. Try again in a moment." };

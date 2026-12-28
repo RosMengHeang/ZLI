@@ -1,4 +1,4 @@
-import { conversationThreads, providerName, threadMessages } from "@zli-v2/client-runtime";
+import { conversationThreads, endsWithCompaction, providerName, threadMessages } from "@zli-v2/client-runtime";
 import type {
   PermissionMode,
   ProjectProjection,
@@ -119,12 +119,6 @@ export type ActivityGroup = {
   title: string;
   tone: Tone;
   items: ActivityCardRow[];
-};
-
-export type ShellRow = {
-  shell: TerminalProjection;
-  project: ProjectProjection;
-  worktree: WorktreeProjection;
 };
 
 const statusOrder: Record<Tone, number> = { amber: 0, blue: 1, red: 2, green: 3, neutral: 4 };
@@ -363,7 +357,11 @@ function readConversation(projection: RuntimeProjection, thread: ThreadProjectio
   for (const entry of conversationThreads(thread, projection.threads)) {
     const written = threadMessages(projection, entry.threadId);
     if (written.length === 0 && entry !== thread) continue;
-    if (before)
+    // A chat that compacted goes on with a fresh session of the same agent, and the divider says so already.
+    if (
+      before &&
+      !(before.provider === entry.provider && endsWithCompaction(threadMessages(projection, before.threadId)))
+    )
       messages.push({
         messageId: `switch:${entry.threadId}`,
         threadId: entry.threadId,
@@ -552,16 +550,14 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
   });
 }
 
-/** Running shells across all work projects, for the list that is not grouped by folder. */
-export function runningShells(projection: RuntimeProjection): ShellRow[] {
-  const projects = new Map(projection.projects.map((project) => [project.projectId, project]));
-  const worktrees = new Map(projection.worktrees.map((worktree) => [worktree.worktreeId, worktree]));
-  return projection.terminals.flatMap((shell) => {
-    if (shell.kind === "agent" || (shell.status !== "running" && shell.status !== "starting")) return [];
-    const worktree = worktrees.get(shell.worktreeId);
-    const project = worktree && projects.get(worktree.projectId);
-    return worktree && project ? [{ shell, project, worktree }] : [];
-  });
+/** The shells running in one worktree, for the chats that work there. */
+export function runningShells(projection: RuntimeProjection, worktreeId: string): TerminalProjection[] {
+  return projection.terminals.filter(
+    (shell) =>
+      shell.worktreeId === worktreeId &&
+      shell.kind !== "agent" &&
+      (shell.status === "running" || shell.status === "starting"),
+  );
 }
 
 export type PendingRequest = { request: ThreadRequestProjection; thread: ThreadProjection; name: string };

@@ -28,6 +28,9 @@ export const PHONE_COMMANDS = [
   "thread.attachment.read",
   // Answers only with a page the agent already showed in that chat.
   "thread.visual.read",
+  "thread.history",
+  // A message for an agent in another chat, from "@" in the message box.
+  "thread.a2a",
   "session.delete",
   "worktree.create",
   "worktree.import",
@@ -46,6 +49,8 @@ export const PHONE_COMMANDS = [
   "review.pr.comments",
   "review.pr.checkLog",
   "review.pr.lookup",
+  // Names only, for "@" in the message box.
+  "files.list",
   "files.diff",
   "files.readData",
   "files.readImage",
@@ -74,6 +79,12 @@ export const PHONE_COMMANDS = [
   "task.cancel",
   "goal.stop",
   "task.retry",
+  "task.assign",
+  // What "$" and "#" in the message box list. Phones read skills and issues and never change them.
+  "skills.list",
+  "issues.sources",
+  "issues.list",
+  "issues.get",
   "limits.read",
   // Names only: a saved key never leaves the runtime.
   "accounts.list",
@@ -266,6 +277,7 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
     case "review.pr.lookup":
     case "files.readImage":
     case "files.readVideo":
+    case "files.list":
       return hasWorktree(projection, command.worktreeId) ? undefined : "That worktree does not exist.";
     case "files.readData":
       if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
@@ -287,6 +299,11 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
       return command.attachments?.some((attachment) => attachment.path !== undefined)
         ? "Phones send attachments as file contents, not desktop paths."
         : undefined;
+    case "task.assign":
+      // A job the person gives a buddy from a chat; reviews and the parts of a plan come from the desktop.
+      return command.task.kind === "job" && command.task.origin.kind === "chat"
+        ? undefined
+        : "Phones give buddies jobs from a chat only.";
     case "buddy.create":
       // A buddy made on a phone is a teammate; the Primary changes only through setPrimary.
       return command.buddy.role === "buddy" ? undefined : "Phones make buddies, not a new Primary.";

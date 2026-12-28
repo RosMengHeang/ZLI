@@ -12,16 +12,26 @@ import {
   useRunGroups,
 } from "../LinkContext.js";
 import { listTime } from "../lib/buddies.js";
-import { byFolder, byNeed, type Edge, edgeOf, type HomeItem, machineItems } from "../lib/homeList.js";
+import { byFolder, byNeed, type Edge, edgeOf, type HomeItem, machineItems, waitsOnPerson } from "../lib/homeList.js";
 import { orderProjectSections, projectSections, providerName } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
-import { radius, space, TAP, type, usePalette } from "../theme.js";
-import { Button, EmptyState, Header, IconButton, Notice, Row, StatusDot, Tappable } from "../ui/components.js";
+import { GUTTER, radius, space, TAP, type, usePalette } from "../theme.js";
+import {
+  Button,
+  EmptyState,
+  Header,
+  IconButton,
+  Notice,
+  Row,
+  RowGround,
+  StatusDot,
+  Tappable,
+} from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { useCachedPullRequestStates } from "../ui/PullBadge.js";
 import { useToolsFor } from "./agentTools.js";
-import { ChatRow, MARK_COLUMN, ShellRow } from "./ChatRow.js";
+import { ChatRow, ListHead, MARK_COLUMN } from "./ChatRow.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { ArrangeFolders, FolderMenu } from "./Folders.js";
 import { useListActions } from "./ListActions.js";
@@ -61,17 +71,20 @@ export function HomeScreen() {
     [projection, folders, prefs.doneThreads, pullRequestStates, prefs.pinnedProjects, prefs.projectOrder],
   );
   const machines = useMachines();
-  const elsewhere = useMemo(() => machineItems(machines), [machines]);
-  const own = useMemo(() => {
+  const items = useMemo(() => {
     if (!projection) return [];
     return folders
-      ? byFolder(projection, sections, { collapsed: prefs.collapsedProjects, expanded }, runs)
-      : byNeed(projection, doneOpen, runs);
-  }, [projection, runs, folders, sections, prefs.collapsedProjects, expanded, doneOpen]);
-  const items = useMemo(() => [...own, ...elsewhere], [own, elsewhere]);
+      ? [
+          ...byFolder(projection, sections, { collapsed: prefs.collapsedProjects, expanded }, runs),
+          ...machineItems(machines),
+        ]
+      : byNeed(projection, doneOpen, runs, machines);
+  }, [projection, runs, machines, folders, sections, prefs.collapsedProjects, expanded, doneOpen]);
   const now = useMinuteClock(items.some((item) => item.kind === "chat" && item.agent.thread.usageLimit !== undefined));
   const online = state.kind === "online";
   const hasProjects = (projection?.projects.length ?? 0) > 0;
+  // With one project its name would say the same on every row, so rows name their branch instead.
+  const manyProjects = (projection?.projects.length ?? 0) > 1;
   const canScratch = useQuietSnapshot().capabilities.scratch;
   const canStart = online && (hasProjects || canScratch);
 
@@ -95,7 +108,7 @@ export function HomeScreen() {
           <ChatRow
             agent={item.agent}
             worktree={item.worktree}
-            project={item.project}
+            project={manyProjects ? item.project : undefined}
             line={item.line}
             lastAt={item.lastAt}
             online={online}
@@ -106,22 +119,13 @@ export function HomeScreen() {
             toolsFor={toolsFor}
           />
         );
-      case "shell":
-        return (
-          <ShellRow
-            shell={item.shell}
-            worktree={item.worktree}
-            project={item.project}
-            online={online}
-            actions={actions}
-          />
-        );
       case "machineChat":
         return (
           <MachineRow
             chat={item.chat}
             machineId={item.machineId}
             machineName={item.machineName}
+            icon={item.mixed ? (item.cloud ? "cloud" : "monitor") : undefined}
             compact={prefs.compactList}
           />
         );
@@ -174,6 +178,14 @@ export function HomeScreen() {
                   onPress={() => setPref("homeView", folders ? "recent" : "folders")}
                 />
               ) : null}
+              {projection ? (
+                <IconButton
+                  icon="search"
+                  label="Search chats"
+                  variant="plain"
+                  onPress={() => navigation.push({ name: "search" })}
+                />
+              ) : null}
               <IconButton
                 icon="squarePen"
                 label="New chat"
@@ -198,17 +210,17 @@ export function HomeScreen() {
           <EmptyState busy title={`Loading from ${desktopName}`} />
         )
       ) : arranging ? (
-        <ScrollView contentContainerStyle={[local.content, padding]}>
+        <ScrollView contentContainerStyle={[local.padded, padding]}>
           <ArrangeFolders sections={sections} />
         </ScrollView>
       ) : (
         <FlatList
           data={items}
           keyExtractor={keyOf}
-          extraData={[online, now, prefs.compactList, palette, prefs.doneThreads]}
-          contentContainerStyle={[local.content, padding]}
+          extraData={[online, now, prefs.compactList, palette, prefs.doneThreads, manyProjects]}
+          contentContainerStyle={padding}
           initialNumToRender={12}
-          ListHeaderComponent={errorNotice ?? undefined}
+          ListHeaderComponent={errorNotice ? <View style={local.padded}>{errorNotice}</View> : undefined}
           ListEmptyComponent={
             hasProjects ? (
               <EmptyState
@@ -241,11 +253,17 @@ export function HomeScreen() {
           renderItem={({ item, index }) =>
             item.kind === "group" ? (
               <GroupHead
+                waiting={waitsOnPerson(items, index)}
                 item={item}
                 onToggle={item.folded === undefined ? undefined : () => setDoneOpen(item.folded === true)}
               />
             ) : item.kind === "machine" ? (
-              <MachineHead item={item} />
+              <ListHead
+                title={item.title}
+                count={item.count}
+                icon={item.cloud ? "cloud" : "monitor"}
+                note={item.note}
+              />
             ) : item.kind === "folder" ? (
               <FolderHead
                 item={item}
@@ -256,9 +274,13 @@ export function HomeScreen() {
                 onStart={() => navigation.push({ name: "start", projectId: item.section.project.projectId })}
               />
             ) : (
-              <IslandRow edge={edgeOf(items, index)} joined={items[index + 1]?.kind === "runs"}>
+              <ListRow
+                edge={edgeOf(items, index)}
+                joined={items[index + 1]?.kind === "runs"}
+                waiting={waitsOnPerson(items, index)}
+              >
                 {row(item)}
-              </IslandRow>
+              </ListRow>
             )
           }
         />
@@ -276,46 +298,59 @@ export function HomeScreen() {
 }
 
 /**
- * One row of an island. A virtualized list has no box around a group, so each row draws its part of the border.
- * A chat is `joined` to its runs below, with no divider between them.
+ * One row, straight on the page. Rows that wait on the person share a box; a virtualized list has nothing around a
+ * group, so the heading draws its top and the last row its bottom. A chat is `joined` to its runs below, with no
+ * divider between them.
  */
-function IslandRow({ edge, joined, children }: { edge: Edge; joined: boolean; children: ReactNode }) {
+function ListRow({
+  edge,
+  joined,
+  waiting,
+  children,
+}: {
+  edge: Edge;
+  joined: boolean;
+  waiting: boolean;
+  children: ReactNode;
+}) {
   const palette = usePalette();
-  return (
-    <View
-      style={[
-        local.island,
-        { backgroundColor: palette.surface, borderColor: palette.border },
-        edge.first ? local.first : null,
-        edge.last ? local.last : null,
-      ]}
-    >
+  const row = (
+    <>
       {children}
       {edge.last || joined ? null : <View style={[local.divider, { backgroundColor: palette.separator }]} />}
-    </View>
+    </>
+  );
+  if (!waiting) return row;
+  return (
+    <RowGround.Provider value={palette.attention}>
+      <View style={[local.box, { backgroundColor: palette.attention }, edge.last ? local.boxEnd : null]}>
+        <View style={local.boxRow}>{row}</View>
+      </View>
+    </RowGround.Provider>
   );
 }
 
 function GroupHead({
   item,
+  waiting,
   onToggle,
 }: {
   item: Extract<HomeItem, { kind: "group" }>;
+  waiting: boolean;
   onToggle: (() => void) | undefined;
 }) {
   const palette = usePalette();
   const time = item.newest ? listTime(item.newest.lastAt) : undefined;
   const title = (
     <>
-      {onToggle ? (
-        <Icon name={item.folded ? "chevronRight" : "chevronDown"} size={14} color={palette.dim} />
-      ) : (
-        <StatusDot tone={item.tone} />
-      )}
-      <Text accessibilityRole="header" style={[local.headTitle, { color: palette.text }]}>
+      {onToggle ? <Icon name={item.folded ? "chevronRight" : "chevronDown"} size={14} color={palette.dim} /> : null}
+      <Text
+        accessibilityRole="header"
+        style={[local.headTitle, { color: waiting ? palette.tones.amber.ink : palette.muted }]}
+      >
         {item.title}
       </Text>
-      <Text style={[local.count, { color: palette.dim }]}>{item.count}</Text>
+      <Text style={[local.count, { color: waiting ? palette.tones.amber.ink : palette.dim }]}>{item.count}</Text>
       {item.newest ? (
         <Text style={[local.newest, { color: palette.dim }]} numberOfLines={1}>
           {time ? `${item.newest.name}, ${time}` : item.newest.name}
@@ -323,7 +358,13 @@ function GroupHead({
       ) : null}
     </>
   );
-  if (!onToggle) return <View style={local.head}>{title}</View>;
+  if (waiting)
+    return (
+      <View style={[local.head, local.still, local.box, local.boxHead, { backgroundColor: palette.attention }]}>
+        {title}
+      </View>
+    );
+  if (!onToggle) return <View style={[local.head, local.still]}>{title}</View>;
   return (
     <Tappable
       accessibilityRole="button"
@@ -335,24 +376,6 @@ function GroupHead({
     >
       {title}
     </Tappable>
-  );
-}
-
-function MachineHead({ item }: { item: Extract<HomeItem, { kind: "machine" }> }) {
-  const palette = usePalette();
-  return (
-    <View style={local.head}>
-      <StatusDot tone={item.tone} />
-      <Text
-        accessibilityRole="header"
-        style={[local.headTitle, local.folderName, { color: palette.text }]}
-        numberOfLines={1}
-      >
-        {item.title}
-      </Text>
-      <Text style={[local.count, { color: palette.dim }]}>{item.count}</Text>
-      {item.note ? <Text style={[local.newest, { color: palette.dim }]}>{item.note}</Text> : null}
-    </View>
   );
 }
 
@@ -424,28 +447,28 @@ function FolderHead({
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: space.lg },
-  island: {
-    overflow: "hidden",
-    borderLeftWidth: StyleSheet.hairlineWidth,
-    borderRightWidth: StyleSheet.hairlineWidth,
-  },
-  first: {
-    borderTopWidth: StyleSheet.hairlineWidth,
+  padded: { paddingHorizontal: GUTTER },
+  // The box stands half a gutter in, and its rows reach back out, so their words line up with the rows below it.
+  box: { marginHorizontal: GUTTER / 2, overflow: "hidden" },
+  boxHead: {
+    paddingHorizontal: GUTTER / 2,
     borderTopLeftRadius: radius.island,
     borderTopRightRadius: radius.island,
   },
-  last: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
+  boxRow: { marginHorizontal: -GUTTER / 2 },
+  boxEnd: {
     borderBottomLeftRadius: radius.island,
     borderBottomRightRadius: radius.island,
+    marginBottom: space.sm,
   },
-  divider: { height: StyleSheet.hairlineWidth, marginLeft: space.md + MARK_COLUMN + space.md },
-  head: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: TAP, paddingHorizontal: space.xs },
+  divider: { height: StyleSheet.hairlineWidth, marginLeft: GUTTER + MARK_COLUMN + space.md },
+  head: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: TAP, paddingHorizontal: GUTTER },
+  // A heading nobody taps needs no touch height, so it sits close to its rows.
+  still: { minHeight: 0, paddingTop: space.md, paddingBottom: space.xxs },
   headTitle: { ...type.meta, fontWeight: "600" },
   count: { ...type.caption, fontVariant: ["tabular-nums"] },
   newest: { ...type.caption, flex: 1, minWidth: 0, textAlign: "right" },
-  folder: { flexDirection: "row", alignItems: "center" },
+  folder: { flexDirection: "row", alignItems: "center", paddingRight: space.sm },
   folderHead: { flex: 1 },
   folderName: { flexShrink: 1 },
 });

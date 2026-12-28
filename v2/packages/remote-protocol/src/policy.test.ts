@@ -109,6 +109,32 @@ describe("phone message policy", () => {
     expect(decide({ type: "session.delete", sessionId: threadId })).toBe("forward");
   });
 
+  it("lets the message box list files, skills and issues, and read older messages", () => {
+    expect(decide({ type: "thread.history", threadIds: [threadId], limit: 200 })).toBe("forward");
+    expect(decide({ type: "files.list", worktreeId })).toBe("forward");
+    expect(decide({ type: "files.list", worktreeId: "50000000-0000-4000-8000-000000000009" })).not.toBe("forward");
+    expect(decide({ type: "skills.list", projectId })).toBe("forward");
+    expect(decide({ type: "issues.sources", projectId })).toBe("forward");
+    expect(decide({ type: "issues.get", projectId, source: "github", key: "12" })).toBe("forward");
+    expect(decide({ type: "issues.linear.disconnect" })).toBe("reject");
+  });
+
+  it("lets a chat message another agent or give a buddy a job, and nothing more", () => {
+    const targetThreadId = "60000000-0000-4000-8000-000000000002";
+    expect(
+      decide({ type: "thread.a2a", messageId: commandId, sourceThreadId: threadId, targetThreadId, text: "Look" }),
+    ).toBe("forward");
+    const task = {
+      taskId: "90000000-0000-4000-8000-000000000001",
+      buddyId: "90000000-0000-4000-8000-000000000002",
+      projectId,
+      goal: "Write the notes",
+      origin: { kind: "chat", threadId },
+    };
+    expect(decide({ type: "task.assign", task: { ...task, kind: "job" } })).toBe("forward");
+    expect(decide({ type: "task.assign", task: { ...task, kind: "review" } })).toBe("reject");
+  });
+
   it("blocks runtime-internal reports, destructive commands, and everything not listed", () => {
     const blocked = [
       { type: "thread.status", threadId, status: "idle" },
@@ -411,7 +437,6 @@ describe("phone message policy", () => {
   it("keeps other Git and file commands blocked", () => {
     const blocked = [
       { type: "files.read", worktreeId, path: "src/app.ts" },
-      { type: "files.list", worktreeId },
       { type: "files.write", worktreeId, path: "src/app.ts", content: "", expectedVersion: "v1" },
       { type: "review.diff", worktreeId, path: "src/app.ts" },
       { type: "review.git.discard", worktreeId, path: "src/app.ts" },

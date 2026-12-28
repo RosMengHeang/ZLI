@@ -2,7 +2,7 @@ import { quietProjection, useLink, useMachine, useQuietProjection } from "../Lin
 import { changeTotals, reviewFor, spokenTotals } from "../lib/changes.js";
 import { sendCommand } from "../lib/launch.js";
 import type { RemoteLink } from "../lib/link.js";
-import { newShellCommand } from "../lib/views.js";
+import { newShellCommand, runningShells } from "../lib/views.js";
 import { type Navigation, useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import type { ToolAction } from "./ListActions.js";
@@ -49,12 +49,7 @@ function quickTools({ link, navigation, onError }: Reach, threadId: string): Qui
   );
   const review = reviewFor(projection, worktree.worktreeId);
   const totals = review ? changeTotals(review.files) : undefined;
-  const shell = projection.terminals.find(
-    (terminal) =>
-      terminal.worktreeId === worktree.worktreeId &&
-      terminal.kind !== "agent" &&
-      (terminal.status === "running" || terminal.status === "starting"),
-  );
+  const shell = runningShells(projection, worktree.worktreeId)[0];
 
   const openTerminal = async () => {
     if (shell) {
@@ -123,12 +118,7 @@ function agentTools(reach: Reach, threadId: string): ToolAction[] {
   if (!projection || !thread || !worktree) return [];
   const review = reviewFor(projection, worktree.worktreeId);
   const totals = review ? changeTotals(review.files) : undefined;
-  const shell = projection.terminals.find(
-    (terminal) =>
-      terminal.worktreeId === worktree.worktreeId &&
-      terminal.kind !== "agent" &&
-      (terminal.status === "running" || terminal.status === "starting"),
-  );
+  const shells = runningShells(projection, worktree.worktreeId);
 
   return [
     ...(quick.changes
@@ -149,7 +139,11 @@ function agentTools(reach: Reach, threadId: string): ToolAction[] {
             label: "Terminal",
             icon: "terminal" as const,
             tile: true,
-            description: shell ? `${shell.title || "Shell"} is running` : "Start a shell in this worktree",
+            description: shells[0]
+              ? shells.length > 1
+                ? `${shells.length} shells are running`
+                : `${shells[0].title || "Shell"} is running`
+              : "Start a shell in this worktree",
             onPress: quick.terminal.onPress,
           },
         ]

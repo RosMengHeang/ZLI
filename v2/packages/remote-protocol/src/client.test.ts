@@ -32,7 +32,7 @@ function options(createSocket: () => WebSocketLike, signal?: AbortSignal) {
     url: "ws://127.0.0.1:1/remote",
     serverPublicKey: key.publicKey,
     clientStatic: key,
-    target: { mode: "resume" as const, deviceId: "B".repeat(21) + "A", credential: new Uint8Array(32) },
+    target: { mode: "resume" as const, deviceId: `${"B".repeat(21)}A`, credential: new Uint8Array(32) },
     random: webCryptoRandomBytes,
     createSocket,
     ...(signal ? { signal } : {}),

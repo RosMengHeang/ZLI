@@ -267,7 +267,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: space.sm,
     fontFamily: mono,
-    fontSize: 13,
+    fontSize: type.meta.fontSize,
   },
   stage: { flex: 1 },
   webview: { flex: 1 },

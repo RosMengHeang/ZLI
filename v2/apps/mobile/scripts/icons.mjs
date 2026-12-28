@@ -28,6 +28,7 @@ const MAP = {
   chevronRight: "ArrowRight01Icon",
   chevronUp: "ArrowUp01Icon",
   chip: "ChipIcon",
+  cloud: "CloudIcon",
   clock: "Clock01Icon",
   commit: "GitCommitIcon",
   copy: "Copy01Icon",

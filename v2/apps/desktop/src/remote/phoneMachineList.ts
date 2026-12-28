@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 
 import { describeRequest, machineChats, runningStep } from "@zli-v2/client-runtime";
-import type { MachineLinkState, RemoteMachineConfig, RuntimeProjection } from "@zli-v2/contracts";
+import {
+  CLOUD_PROVIDER_PLANS,
+  type MachineLinkState,
+  type RemoteMachineConfig,
+  type RuntimeProjection,
+} from "@zli-v2/contracts";
 import {
   MAX_PHONE_MACHINE_CHATS,
   MAX_PHONE_MACHINES,
@@ -70,6 +75,7 @@ export function phoneMachineList(machines: readonly ListedMachine[]): PhoneMachi
     return {
       id: phoneMachineId(machine.config.machineId),
       name: names.get(machine.config.machineId) ?? GENERIC_NAME,
+      kind: machine.config.cloud ? CLOUD_PROVIDER_PLANS[machine.config.cloud.provider].kind : "computer",
       state: phoneMachineState(machine.summary().link),
       chats: projection ? chatsOf(projection) : [],
     };
