@@ -91,4 +91,13 @@ describe("watchBrief", () => {
       "[[answer",
     );
   });
+
+  it("asks for a message to pass on, in the words of the person's request", () => {
+    const pass = { to: "Phone", note: "the new endpoint" };
+    const brief = watchBrief(state, primary, [{ item: { ...item, kind: "follow" }, mayAnswer: false, pass }]);
+    expect(brief).toContain('[[pass item="1"]]');
+    expect(brief).toContain('"Phone"');
+    expect(brief).toContain("the new endpoint");
+    expect(brief).not.toContain("[[ask");
+  });
 });

@@ -318,6 +318,8 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       const item = report?.items.find((entry) => entry.itemId === command.itemId);
       return item && !item.settled ? [{ ...command, type: "buddy.report.settled" }] : [];
     }
+    case "buddy.report.pass":
+      throw new DomainError("unsupported_command", "This is decided with the chat it goes to.");
     case "buddies.about.add": {
       // Every buddy reads these, so they get the same check as a buddy's own notes.
       const clean = safeNote(command.note.text);

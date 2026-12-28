@@ -43,6 +43,8 @@ export const ReportItem = z.object({
   requestId: Id.optional(),
   /** Answers the person can pick with one click. */
   choices: z.array(z.string().min(1).max(300)).max(8).optional(),
+  /** A message for another project's chat, which goes out only when the person says so. */
+  pass: z.object({ to: Id, text: z.string().min(1).max(5_000) }).optional(),
   /** ZLI started the failed chat again. */
   restarted: z.literal(true).optional(),
   /** How it ended, once nothing is left to do about it. */
@@ -77,6 +79,8 @@ export const Follow = z.object({
   watch: Id,
   /** The chat to tell. Left out: the person. */
   to: Id.optional(),
+  /** What the watched chat was called then, to name it by once it is deleted. */
+  title: z.string().min(1).max(200).optional(),
   note: z.string().max(2_000),
   at: Time,
 });

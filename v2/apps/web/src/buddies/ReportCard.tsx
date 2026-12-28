@@ -24,7 +24,14 @@ export function ReportCard({
     <div className="buddy-report">
       <ul>
         {report.items.map((item) => (
-          <ReportRow key={item.itemId} item={item} projection={projection} run={run} onOpenChat={onOpenChat} />
+          <ReportRow
+            key={item.itemId}
+            messageId={message.messageId}
+            item={item}
+            projection={projection}
+            run={run}
+            onOpenChat={onOpenChat}
+          />
         ))}
       </ul>
       {report.more?.length ? <p className="buddy-report-more">and {report.more.length} more</p> : null}
@@ -34,11 +41,13 @@ export function ReportCard({
 }
 
 function ReportRow({
+  messageId,
   item,
   projection,
   run,
   onOpenChat,
 }: {
+  messageId: string;
   item: ReportItem;
   projection: RuntimeProjection;
   run: Run;
@@ -61,6 +70,11 @@ function ReportRow({
       requestId: request.requestId,
       answers: { [question.id]: choice },
     });
+    setBusy(false);
+  };
+  const pass = async (send: boolean) => {
+    setBusy(true);
+    await run({ type: "buddy.report.pass", messageId, itemId: item.itemId, send });
     setBusy(false);
   };
   return (
@@ -91,6 +105,17 @@ function ReportRow({
               {choice}
             </Button>
           ))}
+        </fieldset>
+      ) : null}
+      {item.pass && !item.settled ? (
+        <fieldset className="buddy-report-choices" disabled={busy}>
+          <legend className="sr-only">Pass on what {title} found</legend>
+          <Button size="sm" onClick={() => void pass(true)}>
+            Send it
+          </Button>
+          <Button size="sm" onClick={() => void pass(false)}>
+            Don't send
+          </Button>
         </fieldset>
       ) : null}
     </li>

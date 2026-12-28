@@ -59,13 +59,24 @@ describe("reportRows", () => {
   });
 
   it("answers under the question's own id", () => {
-    expect(answerCommand(state(), question, "Keep")).toEqual({
+    expect(answerCommand(state(), "m", question, "Keep")).toEqual({
       type: "thread.user-input",
       threadId: "t1",
       requestId: "r1",
       answers: { q1: "Keep" },
     });
-    expect(answerCommand(state({ requests: [] }), question, "Keep")).toBeUndefined();
+    expect(answerCommand(state({ requests: [] }), "m", question, "Keep")).toBeUndefined();
+  });
+
+  it("asks before a message goes to another project, once", () => {
+    const waiting = item({ kind: "follow", pass: { to: "t2", text: "The endpoint is /v2/users." } });
+    expect(reportRows(state(), message(waiting))[0]?.choices).toEqual(["Send it", "Don't send"]);
+    const pass = { type: "buddy.report.pass", messageId: "m", itemId: "i1" };
+    expect(answerCommand(state(), "m", waiting, "Send it")).toEqual({ ...pass, send: true });
+    expect(answerCommand(state(), "m", waiting, "Don't send")).toEqual({ ...pass, send: false });
+    const sent = { ...waiting, settled: "You sent it" };
+    expect(reportRows(state(), message(sent))[0]?.choices).toEqual([]);
+    expect(answerCommand(state(), "m", sent, "Send it")).toBeUndefined();
   });
 });
 

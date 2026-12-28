@@ -66,6 +66,7 @@ export type DomainErrorCode =
   | "buddy_limit"
   | "follow_limit"
   | "follow_target"
+  | "report_settled"
   | "buddy_name_taken"
   | "handoff_invalid"
   | "memory_unsafe"
@@ -1070,6 +1071,24 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       return decideSetupRetry(projection, command);
     case "worktree.setup.continue":
       return decideSetupContinue(projection, command);
+    case "buddy.report.pass": {
+      const { messageId, itemId } = command;
+      const report = projection.buddyMessages?.find((message) => message.messageId === messageId)?.report;
+      const item = report?.items.find((entry) => entry.itemId === itemId);
+      if (!item?.pass || item.settled) throw new DomainError("report_settled", "That message is not waiting any more.");
+      const settle = (settled: string) => ({ type: "buddy.report.settled" as const, messageId, itemId, settled });
+      if (!command.send) return [settle("Not sent")];
+      const to = conversationHeadThread(projection.threads, item.pass.to);
+      if (!to) throw new DomainError("thread_missing", "That chat no longer exists.");
+      const { threadId } = to;
+      const message = {
+        type: "thread.queue" as const,
+        threadId,
+        queueId: `report-pass:${itemId}`,
+        text: item.pass.text,
+      };
+      return [...decide(projection, message), settle("You sent it")];
+    }
     default:
       if (isHuddleCommand(command)) return decideHuddle(projection, command);
       if (isBuddyCommand(command)) return decideBuddy(projection, command);

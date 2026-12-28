@@ -31,16 +31,18 @@ import {
   stricterAccess,
   unansweredMessages,
   waitingMessages,
+  watches,
   workProjects,
 } from "@zli-v2/contracts";
 
 import { classifyRunError } from "../accounts/runProblems.js";
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
 import { candidatesFor, pickEngine, qualityFor, trackRecords } from "./autopick.js";
-import { chatBrief, noteMentions, parseChatReply, placeNamed, senderName } from "./chat.js";
+import { type ChatFollow, chatBrief, noteMentions, parseChatReply, placeNamed, senderName } from "./chat.js";
 import type { BuddyHomes } from "./homes.js";
 import { Lanes } from "./lanes.js";
 import { LeftOut, leftOutText } from "./leftOut.js";
+import { chatsNamed, personChats } from "./personChats.js";
 import { RecentLookup } from "./recentLookup.js";
 import { stableId } from "./stableId.js";
 
@@ -455,7 +457,8 @@ export class BuddyChatReactor {
         ? undefined
         : messages
             .slice(0, messages.indexOf(message))
-            .filter((earlier) => groupOf(earlier) === group)
+            // A report quotes other chats, whose words never reach this one.
+            .filter((earlier) => !earlier.report && groupOf(earlier) === group)
             .slice(-HISTORY);
       await this.dispatch(
         {
@@ -875,6 +878,7 @@ export class BuddyChatReactor {
         parsed.about.length > 0 ||
         parsed.forget.length > 0 ||
         parsed.goals.length > 0 ||
+        parsed.follows.length > 0 ||
         parsed.focus !== undefined)
     )
       started.push("A teammate asked, so I only answered. Ask me yourself if you want me to start work on it.");
@@ -1010,6 +1014,7 @@ export class BuddyChatReactor {
       for (const [index, words] of parsed.forget.entries())
         await this.forget(state, buddy, words, `${answer.messageId}:${index}`);
     }
+    if (!wordsOnly) started.push(...(await this.follow(state, buddy, parsed.follows, answer.messageId)));
     // A teammate's message is answered once and not passed on, so two buddies never message each other in a loop.
     if (!wordsOnly)
       for (const [index, tell] of parsed.tells.entries()) {
@@ -1043,7 +1048,12 @@ export class BuddyChatReactor {
     const rest = parseChatReply(unsent.map((piece) => piece.text).join("\n\n")).text;
     const words = how.cut
       ? [rest, CUT_OFF].filter(Boolean).join("\n\n")
-      : rest || (jobs.length > 0 || goals.length > 0 ? "On it." : unsent.length < pieces.length ? "Done." : "");
+      : rest ||
+        (jobs.length > 0 || goals.length > 0 || parsed.follows.length > 0
+          ? "On it."
+          : unsent.length < pieces.length
+            ? "Done."
+            : "");
     const text = [words, ...started].filter(Boolean).join("\n\n");
     if (text)
       await this.reply(buddy, `answer:${answer.messageId}`, text, {
@@ -1087,6 +1097,56 @@ export class BuddyChatReactor {
             ...teamOf([asked]),
           });
       }
+  }
+
+  /** Keeps what to do once one of the person's chats is done. Returns what the person should hear about it. */
+  private async follow(
+    state: RuntimeProjection,
+    buddy: BuddyProjection,
+    follows: readonly ChatFollow[],
+    key: string,
+  ): Promise<string[]> {
+    if (follows.length === 0) return [];
+    if (buddy.role !== "primary") {
+      const primary = state.buddies?.find((entry) => entry.role === "primary" && !entry.archived);
+      return [`I don't look after your chats. Ask ${primary?.name ?? "your Primary buddy"}.`];
+    }
+    if (!state.buddySettings?.watch?.on)
+      return ["I'm not watching your chats. Turn on Watch my chats in my Settings tab, then ask me again."];
+    const notes: string[] = [];
+    const pick = (words: string) => {
+      const found = chatsNamed(state, words);
+      if (found.length === 1) return found[0];
+      const offer = (found.length > 0 ? found : personChats(state)).slice(0, 5).map(({ title }) => title);
+      notes.push(`Which chat do you mean by "${words}"?${offer.length > 0 ? ` I see ${offer.join(", ")}.` : ""}`);
+      return undefined;
+    };
+    for (const [index, follow] of follows.entries()) {
+      const chat = pick(follow.chat);
+      const to = chat && follow.tell ? pick(follow.tell) : undefined;
+      if (!chat || (follow.tell && !to)) continue;
+      if (!watches(state, chat.thread)) {
+        notes.push(`${chat.title} is muted, so I don't see when it is done. Unmute it, then ask me again.`);
+        continue;
+      }
+      const receipt = await this.dispatch(
+        {
+          type: "buddies.follow.set",
+          follow: {
+            followId: stableId(`buddy-chat-follow:${key}:${index}`),
+            watch: chat.thread.threadId,
+            title: chat.title.slice(0, 200),
+            ...(to ? { to: to.thread.threadId } : {}),
+            note: follow.note,
+          },
+        } as RuntimeCommand,
+        `buddy-chat-follow:${key}:${index}`,
+      );
+      if (receipt.status === "rejected") notes.push(receipt.error?.message ?? "I could not keep that.");
+      else if (!LIVE.has(chat.thread.status))
+        notes.push(`${chat.title} isn't working right now, so I'll wait until it finishes its next piece of work.`);
+    }
+    return notes;
   }
 
   /** Forgets every note of this buddy's, and every fact about the person, that the words name. */

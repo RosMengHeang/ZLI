@@ -311,6 +311,7 @@ describe("checkPeerMessage", () => {
       { type: "buddies.follow.remove", followId: "f" },
       { type: "buddy.report.post", buddyId: "p", messageId: "m", text: "x", report: { items: [] } },
       { type: "buddy.report.settle", messageId: "m", itemId: "i", settled: "Done" },
+      { type: "buddy.report.pass", messageId: "m", itemId: "i", send: true },
     ];
     const grants: PeerGrant[] = [{ mode: "projects", projectIds: [PROJ_A], permission: "collaborate" }];
     for (const grant of [...grants, { mode: "full" as const }])

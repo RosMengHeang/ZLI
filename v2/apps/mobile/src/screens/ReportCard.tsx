@@ -22,7 +22,7 @@ export function ReportCard({ message }: { message: BuddyMessage }) {
   const online = state.kind === "online";
   const answer = async (itemId: string, choice: string) => {
     const item = message.report?.items.find((entry) => entry.itemId === itemId);
-    const command = item && answerCommand(projection, item, choice);
+    const command = item && answerCommand(projection, message.messageId, item, choice);
     if (!command) return;
     setBusy(`${itemId}:${choice}`);
     setError(undefined);

@@ -139,6 +139,19 @@ describe("ReportCard", () => {
     expect(labels(container)).toEqual(["Login fix", "Open"]);
   });
 
+  it("sends a message to another project only on a click, and offers it once", async () => {
+    const waiting = item({ kind: "follow", pass: { to: "t2", text: "The endpoint is /v2/users." } });
+    const { run, shown } = card([waiting]);
+    await shown;
+    await click("Send it");
+    await click("Don't send");
+    const pass = { type: "buddy.report.pass", messageId: "m1", itemId: "i1" };
+    expect(run.mock.calls).toEqual([[{ ...pass, send: true }], [{ ...pass, send: false }]]);
+    act(() => root?.unmount());
+    const container = await card([{ ...waiting, settled: "You sent it" }]).shown;
+    expect(labels(container)).toEqual(["Login fix", "Open"]);
+  });
+
   it("only opens a chat that waits for an approval", async () => {
     const container = await card([item({ kind: "approval", text: "waits for your approval.", requestId: "r2" })]).shown;
     expect(labels(container)).toEqual(["Login fix", "Open"]);

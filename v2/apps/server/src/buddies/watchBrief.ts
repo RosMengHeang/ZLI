@@ -15,6 +15,8 @@ export type JudgeItem = {
   item: ReportItem;
   /** Whether ZLI would send its answer to the chat. */
   mayAnswer: boolean;
+  /** Its work is done, and the person asked to have the result passed on. */
+  pass?: { to: string; note: string };
 };
 
 type Said = { item: string; text: string };
@@ -55,7 +57,7 @@ export function watchBrief(state: RuntimeProjection, primary: BuddyProjection, i
   ].join("\n");
 }
 
-function itemLines(state: RuntimeProjection, { item, mayAnswer }: JudgeItem, number: number): string[] {
+function itemLines(state: RuntimeProjection, { item, mayAnswer, pass }: JudgeItem, number: number): string[] {
   const thread = state.threads.find((entry) => entry.threadId === item.threadId);
   const worktree = state.worktrees.find((entry) => entry.worktreeId === thread?.worktreeId);
   const project = state.projects.find((entry) => entry.projectId === worktree?.projectId);
@@ -73,6 +75,18 @@ function itemLines(state: RuntimeProjection, { item, mayAnswer }: JudgeItem, num
     "What happened:",
     fenceTeammateText(item.text),
     ...(said.length > 0 ? ["What was said there last:", fenceTeammateText(said.join("\n\n"))] : []),
+    ...(pass
+      ? [
+          `The person asked you to pass this on to the chat "${pass.to}" once it is done${pass.note ? `: ${JSON.stringify(pass.note)}` : ""}.`,
+          "Write that message: what the other chat needs to know, in a few sentences. State results, give no orders of your own:",
+          `[[pass item="${number}"]]<the message>[[/pass]]`,
+        ]
+      : askLines(item, mayAnswer, number)),
+  ];
+}
+
+function askLines(item: ReportItem, mayAnswer: boolean, number: number): string[] {
+  return [
     ...(mayAnswer
       ? [
           "If the chat, the project or the person's notes above settle the question, answer it:",

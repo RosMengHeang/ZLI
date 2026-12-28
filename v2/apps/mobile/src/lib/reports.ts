@@ -22,14 +22,23 @@ export function reportRows(projection: RuntimeProjection, message: BuddyMessage)
     threadId: item.threadId,
     title: item.title,
     text: item.text,
-    choices: openQuestion(projection, item) ? (item.choices ?? []) : [],
+    choices: waitsToSend(item) ? [SEND, "Don't send"] : openQuestion(projection, item) ? (item.choices ?? []) : [],
     canOpen: threads.has(item.threadId),
     ...(item.settled ? { settled: item.settled } : {}),
   }));
 }
 
-/** Answers a report's question, or nothing when it no longer waits. */
-export function answerCommand(projection: RuntimeProjection, item: ReportItem, choice: string) {
+const SEND = "Send it";
+
+/** A message for another project's chat that waits for the person's yes. */
+function waitsToSend(item: ReportItem): boolean {
+  return item.pass !== undefined && !item.settled;
+}
+
+/** Does what a tap on a line's button means, or nothing when the line no longer waits. */
+export function answerCommand(projection: RuntimeProjection, messageId: string, item: ReportItem, choice: string) {
+  if (waitsToSend(item))
+    return { type: "buddy.report.pass" as const, messageId, itemId: item.itemId, send: choice === SEND };
   const request = openQuestion(projection, item);
   const question = request ? describeQuestions(request.payload)[0] : undefined;
   if (!request || !question) return undefined;

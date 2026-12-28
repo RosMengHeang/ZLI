@@ -1021,6 +1021,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     itemId: Id,
     settled: z.string().min(1).max(300),
   }),
+  /** The person's yes or no to a message that waits in a report. */
+  z.object({ type: z.literal("buddy.report.pass"), messageId: Id, itemId: Id, send: z.boolean() }),
   z.object({ type: z.literal("buddies.about.add"), note: AboutNote.omit({ at: true }) }),
   z.object({ type: z.literal("buddies.about.remove"), noteId: Id }),
   z.object({ type: z.literal("task.assign"), task: NewTask }),
