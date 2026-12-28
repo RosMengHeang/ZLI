@@ -12,6 +12,7 @@ import {
   reportText,
   type ThreadProjection,
   WATCH,
+  watches,
 } from "@zli-v2/contracts";
 import { classifyRunError } from "../accounts/runProblems.js";
 import type { Engine } from "../orchestration/Engine.js";
@@ -53,7 +54,11 @@ const LIMIT_NOTE = `I've looked into ${WATCH.wakesPerDay} things today, so I'll 
  * reaches other people. The Primary is told so too, but what it read in the chat may have talked it round.
  */
 const BIG_QUESTION =
-  /\b(?:(?:delet|remov|eras|purg|discard|overwrit|purchas|subscri|pric|bill|credential|deploy|publish|releas|migrat|merg)\w*|drop|drops|wipe|reset|revert|undo|force|money|pay|pays|paid|payment|buy|costs?|passwords?|secrets?|tokens?|keys?|push|prs?|pull requests?|prod|production)\b/iu;
+  /\b(?:(?:delet|remov|eras|purg|discard|overwrit|destroy|truncat|wip|reset|revert|undo|forc|pay|purchas|buy|subscri|pric|bill|cost|credential|pass(?:word|phrase|code)|secret|token|deploy|publish|releas|migrat|merg|push|ship|drop(?!down))\w*|paid|money|keys?|prs?|pull requests?|prod|production|go(?:es|ing)? live)\b/iu;
+/** Names in code count word by word: API_KEY, stripeApiKey. */
+function isBig(text: string): boolean {
+  return BIG_QUESTION.test(text.replace(/_/gu, " ").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2"));
+}
 
 /**
  * Looks after the person's chats for the Primary: when one finishes, fails, asks something or goes quiet, the
@@ -119,13 +124,18 @@ export class WatchReactor {
     // The first one waits a minute for company. By then the person may have seen to it, and it is gone from here.
     if (!cases[0] || now - cases[0].at < WATCH.groupMs) return;
     const name = chatNames(state);
-    const shown = cases.slice(0, WATCH.items).map((found) => {
+    // When not all fits, what still needs something goes first, and the rest of that waits for the next report.
+    const lines =
+      cases.length > WATCH.items
+        ? [...cases.filter((found) => !isNews(found)), ...cases.filter((found) => isNews(found))]
+        : cases;
+    const shown = lines.slice(0, WATCH.items).map((found) => {
       const again = found.kind === "failed" && failedAgain(state, found.threadId);
       const title = (found.lost === "deleted" && found.follow?.title) || name(found.threadId);
       return { found, again, item: reportItem(state, found, title) };
     });
     for (const line of shown) if (line.again) line.item.text = line.item.text.replace(/^failed/u, "failed again");
-    const more = cases.slice(WATCH.items).map(caseId);
+    const more = lines.slice(WATCH.items).filter(isNews).map(caseId);
     const asked = shown.filter(({ found, again }) =>
       found.kind === "question" ? !asksSecret(state, found.requestId) : again || (found.follow?.to && !found.lost),
     );
@@ -135,8 +145,12 @@ export class WatchReactor {
 
     // The person may have gone on with a chat meanwhile. A question they answered stays, and says so.
     const fresh = await this.engine.projection();
+    if (fresh.buddySettings?.paused || !fresh.buddySettings?.watch?.on) return;
+    if (!fresh.buddies?.some(({ buddyId, role }) => buddyId === primary.buddyId && role === "primary")) return;
     const still = new Set(findCases(fresh, reported(fresh), now, this.answered).map(caseId));
     const kept = shown.filter(({ found, item }) => {
+      const thread = fresh.threads.find((entry) => entry.threadId === found.threadId);
+      if (!found.lost && !(thread && watches(fresh, thread))) return false;
       if (found.follow) return (fresh.follows ?? []).some(({ followId }) => followId === found.follow?.followId);
       return found.kind === "question" || still.has(item.itemId);
     });
@@ -156,7 +170,7 @@ export class WatchReactor {
     }
     const items = kept.map(({ item }) => item);
     const note = verdict === "limit" && !this.notedToday(fresh) ? LIMIT_NOTE : undefined;
-    const key = `report:${stableId(cases.map(caseId).join())}`;
+    const key = `report:${stableId([...shown.map(({ found }) => caseId(found)), ...more].join())}`;
     await this.dispatch(
       {
         type: "buddy.report.post",
@@ -224,7 +238,7 @@ export class WatchReactor {
   private async answer(state: RuntimeProjection, primary: BuddyProjection, item: ReportItem, text: string) {
     const question = soleQuestion(state, item.requestId);
     const [said = "", ...why] = text.split("\n").map((line) => line.trim());
-    if (!question || !item.requestId || !said || BIG_QUESTION.test(said)) return;
+    if (!question || !item.requestId || !said || isBig(said)) return;
     const option = question.options.find(({ label }) => label.trim().toLowerCase() === said.toLowerCase());
     if (!option && !question.allowOther) return;
     const sent = await this.dispatch(
@@ -343,6 +357,11 @@ export class WatchReactor {
   }
 }
 
+/** Only told, with nothing left for ZLI or the person to do. */
+function isNews({ kind }: WatchCase): boolean {
+  return kind === "finished" || kind === "quiet" || kind === "limit";
+}
+
 /** Whether ZLI restarted this chat and no turn of it has gone through since. */
 function failedAgain(state: RuntimeProjection, threadId: string): boolean {
   const restarted = (state.buddyMessages ?? []).findLast((message) =>
@@ -389,8 +408,9 @@ function lastWords(state: RuntimeProjection, follow: Follow): string {
 function mayAnswer(state: RuntimeProjection, found: WatchCase): boolean {
   const question = found.kind === "question" ? soleQuestion(state, found.requestId) : undefined;
   if (!question) return false;
-  return ![question.question, ...question.options.flatMap((option) => [option.label, option.description ?? ""])].some(
-    (words) => BIG_QUESTION.test(words),
+  const { header = "", options } = question;
+  return ![header, question.question, ...options.flatMap(({ label, description = "" }) => [label, description])].some(
+    isBig,
   );
 }
 

@@ -271,6 +271,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     providerTurnId: z.string().min(1).max(200).optional(),
     capabilities: ProviderCapabilities.optional(),
     errorMessage: z.string().min(1).optional(),
+    /** With "stopped": the agent died in the middle of a turn, and nobody asked it to end. */
+    crashed: z.literal(true).optional(),
     usageLimit: UsageLimitStop.optional(),
   }),
   /** Whether a chat stopped at the usage limit carries on by itself once the limit resets. */

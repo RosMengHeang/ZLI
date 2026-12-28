@@ -188,6 +188,55 @@ describe("WatchReactor", () => {
     expect((await reports(engine)).flatMap(({ report }) => report?.items.map(({ title }) => title))).toEqual(["Long"]);
   });
 
+  it("never counts away what still needs something", async () => {
+    const { engine, reactor } = await setup();
+    const chats = [];
+    for (let index = 0; index < 15; index += 1) chats.push(await chat(engine, `Chat ${index}`));
+    const [asked, broken] = [chats[13], chats[14]];
+    if (!asked || !broken) throw new Error("no chats");
+    const follow = { followId: stableId("f"), watch: asked.threadId, note: "" };
+    await send(engine, { type: "buddies.follow.set", follow });
+    later(300);
+    for (const entry of chats.slice(0, 14)) await entry.status("idle");
+    await broken.status("failed", "1", { errorMessage: "Boom" });
+    later(60);
+    await reactor.tick();
+    const [report] = await reports(engine);
+    expect(report?.report?.items.slice(0, 2)).toMatchObject([
+      { title: "Chat 13", kind: "follow" },
+      { title: "Chat 14", kind: "failed" },
+    ]);
+    expect(report?.report?.more).toHaveLength(3);
+    expect((await engine.projection()).follows ?? []).toEqual([]);
+  });
+
+  it("carries what needs something over to the next report when there is too much for one", async () => {
+    const { engine, reactor } = await setup();
+    const chats = [];
+    for (let index = 0; index < 14; index += 1) chats.push(await chat(engine, `Chat ${index}`));
+    for (const entry of chats) await entry.status("failed", "1", { errorMessage: "Boom" });
+    later(60);
+    await reactor.tick();
+    await reactor.tick();
+    expect((await reports(engine)).map(({ report }) => [report?.items.length, report?.more])).toEqual([
+      [12, undefined],
+      [2, undefined],
+    ]);
+  });
+
+  it("leaves an old failure alone when its chat is renamed", async () => {
+    const { engine, reactor } = await setup({ on: false });
+    const old = await chat(engine, "Old");
+    await old.status("failed", "1", { errorMessage: "Boom" });
+    later(600);
+    await send(engine, { type: "buddies.watch.set", on: true });
+    later(60);
+    await send(engine, { type: "thread.rename", threadId: old.threadId, name: "New name" });
+    later(120);
+    await reactor.tick();
+    expect(await reports(engine)).toEqual([]);
+  });
+
   it("reports after a restart what was found but not yet said", async () => {
     const { engine, reactor } = await setup();
     const login = await chat(engine, "Login fix");
@@ -405,6 +454,12 @@ describe("WatchReactor and Primary's judgment", () => {
       ["not an option", keepOrNot(), "Archive"],
       ["about deleting", keepOrNot({}, "Delete the old results?"), "Keep"],
       ["about money", keepOrNot({}, "Buy the paid plan?"), "Keep"],
+      ["another form", keepOrNot({}, "Is dropping the users table OK?"), "Keep"],
+      ["pushing", keepOrNot({}, "OK with pushing this to main?"), "Keep"],
+      ["a key name", keepOrNot({}, "Which STRIPE_API_KEY do I use?"), "Keep"],
+      ["camel case", keepOrNot({}, "Which stripeApiKey do I use?"), "Keep"],
+      ["going live", keepOrNot({}, "Should this go live now?"), "Keep"],
+      ["its heading", keepOrNot({ header: "Deploy to production" }, "Ready?"), "Keep"],
       ["two questions", { questions: [...keepOrNot().questions, { id: "q2", question: "And?" }] }, "Keep"],
     ];
     for (const [name, payload, text] of cases) {
@@ -452,6 +507,28 @@ describe("WatchReactor and Primary's judgment", () => {
     expect(answers).toEqual([]);
     for (const { threadId } of [search, other]) expect(await told(engine, threadId)).toEqual([]);
     expect((await reports(engine))[0]?.report?.items).toMatchObject([{ text: "asks: Keep the old results?" }]);
+  });
+
+  it("does nothing more once the person mutes the chat, turns watching off or pauses, while it judges", async () => {
+    for (const stop of [
+      { type: "buddies.watch.set", on: false },
+      { type: "buddies.pause" },
+      { type: "buddies.watch.mute", threadId: stableId("chat:Search"), muted: true },
+    ]) {
+      let engine: Engine | undefined;
+      const started = await setup({
+        judge: async () => {
+          if (engine) await send(engine, stop);
+          return verdict({ answers: [{ item: "1", text: "Keep" }] });
+        },
+      });
+      engine = started.engine;
+      listen(engine);
+      await question(engine, "Search", keepOrNot());
+      await started.reactor.tick();
+      expect(answers, stop.type).toEqual([]);
+      expect(await reports(engine), stop.type).toEqual([]);
+    }
   });
 
   it("drops its answer when the person answers first", async () => {

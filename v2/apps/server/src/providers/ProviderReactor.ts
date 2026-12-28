@@ -67,6 +67,7 @@ type StatusDetail = {
   turnId?: string;
   capabilities?: ReturnType<ProviderService["getCapabilities"]>;
   errorMessage?: string;
+  crashed?: boolean;
   usageLimit?: { resetsAt?: string };
 };
 type PendingDelta = { threadId: string; turnId: string; text: string; timer: ReturnType<typeof setTimeout> };
@@ -1151,9 +1152,12 @@ ${prompt}`
       }
       if (this.takeovers.get(event.threadId)?.turnId === event.turnId) this.takeovers.delete(event.threadId);
       const capabilities = this.liveCapabilities(event.threadId);
-      const idle = this.status(event.threadId, "idle", {
+      // Codex ends a failed turn like any other and says so only here.
+      const failed = event.status === "failed";
+      const idle = this.status(event.threadId, failed ? "failed" : "idle", {
         turnId: event.turnId,
         ...(capabilities ? { capabilities } : {}),
+        ...(failed ? { errorMessage: event.errorMessage ?? "The turn failed." } : {}),
       });
       this.track(
         event.status === "completed" && !event.errorMessage
@@ -1198,10 +1202,11 @@ ${prompt}`
       const active = this.activeTurns.get(event.threadId);
       if (active) this.endTurn(event.threadId, active);
       const threadId = event.threadId;
+      const crashed = Boolean(active) && !event.intentional;
       // Only a process that died in the middle of a turn is started again; an idle one waits for the next message.
       this.track(
-        this.status(threadId, "stopped", { errorMessage: event.reason }).then(() =>
-          active && !event.intentional ? this.autoContinue(threadId, "crash") : undefined,
+        this.status(threadId, "stopped", { errorMessage: event.reason, crashed }).then(() =>
+          crashed ? this.autoContinue(threadId, "crash") : undefined,
         ),
       );
       return;
@@ -1558,6 +1563,7 @@ ${prompt}`
             : {}),
           ...(detail.capabilities ? { capabilities: detail.capabilities } : {}),
           ...(detail.errorMessage?.trim() ? { errorMessage: detail.errorMessage.trim().slice(0, 2_000) } : {}),
+          ...(detail.crashed ? { crashed: true as const } : {}),
           ...(detail.usageLimit ? { usageLimit: detail.usageLimit } : {}),
         },
       })

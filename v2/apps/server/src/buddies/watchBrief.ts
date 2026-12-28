@@ -94,7 +94,7 @@ function askLines(item: ReportItem, mayAnswer: boolean, number: number): string[
           ...(item.choices?.length
             ? [`The answer is one of: ${item.choices.map((choice) => JSON.stringify(choice)).join(" or ")}.`]
             : []),
-          "If it is about taste, scope, money or deleting, or you are not sure, leave it to the person with your advice:",
+          "If it is about taste, scope, money, deleting, passwords or keys, pushing, merging, deploying or releasing, or you are not sure, leave it to the person with your advice:",
         ]
       : ["Only the person can settle this. Tell them what you would do and why:"]),
     `[[ask item="${number}"]]<your advice>[[/ask]]`,

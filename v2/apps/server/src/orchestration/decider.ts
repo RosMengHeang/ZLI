@@ -858,6 +858,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           ...(command.providerTurnId ? { providerTurnId: command.providerTurnId } : {}),
           ...(command.capabilities ? { capabilities: command.capabilities } : {}),
           ...(command.errorMessage ? { errorMessage: command.errorMessage } : {}),
+          ...(command.crashed && command.status === "stopped" ? { crashed: true as const } : {}),
           ...(command.usageLimit ? { usageLimit: command.usageLimit } : {}),
         },
       ];

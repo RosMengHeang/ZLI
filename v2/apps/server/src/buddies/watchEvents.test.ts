@@ -73,7 +73,7 @@ describe("findCases", () => {
 
   it("reports a failure the person did not cause", () => {
     const failed = (extra: object = {}) =>
-      state({ threads: [chat({ status: "failed", errorMessage: "Network error", ...extra })] });
+      state({ threads: [chat({ status: "failed", failedAt: ago(1), errorMessage: "Network error", ...extra })] });
     expect(kinds(failed())).toEqual(["failed"]);
     expect(line(failed())).toBe("failed: Network error");
     expect(kinds(failed({ stopRequested: true }))).toEqual([]);

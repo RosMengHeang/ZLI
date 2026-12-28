@@ -120,7 +120,7 @@ function caseOf(
   }
   if (thread.status === "working") return make("quiet", thread.updatedAt ?? "", changed, WATCH.quietMs);
   if (thread.stopRequested) return undefined;
-  if (thread.status === "failed") return make("failed", thread.updatedAt ?? "");
+  if (thread.failedAt) return make("failed", thread.failedAt, Date.parse(thread.failedAt));
   if (thread.status !== "idle" || queued.has(threadId) || turn?.status !== "completed" || !turn.completedAt)
     return undefined;
   const ended = Date.parse(turn.completedAt);

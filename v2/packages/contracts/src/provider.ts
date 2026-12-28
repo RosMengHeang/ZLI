@@ -188,6 +188,11 @@ export const ThreadProjection = z.object({
   capabilities: ProviderCapabilities,
   errorMessage: z.string().min(1).optional(),
   /**
+   * When it failed, or its agent died in the middle of a turn. Gone once it runs again. Unlike updatedAt, a rename
+   * does not move it.
+   */
+  failedAt: z.string().datetime({ offset: true }).optional(),
+  /**
    * Set while the agent is stopped at the plan's usage limit. With autoResume, ZLI tells it to carry on
    * once the limit resets.
    */
