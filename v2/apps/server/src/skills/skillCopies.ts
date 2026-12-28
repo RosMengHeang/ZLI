@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { join, posix, relative, sep, win32 } from "node:path";
 
 import {
@@ -40,6 +40,11 @@ export type SkillCopyOptions = {
   log?: (level: "info" | "warn", message: string, context: Record<string, unknown>) => void;
   /** The `root` of a skills folder that is no longer a target. */
   rootOf?: (path: string) => string | undefined;
+  /**
+   * Goes by names and recorded digests in folders that look up to date, instead of reading every copy and asking git.
+   * What that misses, an edited copy or one git now tracks, is left as it is and found before ZLI changes it.
+   */
+  quick?: boolean;
   git?: GitProcess;
 };
 
@@ -127,6 +132,26 @@ export async function syncSkillCopies(
   const all: Array<SkillCopyTarget & { stale?: true }> = [...targets, ...stale];
   const results = new Map<SkillCopyTarget, { outcome?: SkillSyncOutcome; owned?: Record<string, string> }>();
 
+  /** Undefined when a skill has to be copied, updated or removed in the folder. */
+  const settledNames = async (
+    path: string,
+    previous: Readonly<Record<string, string>>,
+  ): Promise<{ copied: string[]; conflicts: string[] } | undefined> => {
+    if (Object.keys(previous).some((name) => !wanted.has(name))) return undefined;
+    const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+    const found = new Map(entries.map((entry) => [entry.name, entry]));
+    const copied: string[] = [];
+    const conflicts: string[] = [];
+    for (const [name, source] of wanted) {
+      const entry = found.get(name);
+      if (!entry) return undefined;
+      if (!(name in previous)) conflicts.push(name);
+      else if (entry.isDirectory() && previous[name] === (await sourceHash(name, source))) copied.push(name);
+      else return undefined;
+    }
+    return { copied, conflicts };
+  };
+
   const syncTarget = async (target: SkillCopyTarget & { stale?: true }): Promise<void> => {
     const previous = owned[target.path] ?? {};
     const isStale = target.stale === true;
@@ -153,6 +178,25 @@ export async function syncSkillCopies(
             },
           });
         }
+        return;
+      }
+      const settled = options.quick && !isStale ? await settledNames(target.path, previous) : undefined;
+      if (settled) {
+        // Someone can have emptied the exclude file, so the copies are hidden again.
+        if (settled.copied.length > 0) await target.prepare?.(settled.copied);
+        results.set(target, {
+          owned: current,
+          ...(settled.conflicts.length > 0
+            ? {
+                outcome: {
+                  path: target.path,
+                  agents: target.agents,
+                  status: "unchanged",
+                  conflicts: settled.conflicts,
+                },
+              }
+            : {}),
+        });
         return;
       }
       const tracked = Object.keys(previous).length > 0 ? await trackedNames(git, target.path) : new Set<string>();
@@ -242,7 +286,9 @@ export async function syncSkillCopies(
     const key = target.root ?? target.path;
     groups.set(key, [...(groups.get(key) ?? []), target]);
   }
-  const waiting = [...groups.values()];
+  // A worktree without copies goes first: an agent may be starting in it.
+  const isNew = (group: readonly SkillCopyTarget[]) => group.every((target) => !owned[target.path]);
+  const waiting = [...groups.values()].sort((left, right) => Number(isNew(right)) - Number(isNew(left)));
   const worker = async () => {
     for (let group = waiting.shift(); group; group = waiting.shift())
       for (const target of group) await syncTarget(target);

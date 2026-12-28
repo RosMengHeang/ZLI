@@ -1,5 +1,5 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
-
+import { useEffect, useRef } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { type ChatBackdrop as ChatBackdropSettings, useAppSettings } from "../settings/appSettings.js";
 import {
   type BackdropPlace,
@@ -38,7 +38,7 @@ function subscribeReducedMotion(listener: () => void): () => void {
 
 /** The system asks for less motion (the desktop app also forces it under ZLI_REDUCED_MOTION). */
 function useReducedMotion(): boolean {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribeReducedMotion,
     () => typeof window.matchMedia !== "function" || window.matchMedia(REDUCED_MOTION).matches,
     () => true,

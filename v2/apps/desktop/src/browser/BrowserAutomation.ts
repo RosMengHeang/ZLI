@@ -68,6 +68,8 @@ export type CdpClientLike = {
   send(method: string, params?: unknown): Promise<unknown>;
   onMessage(listener: (method: string, params: unknown) => void): () => void;
   readonly activity?: CdpActivity;
+  /** Keeps a hidden page drawing at full speed until the work is done. */
+  whileDrawing?<T>(work: () => Promise<T>): Promise<T>;
 };
 
 export type BrowserSnapshotElement = {
@@ -453,16 +455,18 @@ export class BrowserAutomation {
     }
     let data: string | undefined;
     try {
-      const response = await withTimeout(
-        this.cdp.send("Page.captureScreenshot", {
-          format,
-          ...(quality !== undefined ? { quality } : {}),
-          ...(clip ? { clip } : {}),
-          ...(captureBeyondViewport ? { captureBeyondViewport: true } : {}),
-        }),
-        CAPTURE_TIMEOUT_MS,
-        "Browser screenshot timed out.",
-      );
+      const capture = () =>
+        withTimeout(
+          this.cdp.send("Page.captureScreenshot", {
+            format,
+            ...(quality !== undefined ? { quality } : {}),
+            ...(clip ? { clip } : {}),
+            ...(captureBeyondViewport ? { captureBeyondViewport: true } : {}),
+          }),
+          CAPTURE_TIMEOUT_MS,
+          "Browser screenshot timed out.",
+        );
+      const response = await (this.cdp.whileDrawing?.(capture) ?? capture());
       data = extractData(response);
     } catch (cause) {
       if (!this.#options.captureFallback || clip) throw cause;

@@ -8,6 +8,9 @@ export type ElectronDebuggerLike = {
 
 export type CdpActivity = { readonly busy: boolean; readonly lastUsedAt: number };
 
+/** Makes a page draw at full speed without sending pictures: only every two-billionth would be sent. */
+const SILENT_SCREENCAST = { format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 2 ** 31 - 1 };
+
 export class CdpSession {
   readonly #listeners = new Set<(method: string, params: unknown) => void>();
   readonly #messageListener = (_event: unknown, method: string, params: unknown) => {
@@ -16,6 +19,8 @@ export class CdpSession {
   #started = false;
   #pending = 0;
   #lastUsedAt = Date.now();
+  #streaming = false;
+  #drawing = 0;
 
   constructor(private readonly debuggerLike: ElectronDebuggerLike) {}
 
@@ -31,11 +36,44 @@ export class CdpSession {
     this.#pending += 1;
     try {
       await this.start();
-      return await this.debuggerLike.sendCommand(method, params);
+      if (method === "Page.startScreencast") {
+        // Started over a running silent one, a phone's screencast would open with a tiny picture.
+        if (this.#drawing > 0 && !this.#streaming) this.#silentScreencast(false);
+        this.#streaming = true;
+      }
+      if (method === "Page.stopScreencast") this.#streaming = false;
+      const result = this.debuggerLike.sendCommand(method, params);
+      // The phone left in the middle of a capture, which still needs the page to draw.
+      if (method === "Page.stopScreencast" && this.#drawing > 0) this.#silentScreencast(true);
+      return await result;
     } finally {
       this.#pending -= 1;
       this.#lastUsedAt = Date.now();
     }
+  }
+
+  /**
+   * A hidden page draws about once a second, and a capture waits for several frames. A running screencast
+   * makes it draw at full speed. The tab has only one, so a phone's is left alone.
+   */
+  async whileDrawing<T>(work: () => Promise<T>): Promise<T> {
+    await this.start();
+    this.#drawing += 1;
+    if (this.#drawing === 1 && !this.#streaming) this.#silentScreencast(true);
+    try {
+      return await work();
+    } finally {
+      this.#drawing -= 1;
+      if (this.#drawing === 0 && !this.#streaming) this.#silentScreencast(false);
+    }
+  }
+
+  #silentScreencast(on: boolean): void {
+    // Without it the capture is only slow, and a closed tab has none to stop.
+    void (async () =>
+      on
+        ? this.debuggerLike.sendCommand("Page.startScreencast", SILENT_SCREENCAST)
+        : this.debuggerLike.sendCommand("Page.stopScreencast"))().catch(() => undefined);
   }
 
   /** Busy while a command runs, or while someone besides the tab's own automation listens. */

@@ -305,7 +305,8 @@ export async function startRuntime(options: {
     home: userHome,
     githubToken,
     extraSkills: () => plugins.skills(),
-    sync: async (list, owned) => syncSkillCopies(list, owned, await skillTargets(), { log, rootOf: worktreeRootOf }),
+    sync: async (list, owned, { quick }) =>
+      syncSkillCopies(list, owned, await skillTargets(), { log, quick, rootOf: worktreeRootOf }),
   });
   // Wave 2: MCP servers and skills depend on wave 1 (plugins, sign-ins, connected apps, agentFiles).
   stage("loading MCP servers and skills");
@@ -346,9 +347,13 @@ export async function startRuntime(options: {
     return { ...(projectPath ? { projectPath } : {}), ...(worktree ? { worktreePath: worktree.path } : {}) };
   });
   const mcpOptions = {
-    mcpServers: async ({ worktreeId }: McpServerContext): Promise<McpServerSpec[]> => {
+    mcpServers: async ({ worktreeId, appsDirect }: McpServerContext): Promise<McpServerSpec[]> => {
       const projectPath = await projectPathFor(worktreeId).catch(() => undefined);
-      return mcpServers.specs({ ...(projectPath ? { projectPath } : {}), ...(worktreeId ? { worktreeId } : {}) });
+      return mcpServers.specs({
+        ...(projectPath ? { projectPath } : {}),
+        ...(worktreeId ? { worktreeId } : {}),
+        ...(appsDirect ? { appsDirect } : {}),
+      });
     },
     mcpConfigDir,
   };
@@ -778,7 +783,7 @@ export async function startRuntime(options: {
       event.type === "worktree.removed" ||
       event.type === "worktree.archived"
     ) {
-      void skills.syncCopies().catch(() => undefined);
+      void skills.syncCopies({ quick: true }).catch(() => undefined);
     }
   });
   void skills.syncCopies().catch(() => undefined);

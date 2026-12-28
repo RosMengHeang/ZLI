@@ -21,6 +21,7 @@ export const PEER_PROJECT_READ_COMMANDS = new Set<string>([
   "providers.discover",
   "project.config",
   "project.branch",
+  "thread.steps",
   "files.list",
   "files.read",
   "files.readData",
@@ -139,6 +140,9 @@ export function filterProjectionForGrant(projection: RuntimeProjection, grant: P
       : {}),
     ...(projection.activities
       ? { activities: projection.activities.filter((act) => allowedThreads.has(act.threadId)) }
+      : {}),
+    ...(projection.parkedThreads
+      ? { parkedThreads: projection.parkedThreads.filter((threadId) => allowedThreads.has(threadId)) }
       : {}),
     ...(projection.turns ? { turns: projection.turns.filter((turn) => allowedThreads.has(turn.threadId)) } : {}),
     // Project grants never expose terminals or arbitrary host processes.
@@ -576,6 +580,11 @@ function commandRejection(
       );
       return own ? undefined : "That request does not belong to this chat.";
     }
+
+    case "thread.steps":
+      return (command.threadIds as string[]).every((threadId) => threadById(threadId))
+        ? undefined
+        : "You do not have access to that agent thread.";
 
     case "session.delete":
       return sessionRejection(String(command.sessionId ?? ""));

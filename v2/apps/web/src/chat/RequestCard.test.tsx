@@ -251,4 +251,22 @@ describe("question card", () => {
     expect(card()?.querySelector(".chat-request-ask")?.textContent).toBe("How much?");
     expect(second?.checked).toBe(true);
   });
+
+  it("keeps a typed answer in its field when it passes through the name of a choice", async () => {
+    const choices = { id: "q1", question: "Ship it?", isOther: true, options: [{ label: "Yes" }, { label: "No" }] };
+    const request = pending("r1", { questions: [choices] }, { kind: "user-input" });
+    await show(request);
+    const field = card()?.querySelector<HTMLInputElement>('input[type="text"]');
+    const type = (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
+        field?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await type("Yes");
+    expect(field?.value).toBe("Yes");
+    expect(card()?.querySelector(".is-picked")).toBeNull();
+    await type("Yes please");
+    await click("Send answer");
+    expect(request.onAnswer).toHaveBeenCalledWith({ q1: "Yes please" });
+  });
 });

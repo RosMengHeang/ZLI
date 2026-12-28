@@ -15,8 +15,9 @@
 .app-draft-body:focus-visible { box-shadow: 0 0 0 2px var(--zli-focus); }
 
 .app-draft-action > strong { display: block; font-size: var(--zli-text-sm); }
-.app-draft-action > p { margin: 4px 0 0; color: var(--zli-muted); font-size: var(--zli-text-sm); }
-.app-draft-action > pre { max-height: 220px; margin: var(--zli-space-3) 0 0; padding: var(--zli-space-3); overflow: auto; border-radius: 10px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); font-family: var(--zli-mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-draft-action > dl { display: grid; gap: var(--zli-space-3); max-height: 320px; margin: var(--zli-space-3) 0 0; padding: var(--zli-space-3); overflow: auto; border-radius: 10px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); }
+.app-draft-action dt { color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.app-draft-action dd { margin: 2px 0 0; font-family: var(--zli-mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .app-draft-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--zli-space-2); margin-top: var(--zli-space-4); }
 .app-draft-hint { flex: 1; min-width: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }

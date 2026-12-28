@@ -1,12 +1,12 @@
 /**
  * Byte helpers that behave the same in Node and in React Native, where Buffer does not exist and
- * TextDecoder is not guaranteed.
+ * TextDecoder is not guaranteed. Node's own functions do the work where they exist; the loops here do it elsewhere.
  */
 
 const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const BASE64URL_VALUES = new Map([...BASE64URL].map((character, index) => [character, index]));
 
-export function toBase64Url(bytes: Uint8Array): string {
+function portableToBase64Url(bytes: Uint8Array): string {
   let output = "";
   for (let index = 0; index < bytes.length; index += 3) {
     const first = bytes[index] ?? 0;
@@ -21,7 +21,7 @@ export function toBase64Url(bytes: Uint8Array): string {
   return output;
 }
 
-export function fromBase64Url(text: string): Uint8Array {
+function portableFromBase64Url(text: string): Uint8Array {
   if (text.length % 4 === 1) throw new Error("Invalid base64url text.");
   const output = new Uint8Array(Math.floor((text.length * 3) / 4));
   let bits = 0;
@@ -43,7 +43,7 @@ export function fromBase64Url(text: string): Uint8Array {
   return output;
 }
 
-export function utf8Encode(text: string): Uint8Array {
+function portableUtf8Encode(text: string): Uint8Array {
   const output: number[] = [];
   for (let index = 0; index < text.length; index += 1) {
     let code = text.charCodeAt(index);
@@ -64,7 +64,7 @@ export function utf8Encode(text: string): Uint8Array {
 }
 
 /** Follows the WHATWG decoder, so malformed input becomes U+FFFD exactly as TextDecoder replaces it. */
-export function utf8Decode(bytes: Uint8Array): string {
+function portableUtf8Decode(bytes: Uint8Array): string {
   const parts: string[] = [];
   let chunk: number[] = [];
   const emit = (code: number) => {
@@ -131,6 +131,87 @@ export function utf8Decode(bytes: Uint8Array): string {
   if (needed !== 0) emit(0xfffd);
   parts.push(String.fromCharCode(...chunk));
   return parts.join("");
+}
+
+type ByteCodec = {
+  toBase64Url(bytes: Uint8Array): string;
+  fromBase64Url(text: string): Uint8Array;
+  utf8Encode(text: string): Uint8Array;
+  utf8Decode(bytes: Uint8Array): string;
+};
+
+/** The loops, exported so the tests can hold Node's functions to exactly the same results. */
+export const portableBytes: ByteCodec = {
+  toBase64Url: portableToBase64Url,
+  fromBase64Url: portableFromBase64Url,
+  utf8Encode: portableUtf8Encode,
+  utf8Decode: portableUtf8Decode,
+};
+
+type NodeGlobals = {
+  Buffer?: {
+    from(
+      buffer: ArrayBufferLike,
+      offset: number,
+      length: number,
+    ): { toString(encoding: string): string; write(text: string, encoding: string): number };
+  };
+  TextEncoder?: new () => { encode(text: string): Uint8Array };
+};
+
+/** Node's codec, or undefined where there is none or a stand-in for Buffer gives other results. */
+export function nativeBytes(globals: NodeGlobals = globalThis as NodeGlobals): ByteCodec | undefined {
+  const { Buffer, TextEncoder } = globals;
+  if (!Buffer || !TextEncoder) return undefined;
+  const encoder = new TextEncoder();
+  const view = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const codec: ByteCodec = {
+    toBase64Url: (bytes) => view(bytes).toString("base64url"),
+    fromBase64Url(text) {
+      // Written into its own array, since Buffer.from(text) can hand out a piece of memory other buffers share.
+      const output = new Uint8Array(Math.floor((text.length * 3) / 4));
+      const target = view(output);
+      target.write(text, "base64url");
+      // Buffer skips what it cannot read. Every byte string has exactly one encoding, so only valid text comes back.
+      if (target.toString("base64url") !== text) throw new Error("Invalid base64url text.");
+      return output;
+    },
+    utf8Encode: (text) => encoder.encode(text),
+    utf8Decode: (bytes) => view(bytes).toString("utf8"),
+  };
+  try {
+    const sample = Uint8Array.of(0xef, 0xbb, 0xbf, 0x61, 0xf0, 0x9f, 0x98, 0x80, 0xed, 0xa0, 0x80, 0xf0, 0x9f, 0x98);
+    const encoded = portableToBase64Url(sample);
+    const text = "\ufeffa\u{1f600}\ud800";
+    const same =
+      codec.toBase64Url(sample) === encoded &&
+      equalBytes(codec.fromBase64Url(encoded), sample) &&
+      codec.utf8Decode(sample) === portableUtf8Decode(sample) &&
+      equalBytes(codec.utf8Encode(text), portableUtf8Encode(text));
+    return same ? codec : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const codec = nativeBytes() ?? portableBytes;
+/** Below this many characters, such as in a key, the loops finish before a call into Node does. */
+const SHORT_TEXT = 64;
+
+export function toBase64Url(bytes: Uint8Array): string {
+  return codec.toBase64Url(bytes);
+}
+
+export function fromBase64Url(text: string): Uint8Array {
+  return (text.length < SHORT_TEXT ? portableBytes : codec).fromBase64Url(text);
+}
+
+export function utf8Encode(text: string): Uint8Array {
+  return (text.length < SHORT_TEXT ? portableBytes : codec).utf8Encode(text);
+}
+
+export function utf8Decode(bytes: Uint8Array): string {
+  return codec.utf8Decode(bytes);
 }
 
 export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {

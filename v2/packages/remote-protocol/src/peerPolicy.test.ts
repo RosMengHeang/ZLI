@@ -302,17 +302,20 @@ describe("checkPeerMessage", () => {
     ).toMatchObject({ kind: "reject", commandId: CMD_5 });
   });
 
-  it("refuses to read steps by chat id for every grant, since a peer's projection already has the ones it may see", () => {
-    const read = {
+  it("reads steps only of chats the grant covers, and refuses a list that names any other", () => {
+    const message = (threadIds: string[]) => ({
       type: "command",
-      request: { protocolVersion: 1, commandId: CMD_1, command: { type: "thread.steps", threadIds: [WT_B] } },
-    };
-    for (const grant of [
-      { mode: "projects" as const, projectIds: [PROJ_A], permission: "read" as const },
-      { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const },
-      { mode: "full" as const },
-    ])
-      expect(checkPeerMessage(read, grant, proj)).toMatchObject({ kind: "reject", commandId: CMD_1 });
+      request: { protocolVersion: 1, commandId: CMD_1, command: { type: "thread.steps", threadIds } },
+    });
+    const read = (threadIds: string[], grant: PeerGrant) => checkPeerMessage(message(threadIds), grant, proj).kind;
+    for (const permission of ["read", "collaborate"] as const) {
+      const grant = { mode: "projects" as const, projectIds: [PROJ_A], permission };
+      expect(read([THREAD_A], grant)).toBe("forward");
+      for (const threadIds of [[THREAD_B], [THREAD_A, THREAD_B], [WT_B]]) expect(read(threadIds, grant)).toBe("reject");
+      // Before the host's desktop knows its chats, none can be checked.
+      expect(checkPeerMessage(message([THREAD_A]), grant, undefined).kind).toBe("reject");
+    }
+    expect(read([THREAD_B], { mode: "full" })).toBe("forward");
   });
 
   it("starts agents on a saved login only when the project's agents already run on it", () => {

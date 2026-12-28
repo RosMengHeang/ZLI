@@ -1,0 +1,3451 @@
+{
+  "knownTypes": [
+    "runtime.ready",
+    "project.registered",
+    "project.archive.requested",
+    "project.archived",
+    "project.git.changed",
+    "project.agents.changed",
+    "project.renamed",
+    "runtime.reactor.failed",
+    "worktree.create.requested",
+    "worktree.imported",
+    "worktree.status.changed",
+    "worktree.branch.changed",
+    "worktree.removed",
+    "worktree.archived",
+    "worktree.remove.requested",
+    "worktree.archive.requested",
+    "terminal.create.requested",
+    "terminal.write.requested",
+    "terminal.resize.requested",
+    "terminal.stop.requested",
+    "terminal.renamed",
+    "thread.start.requested",
+    "thread.send.requested",
+    "thread.queued",
+    "thread.usage.recorded",
+    "thread.checkpoint.recorded",
+    "thread.queue.removed",
+    "thread.queue.prioritized",
+    "thread.a2a.delivered",
+    "thread.interrupt.requested",
+    "thread.stop.requested",
+    "thread.renamed",
+    "thread.titled",
+    "thread.resume.requested",
+    "session.deleted",
+    "thread.status.changed",
+    "thread.message.appended",
+    "thread.limit.resume.changed",
+    "thread.provider-session.recorded",
+    "thread.request.requested",
+    "thread.activity.updated",
+    "thread.request.resolved",
+    "thread.respond.requested",
+    "thread.user-input.requested",
+    "browser.updated",
+    "browser.closed",
+    "review.refresh.requested",
+    "review.diff.requested",
+    "review.commit.requested",
+    "review.merge.requested",
+    "review.abortMerge.requested",
+    "review.updated",
+    "review.archived",
+    "diagnostics.bundle.requested",
+    "diagnostics.bundle.created",
+    "diagnostics.bundle.failed",
+    "legacy.scan.requested",
+    "legacy.scan.completed",
+    "legacy.import.requested",
+    "legacy.import.completed",
+    "legacy.rollback.requested",
+    "legacy.rollback.completed",
+    "legacy.operation.failed",
+    "terminal.status.changed",
+    "terminal.activity.changed",
+    "devserver.detected",
+    "devserver.stopped",
+    "worktree.setup.changed",
+    "worktree.setup.responded",
+    "project.setup.trusted",
+    "huddle.created",
+    "huddle.renamed",
+    "huddle.archived",
+    "huddle.member.joined",
+    "huddle.member.left",
+    "huddle.posted",
+    "huddle.decision.changed",
+    "huddle.resumed",
+    "huddle.lead.changed",
+    "huddle.member.read",
+    "huddle.delivery.changed",
+    "huddle.release.requested",
+    "buddy.created",
+    "buddy.updated",
+    "buddy.archived",
+    "buddy.primary.changed",
+    "buddy.reordered",
+    "buddy.handoff.set",
+    "buddy.handoff.removed",
+    "buddy.memory.proposed",
+    "buddy.memory.accepted",
+    "buddy.memory.added",
+    "buddy.memory.removed",
+    "buddy.playbook.saved",
+    "buddy.playbook.removed",
+    "buddy.chat.sent",
+    "buddy.chat.replied",
+    "buddy.chat.thread.set",
+    "buddies.paused",
+    "buddies.resumed",
+    "buddies.quality.changed",
+    "buddies.about.added",
+    "buddies.about.removed",
+    "task.assigned",
+    "task.preparing",
+    "task.started",
+    "task.status.changed",
+    "task.question.asked",
+    "task.question.answered",
+    "task.finished",
+    "task.result.recorded",
+    "task.review.attached",
+    "task.revised",
+    "task.shipped",
+    "task.cancelled",
+    "task.closed",
+    "task.retried",
+    "task.engine.changed",
+    "routine.created",
+    "routine.updated",
+    "routine.removed",
+    "routine.paused.changed",
+    "routine.fired",
+    "task.takeover.started",
+    "task.takeover.ended",
+    "buddy.home.set",
+    "goal.created",
+    "goal.round.started",
+    "goal.finished",
+    "goal.stopped",
+    "goal.resumed",
+    "goal.needed",
+    "goal.plan.submitted",
+    "goal.plan.approved",
+    "goal.task.added",
+    "goal.task.accepted",
+    "goal.task.dropped",
+    "goal.combining",
+    "goal.merged",
+    "goal.conflicted",
+    "goal.combined",
+    "goal.pr.set",
+    "buddies.team.changed",
+    "buddies.group.created",
+    "buddies.group.updated",
+    "buddies.group.removed",
+    "runtime.event.unknown"
+  ],
+  "schemas": {
+    "project.registered": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "project.registered"
+        },
+        "project": {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "git": {
+              "type": "boolean"
+            },
+            "agentsTrusted": {
+              "type": "boolean"
+            }
+          },
+          "required": ["projectId", "path", "name"]
+        }
+      },
+      "required": ["type", "project"]
+    },
+    "project.renamed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "project.renamed"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["type", "projectId", "name"]
+    },
+    "project.git.changed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "project.git.changed"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "git": {
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "projectId", "git"]
+    },
+    "worktree.create.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.create.requested"
+        },
+        "worktree": {
+          "type": "object",
+          "properties": {
+            "worktreeId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "projectId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": ["queued", "fetching", "creating", "bootstrapping", "ready", "failed", "cancelling", "cancelled"]
+            },
+            "errorMessage": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["worktree", "checkout"]
+            },
+            "metroPort": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["worktreeId", "projectId", "path", "branch", "status"]
+        },
+        "workspaceRoot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checkoutExistingBranch": {
+          "type": "boolean"
+        },
+        "fromRemote": {
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "worktree", "workspaceRoot"]
+    },
+    "worktree.imported": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.imported"
+        },
+        "worktree": {
+          "type": "object",
+          "properties": {
+            "worktreeId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "projectId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": ["queued", "fetching", "creating", "bootstrapping", "ready", "failed", "cancelling", "cancelled"]
+            },
+            "errorMessage": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["worktree", "checkout"]
+            },
+            "metroPort": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["worktreeId", "projectId", "path", "branch", "status"]
+        }
+      },
+      "required": ["type", "worktree"]
+    },
+    "worktree.status.changed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.status.changed"
+        },
+        "worktreeId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "fetching", "creating", "bootstrapping", "ready", "failed", "cancelling", "cancelled"]
+        },
+        "errorMessage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["type", "worktreeId", "status"]
+    },
+    "worktree.branch.changed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.branch.changed"
+        },
+        "worktreeId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["type", "worktreeId", "branch"]
+    },
+    "worktree.archive.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.archive.requested"
+        },
+        "worktreeId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["type", "worktreeId"]
+    },
+    "worktree.archived": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.archived"
+        },
+        "worktreeId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["type", "worktreeId"]
+    },
+    "worktree.remove.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.remove.requested"
+        },
+        "worktreeId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "deleteBranch": {
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "worktreeId", "force"]
+    },
+    "worktree.removed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "worktree.removed"
+        },
+        "worktreeId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["type", "worktreeId"]
+    },
+    "thread.start.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.start.requested"
+        },
+        "thread": {
+          "type": "object",
+          "properties": {
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worktreeId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": ["starting", "idle", "working", "waiting", "stopped", "failed"]
+            },
+            "activeTurnId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "exactResume": {
+                  "type": "boolean"
+                },
+                "structuredApproval": {
+                  "type": "boolean"
+                },
+                "structuredUserInput": {
+                  "type": "boolean"
+                },
+                "conversationRollback": {
+                  "type": "boolean"
+                },
+                "modelSwitch": {
+                  "type": "string",
+                  "enum": ["in-session", "unsupported"]
+                },
+                "permissionSwitch": {
+                  "type": "string",
+                  "enum": ["in-session", "unsupported"]
+                },
+                "reasoningEfforts": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$"
+                  }
+                },
+                "compaction": {
+                  "type": "string",
+                  "enum": ["native"]
+                },
+                "compactionInstructions": {
+                  "type": "boolean"
+                },
+                "steering": {
+                  "type": "string",
+                  "enum": ["native"]
+                }
+              }
+            },
+            "errorMessage": {
+              "type": "string",
+              "minLength": 1
+            },
+            "usageLimit": {
+              "type": "object",
+              "properties": {
+                "resetsAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                },
+                "autoResume": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "permissionMode": {
+              "type": "string",
+              "enum": ["read-only", "supervised", "full-access"]
+            },
+            "unattended": {
+              "type": "boolean",
+              "const": true
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "chatTitle": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "reasoningEffort": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N} ._-]*$"
+            },
+            "startedBy": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "sessionId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "providerSessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "accountId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            },
+            "continues": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "joins": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "createdAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "updatedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            }
+          },
+          "required": ["threadId", "worktreeId", "provider", "status", "capabilities"]
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shareWorktree": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": ["type", "thread", "cwd"]
+    },
+    "thread.message.appended": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.message.appended"
+        },
+        "message": {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "role": {
+              "type": "string",
+              "enum": ["user", "assistant", "system", "agent"]
+            },
+            "text": {
+              "type": "string"
+            },
+            "sourceThreadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "attachments": {
+              "maxItems": 8,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "mimeType": {
+                    "type": "string",
+                    "enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "text/plain"]
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": ["name", "mimeType", "path"]
+              }
+            },
+            "steered": {
+              "type": "boolean",
+              "const": true
+            },
+            "visual": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "html"
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "html": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 524288
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 40,
+                      "maximum": 4000
+                    },
+                    "shownAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    }
+                  },
+                  "required": ["kind", "title", "html", "shownAt"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "image"
+                    },
+                    "caption": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    "shownAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    }
+                  },
+                  "required": ["kind", "shownAt"]
+                }
+              ]
+            }
+          },
+          "required": ["messageId", "threadId", "role", "text"]
+        }
+      },
+      "required": ["type", "message"]
+    },
+    "thread.activity.updated": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.activity.updated"
+        },
+        "activity": {
+          "type": "object",
+          "properties": {
+            "activityId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["command", "file-read", "file-edit", "search", "web", "tool", "reasoning"]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "detail": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "status": {
+              "type": "string",
+              "enum": ["running", "completed", "failed"]
+            },
+            "files": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            },
+            "command": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "lines": {
+              "type": "object",
+              "properties": {
+                "added": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "removed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                }
+              },
+              "required": ["added", "removed"]
+            },
+            "textOffset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000000
+            },
+            "connector": {
+              "type": "object",
+              "properties": {
+                "server": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": ["sign-in", "request"]
+                }
+              },
+              "required": ["server", "reason"]
+            },
+            "todos": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": ["pending", "in_progress", "completed"]
+                  }
+                },
+                "required": ["text", "status"]
+              }
+            },
+            "startedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "completedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "input": {
+              "maxItems": 30,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "value": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "required": ["key", "value"]
+              }
+            },
+            "urls": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                "required": ["url"]
+              }
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 20000
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": ["activityId", "threadId", "kind", "title", "status"]
+        }
+      },
+      "required": ["type", "activity"]
+    },
+    "thread.status.changed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.status.changed"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["starting", "idle", "working", "waiting", "stopped", "failed"]
+        },
+        "turnId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "providerTurnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "exactResume": {
+              "type": "boolean"
+            },
+            "structuredApproval": {
+              "type": "boolean"
+            },
+            "structuredUserInput": {
+              "type": "boolean"
+            },
+            "conversationRollback": {
+              "type": "boolean"
+            },
+            "modelSwitch": {
+              "type": "string",
+              "enum": ["in-session", "unsupported"]
+            },
+            "permissionSwitch": {
+              "type": "string",
+              "enum": ["in-session", "unsupported"]
+            },
+            "reasoningEfforts": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$"
+              }
+            },
+            "compaction": {
+              "type": "string",
+              "enum": ["native"]
+            },
+            "compactionInstructions": {
+              "type": "boolean"
+            },
+            "steering": {
+              "type": "string",
+              "enum": ["native"]
+            }
+          }
+        },
+        "errorMessage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "usageLimit": {
+          "type": "object",
+          "properties": {
+            "resetsAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            }
+          }
+        }
+      },
+      "required": ["type", "threadId", "status"]
+    },
+    "thread.usage.recorded": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.usage.recorded"
+        },
+        "record": {
+          "type": "object",
+          "properties": {
+            "usageId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "projectId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "accountId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            },
+            "recordedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "usage": {
+              "type": "object",
+              "properties": {
+                "inputTokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "cachedInputTokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "costUsd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "contextTokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "contextWindow": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "promptCacheExpiresAt": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "required": ["usageId", "threadId", "turnId", "provider", "usage"]
+        }
+      },
+      "required": ["type", "record"]
+    },
+    "thread.checkpoint.recorded": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.checkpoint.recorded"
+        },
+        "checkpoint": {
+          "type": "object",
+          "properties": {
+            "checkpointId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worktreeId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "startTree": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+            },
+            "endTree": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+            },
+            "skippedPaths": {
+              "maxItems": 2000,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
+            "files": {
+              "maxItems": 300,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "oldPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": ["added", "modified", "deleted", "renamed"]
+                  },
+                  "additions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deletions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "binary": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["path", "kind", "additions", "deletions", "binary"]
+              }
+            },
+            "fileCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "additions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "deletions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "recordedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            }
+          },
+          "required": [
+            "checkpointId",
+            "threadId",
+            "worktreeId",
+            "turnId",
+            "startTree",
+            "endTree",
+            "files",
+            "fileCount",
+            "additions",
+            "deletions"
+          ]
+        }
+      },
+      "required": ["type", "checkpoint"]
+    },
+    "thread.send.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.send.requested"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "text": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reasoningEffort": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$"
+        },
+        "fast": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "permissionMode": {
+          "type": "string",
+          "enum": ["read-only", "supervised", "full-access"]
+        },
+        "attachments": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "mimeType": {
+                "type": "string",
+                "enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "text/plain"]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            },
+            "required": ["name", "mimeType", "path"]
+          }
+        },
+        "context": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000
+        },
+        "steer": {
+          "type": "boolean",
+          "const": true
+        },
+        "steered": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": ["type", "threadId", "text"]
+    },
+    "thread.queued": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.queued"
+        },
+        "message": {
+          "type": "object",
+          "properties": {
+            "queueId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "reasoningEffort": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$"
+            },
+            "fast": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "permissionMode": {
+              "type": "string",
+              "enum": ["read-only", "supervised", "full-access"]
+            },
+            "attachments": {
+              "maxItems": 8,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "mimeType": {
+                    "type": "string",
+                    "enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "text/plain"]
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": ["name", "mimeType", "path"]
+              }
+            },
+            "context": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200000
+            },
+            "steered": {
+              "type": "boolean",
+              "const": true
+            },
+            "queuedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            }
+          },
+          "required": ["queueId", "threadId", "text"]
+        }
+      },
+      "required": ["type", "message"]
+    },
+    "thread.queue.removed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.queue.removed"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "queueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": ["type", "threadId", "queueId"]
+    },
+    "thread.queue.prioritized": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.queue.prioritized"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "queueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": ["type", "threadId", "queueId"]
+    },
+    "thread.a2a.delivered": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.a2a.delivered"
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "message": {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "role": {
+              "type": "string",
+              "enum": ["user", "assistant", "system", "agent"]
+            },
+            "text": {
+              "type": "string"
+            },
+            "sourceThreadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "attachments": {
+              "maxItems": 8,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "mimeType": {
+                    "type": "string",
+                    "enum": ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "text/plain"]
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": ["name", "mimeType", "path"]
+              }
+            },
+            "steered": {
+              "type": "boolean",
+              "const": true
+            },
+            "visual": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "html"
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "html": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 524288
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 40,
+                      "maximum": 4000
+                    },
+                    "shownAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    }
+                  },
+                  "required": ["kind", "title", "html", "shownAt"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "image"
+                    },
+                    "caption": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    "shownAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    }
+                  },
+                  "required": ["kind", "shownAt"]
+                }
+              ]
+            }
+          },
+          "required": ["messageId", "threadId", "role", "text"]
+        }
+      },
+      "required": ["type", "projectId", "message"]
+    },
+    "thread.interrupt.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.interrupt.requested"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "turnId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["type", "threadId"]
+    },
+    "thread.stop.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.stop.requested"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["type", "threadId"]
+    },
+    "thread.titled": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.titled"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": ["type", "threadId", "title"]
+    },
+    "thread.renamed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.renamed"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N} ._-]*$"
+        }
+      },
+      "required": ["type", "threadId"]
+    },
+    "thread.provider-session.recorded": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.provider-session.recorded"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "providerSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      },
+      "required": ["type", "threadId", "providerSessionId"]
+    },
+    "thread.request.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.request.requested"
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threadId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["approval", "user-input"]
+            },
+            "payload": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": ["requestId", "threadId", "kind", "payload"]
+        }
+      },
+      "required": ["type", "request"]
+    },
+    "thread.request.resolved": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.request.resolved"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["type", "threadId", "requestId"]
+    },
+    "thread.respond.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.respond.requested"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {}
+      },
+      "required": ["type", "threadId", "requestId", "decision"]
+    },
+    "thread.resume.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "thread.resume.requested"
+        },
+        "threadId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["type", "threadId", "cwd"]
+    },
+    "session.deleted": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.deleted"
+        },
+        "sessionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "terminalIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "threadIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": ["type", "sessionId", "terminalIds", "threadIds"]
+    },
+    "terminal.activity.changed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "terminal.activity.changed"
+        },
+        "terminalId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "activity": {
+          "type": "string",
+          "enum": ["working", "idle"]
+        }
+      },
+      "required": ["type", "terminalId", "activity"]
+    },
+    "terminal.status.changed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "terminal.status.changed"
+        },
+        "terminalId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["starting", "running", "exited", "failed"]
+        },
+        "lastSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "errorMessage": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["type", "terminalId", "status"]
+    },
+    "review.refresh.requested": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "review.refresh.requested"
+        },
+        "worktreeId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "baseRef": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["type", "worktreeId", "baseRef"]
+    },
+    "review.updated": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "review.updated"
+        },
+        "review": {
+          "type": "object",
+          "properties": {
+            "worktreeId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "baseRef": {
+              "type": "string",
+              "minLength": 1
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "state": {
+              "type": "string",
+              "enum": ["clean", "changes", "conflicted"]
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "oldPath": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": ["added", "modified", "deleted", "renamed", "untracked"]
+                  },
+                  "staged": {
+                    "type": "boolean"
+                  },
+                  "unstaged": {
+                    "type": "boolean"
+                  },
+                  "additions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deletions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "binary": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["path", "kind", "staged", "additions", "deletions", "binary"]
+              }
+            },
+            "conflictFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "oldPath": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "binary": {
+                  "type": "boolean"
+                },
+                "patch": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "stagedPatch": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "unstagedPatch": {
+                  "type": "string",
+                  "maxLength": 200000
+                },
+                "generatedAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                }
+              },
+              "required": ["path", "binary", "patch", "truncated", "generatedAt"]
+            },
+            "errorMessage": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mergedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "committedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "updatedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            }
+          },
+          "required": ["worktreeId", "baseRef", "branch", "state", "files", "conflictFiles", "updatedAt"]
+        }
+      },
+      "required": ["type", "review"]
+    },
+    "devserver.detected": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "devserver.detected"
+        },
+        "devServer": {
+          "type": "object",
+          "properties": {
+            "worktreeId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "terminalId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "required": ["worktreeId", "terminalId", "url", "port"]
+        }
+      },
+      "required": ["type", "devServer"]
+    },
+    "devserver.stopped": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "devserver.stopped"
+        },
+        "terminalId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "required": ["type", "terminalId", "port"]
+    }
+  },
+  "events": [
+    {
+      "protocolVersion": 1,
+      "sequence": 1,
+      "eventId": "00000007-0000-4000-8000-000000000001",
+      "occurredAt": "2026-12-08T00:00:01.000Z",
+      "event": {
+        "type": "project.registered",
+        "project": {
+          "projectId": "00000001-0000-4000-8000-000000000000",
+          "path": "/r/00000001-0000-4000-8000-000000000000",
+          "name": "p"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 2,
+      "eventId": "00000007-0000-4000-8000-000000000002",
+      "occurredAt": "2026-12-08T00:00:02.000Z",
+      "event": {
+        "type": "project.registered",
+        "project": {
+          "projectId": "00000001-0000-4000-8000-000000000001",
+          "path": "/r/00000001-0000-4000-8000-000000000001",
+          "name": "p"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 3,
+      "eventId": "00000007-0000-4000-8000-000000000003",
+      "occurredAt": "2026-12-08T00:00:03.000Z",
+      "event": {
+        "type": "worktree.imported",
+        "worktree": {
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "projectId": "00000001-0000-4000-8000-000000000000",
+          "path": "/w/00000002-0000-4000-8000-000000000000",
+          "branch": "b",
+          "status": "ready"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 4,
+      "eventId": "00000007-0000-4000-8000-000000000004",
+      "occurredAt": "2026-12-08T00:00:04.000Z",
+      "event": {
+        "type": "worktree.imported",
+        "worktree": {
+          "worktreeId": "00000002-0000-4000-8000-000000000001",
+          "projectId": "00000001-0000-4000-8000-000000000000",
+          "path": "/w/00000002-0000-4000-8000-000000000001",
+          "branch": "b",
+          "status": "ready"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 5,
+      "eventId": "00000007-0000-4000-8000-000000000005",
+      "occurredAt": "2026-12-08T00:00:05.000Z",
+      "event": {
+        "type": "worktree.imported",
+        "worktree": {
+          "worktreeId": "00000002-0000-4000-8000-000000000002",
+          "projectId": "00000001-0000-4000-8000-000000000000",
+          "path": "/w/00000002-0000-4000-8000-000000000002",
+          "branch": "b",
+          "status": "ready"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 6,
+      "eventId": "00000007-0000-4000-8000-000000000006",
+      "occurredAt": "2026-12-08T00:00:06.000Z",
+      "event": {
+        "type": "worktree.imported",
+        "worktree": {
+          "worktreeId": "00000002-0000-4000-8000-000000000003",
+          "projectId": "00000001-0000-4000-8000-000000000000",
+          "path": "/w/00000002-0000-4000-8000-000000000003",
+          "branch": "b",
+          "status": "ready"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 7,
+      "eventId": "00000007-0000-4000-8000-000000000007",
+      "occurredAt": "2026-12-08T00:00:07.000Z",
+      "event": {
+        "type": "thread.start.requested",
+        "cwd": "/w",
+        "thread": {
+          "threadId": "00000003-0000-4000-8000-000000000000",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "provider": "codex",
+          "status": "starting",
+          "capabilities": {}
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 8,
+      "eventId": "00000007-0000-4000-8000-000000000008",
+      "occurredAt": "2026-12-08T00:00:08.000Z",
+      "event": {
+        "type": "thread.start.requested",
+        "cwd": "/w",
+        "thread": {
+          "threadId": "00000003-0000-4000-8000-000000000001",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "provider": "codex",
+          "status": "starting",
+          "capabilities": {}
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 9,
+      "eventId": "00000007-0000-4000-8000-000000000009",
+      "occurredAt": "2026-12-08T00:00:09.000Z",
+      "event": {
+        "type": "thread.start.requested",
+        "cwd": "/w",
+        "thread": {
+          "threadId": "00000003-0000-4000-8000-000000000002",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "provider": "codex",
+          "status": "starting",
+          "capabilities": {}
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 10,
+      "eventId": "00000007-0000-4000-8000-000000000010",
+      "occurredAt": "2026-12-08T00:00:10.000Z",
+      "event": {
+        "type": "thread.start.requested",
+        "cwd": "/w",
+        "thread": {
+          "threadId": "00000003-0000-4000-8000-000000000003",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "provider": "codex",
+          "status": "starting",
+          "capabilities": {}
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 11,
+      "eventId": "00000007-0000-4000-8000-000000000011",
+      "occurredAt": "2026-12-08T00:00:11.000Z",
+      "event": {
+        "type": "thread.start.requested",
+        "cwd": "/w",
+        "thread": {
+          "threadId": "00000003-0000-4000-8000-000000000004",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "provider": "codex",
+          "status": "starting",
+          "capabilities": {}
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 12,
+      "eventId": "00000007-0000-4000-8000-000000000012",
+      "occurredAt": "2026-12-08T00:00:12.000Z",
+      "event": {
+        "type": "terminal.create.requested",
+        "terminal": {
+          "terminalId": "00000005-0000-4000-8000-000000000000",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "cwd": "/w",
+          "status": "running",
+          "cols": 80,
+          "rows": 24,
+          "shell": "sh",
+          "title": "t",
+          "lastSequence": 0
+        },
+        "cwd": "w597056",
+        "shell": "w299264",
+        "cols": 73,
+        "rows": 109
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 13,
+      "eventId": "00000007-0000-4000-8000-000000000013",
+      "occurredAt": "2026-12-08T00:00:13.000Z",
+      "event": {
+        "type": "terminal.create.requested",
+        "terminal": {
+          "terminalId": "00000005-0000-4000-8000-000000000001",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "cwd": "/w",
+          "status": "running",
+          "cols": 80,
+          "rows": 24,
+          "shell": "sh",
+          "title": "t",
+          "lastSequence": 0
+        },
+        "cwd": "w597056",
+        "shell": "w299264",
+        "cols": 73,
+        "rows": 109
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 14,
+      "eventId": "00000007-0000-4000-8000-000000000014",
+      "occurredAt": "2026-12-08T00:00:14.000Z",
+      "event": {
+        "type": "terminal.create.requested",
+        "terminal": {
+          "terminalId": "00000005-0000-4000-8000-000000000002",
+          "worktreeId": "00000002-0000-4000-8000-000000000000",
+          "cwd": "/w",
+          "status": "running",
+          "cols": 80,
+          "rows": 24,
+          "shell": "sh",
+          "title": "t",
+          "lastSequence": 0
+        },
+        "cwd": "w597056",
+        "shell": "w299264",
+        "cols": 73,
+        "rows": 109
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 15,
+      "eventId": "00000007-0000-4000-8000-000000000015",
+      "occurredAt": "2026-12-08T00:00:15.000Z",
+      "event": {
+        "type": "thread.message.appended",
+        "message": {
+          "messageId": "m29",
+          "threadId": "00000003-0000-4000-8000-000000000000",
+          "role": "agent",
+          "text": "w243685",
+          "sourceThreadId": "00000003-0000-4000-8000-000000000001",
+          "queueId": "q1",
+          "visual": {
+            "kind": "image",
+            "shownAt": "2025-06-18T06:21:06.524Z"
+          },
+          "createdAt": "2025-06-22T03:39:34.500Z"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 16,
+      "eventId": "00000007-0000-4000-8000-000000000016",
+      "occurredAt": "2026-12-08T00:00:16.000Z",
+      "event": {
+        "type": "thread.activity.updated",
+        "activity": {
+          "activityId": "a1",
+          "threadId": "00000003-0000-4000-8000-000000000002",
+          "kind": "search",
+          "title": "w807940",
+          "detail": "w426427",
+          "status": "completed",
+          "command": "w834613",
+          "textOffset": 70,
+          "startedAt": "2025-06-15T22:07:48.915Z",
+          "input": [
+            {
+              "key": "w409143",
+              "value": "w216804"
+            }
+          ],
+          "urls": [],
+          "text": "w815427",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 17,
+      "eventId": "00000007-0000-4000-8000-000000000017",
+      "occurredAt": "2026-12-08T00:00:17.000Z",
+      "event": {
+        "type": "thread.status.changed",
+        "threadId": "00000003-0000-4000-8000-000000000003",
+        "status": "failed",
+        "providerTurnId": "00000004-0000-4000-8000-000000000000",
+        "errorMessage": "w972134",
+        "usageLimit": {}
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 18,
+      "eventId": "00000007-0000-4000-8000-000000000018",
+      "occurredAt": "2026-12-08T00:00:18.000Z",
+      "event": {
+        "type": "thread.send.requested",
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "text": "w469272",
+        "reasoningEffort": "w739101",
+        "fast": "w260151",
+        "context": "w550660",
+        "steered": true
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 19,
+      "eventId": "00000007-0000-4000-8000-000000000019",
+      "occurredAt": "2026-12-08T00:00:19.000Z",
+      "event": {
+        "type": "thread.message.appended",
+        "message": {
+          "messageId": "m25",
+          "threadId": "00000003-0000-4000-8000-000000000001",
+          "turnId": "00000004-0000-4000-8000-000000000000",
+          "role": "system",
+          "text": "w986827",
+          "attachments": [
+            {
+              "name": "w827930",
+              "mimeType": "image/svg+xml",
+              "path": "w68112"
+            }
+          ],
+          "steered": true,
+          "queueId": "q1"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 20,
+      "eventId": "00000007-0000-4000-8000-000000000020",
+      "occurredAt": "2026-12-08T00:00:20.000Z",
+      "event": {
+        "type": "thread.activity.updated",
+        "activity": {
+          "activityId": "a3",
+          "threadId": "00000003-0000-4000-8000-000000000000",
+          "turnId": "00000004-0000-4000-8000-000000000005",
+          "kind": "file-read",
+          "title": "w492268",
+          "status": "completed",
+          "files": [],
+          "command": "w657890",
+          "background": true,
+          "lines": {
+            "added": 129,
+            "removed": 55
+          },
+          "todos": [
+            {
+              "text": "w920952",
+              "status": "pending"
+            },
+            {
+              "text": "w756229",
+              "status": "in_progress"
+            }
+          ],
+          "startedAt": "2025-06-19T05:49:51.285Z",
+          "input": [
+            {
+              "key": "w414400",
+              "value": "w452017"
+            },
+            {
+              "key": "w54464",
+              "value": "w768902"
+            }
+          ],
+          "urls": [
+            {
+              "url": "http://localhost:3000/"
+            }
+          ],
+          "text": "w888383",
+          "truncated": true
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 21,
+      "eventId": "00000007-0000-4000-8000-000000000021",
+      "occurredAt": "2026-12-08T00:00:21.000Z",
+      "event": {
+        "type": "thread.status.changed",
+        "threadId": "00000003-0000-4000-8000-000000000001",
+        "status": "waiting",
+        "providerTurnId": "00000004-0000-4000-8000-000000000004",
+        "capabilities": {
+          "exactResume": false,
+          "structuredApproval": false,
+          "structuredUserInput": true,
+          "conversationRollback": false,
+          "modelSwitch": "unsupported",
+          "permissionSwitch": "in-session"
+        },
+        "usageLimit": {
+          "resetsAt": "2025-06-18T19:40:33.844Z"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 22,
+      "eventId": "00000007-0000-4000-8000-000000000022",
+      "occurredAt": "2026-12-08T00:00:22.000Z",
+      "event": {
+        "type": "thread.send.requested",
+        "threadId": "00000003-0000-4000-8000-000000000001",
+        "text": "w694275",
+        "reasoningEffort": "w970361",
+        "fast": "w430869",
+        "permissionMode": "full-access",
+        "attachments": [],
+        "context": "w561713",
+        "steer": true,
+        "steered": true,
+        "fromThreadId": "00000003-0000-4000-8000-000000000004"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 23,
+      "eventId": "00000007-0000-4000-8000-000000000023",
+      "occurredAt": "2026-12-08T00:00:23.000Z",
+      "event": {
+        "type": "project.registered",
+        "project": {
+          "projectId": "00000001-0000-4000-8000-000000000000",
+          "path": "w500428",
+          "name": "w522124",
+          "agentsTrusted": false
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 24,
+      "eventId": "00000007-0000-4000-8000-000000000024",
+      "occurredAt": "2026-12-08T00:00:24.000Z",
+      "event": {
+        "type": "project.renamed",
+        "projectId": "00000001-0000-4000-8000-000000000001",
+        "name": "w166958"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 25,
+      "eventId": "00000007-0000-4000-8000-000000000025",
+      "occurredAt": "2026-12-08T00:00:25.000Z",
+      "event": {
+        "type": "project.git.changed",
+        "projectId": "00000001-0000-4000-8000-000000000001",
+        "git": false
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 26,
+      "eventId": "00000007-0000-4000-8000-000000000026",
+      "occurredAt": "2026-12-08T00:00:26.000Z",
+      "event": {
+        "type": "thread.start.requested",
+        "thread": {
+          "threadId": "00000003-0000-4000-8000-000000000004",
+          "worktreeId": "00000002-0000-4000-8000-000000000001",
+          "provider": "w889456",
+          "status": "idle",
+          "capabilities": {
+            "structuredUserInput": false,
+            "conversationRollback": true,
+            "permissionSwitch": "unsupported",
+            "steering": "native"
+          },
+          "errorMessage": "w48220",
+          "permissionMode": "read-only",
+          "unattended": true,
+          "name": "w983197",
+          "startedBy": "00000003-0000-4000-8000-000000000002",
+          "originPromptId": "w83358",
+          "sessionId": "00000006-0000-4000-8000-000000000001",
+          "providerSessionId": "w797481",
+          "accountId": "w706461",
+          "nativeTaskId": "w513485",
+          "joins": "00000003-0000-4000-8000-000000000002",
+          "forked": "copy",
+          "createdAt": "2025-06-21T23:24:26.356Z"
+        },
+        "cwd": "w79667"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 27,
+      "eventId": "00000007-0000-4000-8000-000000000027",
+      "occurredAt": "2026-12-08T00:00:27.000Z",
+      "event": {
+        "type": "thread.message.appended",
+        "message": {
+          "messageId": "m4",
+          "threadId": "00000003-0000-4000-8000-000000000004",
+          "role": "assistant",
+          "text": "w785403",
+          "sourceThreadId": "00000003-0000-4000-8000-000000000000",
+          "prompted": true,
+          "attachments": [
+            {
+              "name": "w320387",
+              "mimeType": "image/webp",
+              "path": "w620504"
+            }
+          ],
+          "steered": true,
+          "queueId": "q1",
+          "createdAt": "2025-06-16T02:10:37.722Z"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 28,
+      "eventId": "00000007-0000-4000-8000-000000000028",
+      "occurredAt": "2026-12-08T00:00:28.000Z",
+      "event": {
+        "type": "thread.activity.updated",
+        "activity": {
+          "activityId": "a1",
+          "subAgent": "w358857",
+          "threadId": "00000003-0000-4000-8000-000000000000",
+          "kind": "file-edit",
+          "title": "w126445",
+          "status": "completed",
+          "files": ["w663770"],
+          "command": "w561423",
+          "textOffset": 102,
+          "connector": {
+            "server": "w780489",
+            "reason": "request"
+          },
+          "todos": [
+            {
+              "text": "w52102",
+              "status": "in_progress"
+            }
+          ],
+          "input": [
+            {
+              "key": "w813449",
+              "value": "w480291"
+            },
+            {
+              "key": "w892798",
+              "value": "w957831"
+            }
+          ],
+          "urls": [
+            {
+              "url": "http://localhost:3000/"
+            },
+            {
+              "url": "http://localhost:3000/",
+              "title": "w448730"
+            }
+          ],
+          "text": "w657855",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 29,
+      "eventId": "00000007-0000-4000-8000-000000000029",
+      "occurredAt": "2026-12-08T00:00:29.000Z",
+      "event": {
+        "type": "thread.status.changed",
+        "threadId": "00000003-0000-4000-8000-000000000001",
+        "status": "working",
+        "providerTurnId": "00000004-0000-4000-8000-000000000001",
+        "capabilities": {
+          "exactResume": false,
+          "structuredUserInput": false,
+          "conversationRollback": false,
+          "modelSwitch": "in-session",
+          "permissionSwitch": "in-session",
+          "compactionInstructions": false
+        },
+        "errorMessage": "w497529",
+        "usageLimit": {
+          "resetsAt": "2025-06-20T14:29:17.407Z"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 30,
+      "eventId": "00000007-0000-4000-8000-000000000030",
+      "occurredAt": "2026-12-08T00:00:30.000Z",
+      "event": {
+        "type": "thread.usage.recorded",
+        "record": {
+          "usageId": "u1",
+          "threadId": "00000003-0000-4000-8000-000000000002",
+          "turnId": "00000004-0000-4000-8000-000000000001",
+          "provider": "w482300",
+          "model": "w884773",
+          "accountId": "w856460",
+          "usage": {
+            "outputTokens": 101,
+            "contextTokens": 133,
+            "contextWindow": 73
+          }
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 31,
+      "eventId": "00000007-0000-4000-8000-000000000031",
+      "occurredAt": "2026-12-08T00:00:31.000Z",
+      "event": {
+        "type": "thread.checkpoint.recorded",
+        "checkpoint": {
+          "checkpointId": "00000008-0000-4000-8000-000000000001",
+          "threadId": "00000003-0000-4000-8000-000000000003",
+          "worktreeId": "00000002-0000-4000-8000-000000000002",
+          "turnId": "00000004-0000-4000-8000-000000000000",
+          "startTree": "abababababababababababababababababababab",
+          "endTree": "abababababababababababababababababababab",
+          "includesMarkedFiles": true,
+          "markedPaths": [],
+          "folder": "w742146",
+          "files": [],
+          "fileCount": 53,
+          "additions": 131,
+          "deletions": 107
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 32,
+      "eventId": "00000007-0000-4000-8000-000000000032",
+      "occurredAt": "2026-12-08T00:00:32.000Z",
+      "event": {
+        "type": "thread.send.requested",
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "text": "w732367",
+        "reasoningEffort": "w964636",
+        "fast": "w391526",
+        "permissionMode": "read-only"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 33,
+      "eventId": "00000007-0000-4000-8000-000000000033",
+      "occurredAt": "2026-12-08T00:00:33.000Z",
+      "event": {
+        "type": "thread.queued",
+        "message": {
+          "queueId": "q2",
+          "threadId": "00000003-0000-4000-8000-000000000000",
+          "text": "w129327",
+          "permissionMode": "supervised",
+          "context": "w132195",
+          "forkContext": "w187181",
+          "fromThreadId": "00000003-0000-4000-8000-000000000004"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 34,
+      "eventId": "00000007-0000-4000-8000-000000000034",
+      "occurredAt": "2026-12-08T00:00:34.000Z",
+      "event": {
+        "type": "thread.queue.removed",
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "queueId": "q2"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 35,
+      "eventId": "00000007-0000-4000-8000-000000000035",
+      "occurredAt": "2026-12-08T00:00:35.000Z",
+      "event": {
+        "type": "thread.queue.prioritized",
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "queueId": "q3"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 36,
+      "eventId": "00000007-0000-4000-8000-000000000036",
+      "occurredAt": "2026-12-08T00:00:36.000Z",
+      "event": {
+        "type": "thread.a2a.delivered",
+        "projectId": "00000001-0000-4000-8000-000000000001",
+        "message": {
+          "messageId": "m22",
+          "threadId": "00000003-0000-4000-8000-000000000004",
+          "role": "user",
+          "text": "w319853"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 37,
+      "eventId": "00000007-0000-4000-8000-000000000037",
+      "occurredAt": "2026-12-08T00:00:37.000Z",
+      "event": {
+        "type": "thread.interrupt.requested",
+        "threadId": "00000003-0000-4000-8000-000000000001",
+        "turnId": "00000004-0000-4000-8000-000000000004"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 38,
+      "eventId": "00000007-0000-4000-8000-000000000038",
+      "occurredAt": "2026-12-08T00:00:38.000Z",
+      "event": {
+        "type": "thread.stop.requested",
+        "threadId": "00000003-0000-4000-8000-000000000000"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 39,
+      "eventId": "00000007-0000-4000-8000-000000000039",
+      "occurredAt": "2026-12-08T00:00:39.000Z",
+      "event": {
+        "type": "thread.titled",
+        "threadId": "00000003-0000-4000-8000-000000000000",
+        "title": "w644473"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 40,
+      "eventId": "00000007-0000-4000-8000-000000000040",
+      "occurredAt": "2026-12-08T00:00:40.000Z",
+      "event": {
+        "type": "thread.renamed",
+        "threadId": "00000003-0000-4000-8000-000000000000"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 41,
+      "eventId": "00000007-0000-4000-8000-000000000041",
+      "occurredAt": "2026-12-08T00:00:41.000Z",
+      "event": {
+        "type": "thread.provider-session.recorded",
+        "threadId": "00000003-0000-4000-8000-000000000004",
+        "providerSessionId": "w315626"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 42,
+      "eventId": "00000007-0000-4000-8000-000000000042",
+      "occurredAt": "2026-12-08T00:00:42.000Z",
+      "event": {
+        "type": "thread.request.requested",
+        "request": {
+          "requestId": "r3",
+          "threadId": "00000003-0000-4000-8000-000000000002",
+          "kind": "user-input",
+          "payload": {
+            "tool": "x"
+          }
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 43,
+      "eventId": "00000007-0000-4000-8000-000000000043",
+      "occurredAt": "2026-12-08T00:00:43.000Z",
+      "event": {
+        "type": "thread.request.resolved",
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "requestId": "r3"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 44,
+      "eventId": "00000007-0000-4000-8000-000000000044",
+      "occurredAt": "2026-12-08T00:00:44.000Z",
+      "event": {
+        "type": "thread.respond.requested",
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "requestId": "r3",
+        "decision": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 45,
+      "eventId": "00000007-0000-4000-8000-000000000045",
+      "occurredAt": "2026-12-08T00:00:45.000Z",
+      "event": {
+        "type": "thread.resume.requested",
+        "threadId": "00000003-0000-4000-8000-000000000003",
+        "cwd": "w9915"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 46,
+      "eventId": "00000007-0000-4000-8000-000000000046",
+      "occurredAt": "2026-12-08T00:00:46.000Z",
+      "event": {
+        "type": "terminal.activity.changed",
+        "terminalId": "00000005-0000-4000-8000-000000000002",
+        "activity": "working"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 47,
+      "eventId": "00000007-0000-4000-8000-000000000047",
+      "occurredAt": "2026-12-08T00:00:47.000Z",
+      "event": {
+        "type": "terminal.status.changed",
+        "terminalId": "00000005-0000-4000-8000-000000000000",
+        "status": "exited",
+        "lastSequence": 96
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 48,
+      "eventId": "00000007-0000-4000-8000-000000000048",
+      "occurredAt": "2026-12-08T00:00:48.000Z",
+      "event": {
+        "type": "review.refresh.requested",
+        "worktreeId": "00000002-0000-4000-8000-000000000002",
+        "baseRef": "w713386"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 49,
+      "eventId": "00000007-0000-4000-8000-000000000049",
+      "occurredAt": "2026-12-08T00:00:49.000Z",
+      "event": {
+        "type": "review.updated",
+        "review": {
+          "worktreeId": "00000002-0000-4000-8000-000000000002",
+          "baseRef": "w857735",
+          "branch": "w102625",
+          "state": "changes",
+          "files": [],
+          "conflictFiles": ["w824590"],
+          "diff": {
+            "path": "w641986",
+            "oldPath": "w533839",
+            "binary": false,
+            "patch": "w387869",
+            "truncated": false,
+            "stagedPatch": "w494209",
+            "unstagedPatch": "w542382",
+            "generatedAt": "2025-06-22T17:58:23.914Z"
+          },
+          "updatedAt": "2025-06-20T05:00:04.776Z"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 50,
+      "eventId": "00000007-0000-4000-8000-000000000050",
+      "occurredAt": "2026-12-08T00:00:50.000Z",
+      "event": {
+        "type": "devserver.detected",
+        "devServer": {
+          "worktreeId": "00000002-0000-4000-8000-000000000002",
+          "terminalId": "00000005-0000-4000-8000-000000000000",
+          "url": "http://localhost:3000/",
+          "port": 3001
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 51,
+      "eventId": "00000007-0000-4000-8000-000000000051",
+      "occurredAt": "2026-12-08T00:00:51.000Z",
+      "event": {
+        "type": "devserver.stopped",
+        "terminalId": "00000005-0000-4000-8000-000000000000",
+        "port": 3000
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 52,
+      "eventId": "00000007-0000-4000-8000-000000000052",
+      "occurredAt": "2026-12-08T00:00:52.000Z",
+      "event": {
+        "type": "worktree.create.requested",
+        "worktree": {
+          "worktreeId": "00000002-0000-4000-8000-000000000003",
+          "projectId": "00000001-0000-4000-8000-000000000001",
+          "path": "w192848",
+          "branch": "w638817",
+          "status": "ready",
+          "metroPort": 48
+        },
+        "workspaceRoot": "w562711",
+        "baseRef": "w377905",
+        "snapshotOf": "00000002-0000-4000-8000-000000000003"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 53,
+      "eventId": "00000007-0000-4000-8000-000000000053",
+      "occurredAt": "2026-12-08T00:00:53.000Z",
+      "event": {
+        "type": "worktree.imported",
+        "worktree": {
+          "worktreeId": "00000002-0000-4000-8000-000000000001",
+          "projectId": "00000001-0000-4000-8000-000000000001",
+          "path": "w278655",
+          "branch": "w109950",
+          "status": "cancelling",
+          "kind": "worktree"
+        }
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 54,
+      "eventId": "00000007-0000-4000-8000-000000000054",
+      "occurredAt": "2026-12-08T00:00:54.000Z",
+      "event": {
+        "type": "worktree.status.changed",
+        "worktreeId": "00000002-0000-4000-8000-000000000002",
+        "status": "fetching",
+        "errorMessage": "w380534",
+        "branch": "w431575"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 55,
+      "eventId": "00000007-0000-4000-8000-000000000055",
+      "occurredAt": "2026-12-08T00:00:55.000Z",
+      "event": {
+        "type": "worktree.branch.changed",
+        "worktreeId": "00000002-0000-4000-8000-000000000001",
+        "branch": "w517572"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 56,
+      "eventId": "00000007-0000-4000-8000-000000000056",
+      "occurredAt": "2026-12-08T00:00:56.000Z",
+      "event": {
+        "type": "worktree.archive.requested",
+        "worktreeId": "00000002-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 57,
+      "eventId": "00000007-0000-4000-8000-000000000057",
+      "occurredAt": "2026-12-08T00:00:57.000Z",
+      "event": {
+        "type": "worktree.archived",
+        "worktreeId": "00000002-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 58,
+      "eventId": "00000007-0000-4000-8000-000000000058",
+      "occurredAt": "2026-12-08T00:00:58.000Z",
+      "event": {
+        "type": "worktree.remove.requested",
+        "worktreeId": "00000002-0000-4000-8000-000000000001",
+        "force": false,
+        "deleteBranch": true
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 59,
+      "eventId": "00000007-0000-4000-8000-000000000059",
+      "occurredAt": "2026-12-08T00:00:59.000Z",
+      "event": {
+        "type": "worktree.removed",
+        "worktreeId": "00000002-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "protocolVersion": 1,
+      "sequence": 60,
+      "eventId": "00000007-0000-4000-8000-000000000060",
+      "occurredAt": "2026-12-08T00:01:00.000Z",
+      "event": {
+        "type": "session.deleted",
+        "sessionId": "00000006-0000-4000-8000-000000000002",
+        "terminalIds": [],
+        "threadIds": ["00000003-0000-4000-8000-000000000000", "00000003-0000-4000-8000-000000000000"]
+      }
+    }
+  ],
+  "projection": {
+    "environment": {
+      "environmentId": "00000001-0000-4000-8000-000000000001",
+      "label": "x",
+      "protocolVersion": 1,
+      "capabilities": {
+        "structuredProviders": true,
+        "eventReplay": true
+      }
+    },
+    "projects": [
+      {
+        "projectId": "00000001-0000-4000-8000-000000000000",
+        "path": "/r/00000001-0000-4000-8000-000000000000",
+        "name": "p"
+      },
+      {
+        "projectId": "00000001-0000-4000-8000-000000000001",
+        "path": "/r/00000001-0000-4000-8000-000000000001",
+        "name": "w166958",
+        "git": false
+      },
+      {
+        "projectId": "00000001-0000-4000-8000-000000000000",
+        "path": "w500428",
+        "name": "w522124",
+        "agentsTrusted": false
+      }
+    ],
+    "projectContexts": [
+      {
+        "projectId": "00000001-0000-4000-8000-000000000000",
+        "repoRoot": "/r/00000001-0000-4000-8000-000000000000",
+        "worktrees": [
+          {
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "path": "/w/00000002-0000-4000-8000-000000000000",
+            "branch": "b",
+            "status": "ready"
+          },
+          {
+            "worktreeId": "00000002-0000-4000-8000-000000000003",
+            "path": "/w/00000002-0000-4000-8000-000000000003",
+            "branch": "b",
+            "status": "ready"
+          }
+        ],
+        "threads": [
+          {
+            "threadId": "00000003-0000-4000-8000-000000000001",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "working"
+          },
+          {
+            "threadId": "00000003-0000-4000-8000-000000000002",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "starting"
+          },
+          {
+            "threadId": "00000003-0000-4000-8000-000000000003",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "starting"
+          },
+          {
+            "threadId": "00000003-0000-4000-8000-000000000004",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "starting"
+          }
+        ]
+      },
+      {
+        "projectId": "00000001-0000-4000-8000-000000000001",
+        "repoRoot": "/r/00000001-0000-4000-8000-000000000001",
+        "worktrees": [
+          {
+            "worktreeId": "00000002-0000-4000-8000-000000000003",
+            "path": "w192848",
+            "branch": "w638817",
+            "status": "ready"
+          }
+        ],
+        "threads": []
+      },
+      {
+        "projectId": "00000001-0000-4000-8000-000000000000",
+        "repoRoot": "w500428",
+        "worktrees": [
+          {
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "path": "/w/00000002-0000-4000-8000-000000000000",
+            "branch": "b",
+            "status": "ready"
+          },
+          {
+            "worktreeId": "00000002-0000-4000-8000-000000000003",
+            "path": "/w/00000002-0000-4000-8000-000000000003",
+            "branch": "b",
+            "status": "ready"
+          }
+        ],
+        "threads": [
+          {
+            "threadId": "00000003-0000-4000-8000-000000000001",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "working"
+          },
+          {
+            "threadId": "00000003-0000-4000-8000-000000000002",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "starting"
+          },
+          {
+            "threadId": "00000003-0000-4000-8000-000000000003",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "starting"
+          },
+          {
+            "threadId": "00000003-0000-4000-8000-000000000004",
+            "worktreeId": "00000002-0000-4000-8000-000000000000",
+            "provider": "codex",
+            "status": "starting"
+          }
+        ]
+      }
+    ],
+    "worktrees": [
+      {
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "projectId": "00000001-0000-4000-8000-000000000000",
+        "path": "/w/00000002-0000-4000-8000-000000000000",
+        "branch": "b",
+        "status": "ready"
+      },
+      {
+        "worktreeId": "00000002-0000-4000-8000-000000000003",
+        "projectId": "00000001-0000-4000-8000-000000000000",
+        "path": "/w/00000002-0000-4000-8000-000000000003",
+        "branch": "b",
+        "status": "ready"
+      },
+      {
+        "worktreeId": "00000002-0000-4000-8000-000000000003",
+        "projectId": "00000001-0000-4000-8000-000000000001",
+        "path": "w192848",
+        "branch": "w638817",
+        "status": "ready",
+        "metroPort": 48
+      }
+    ],
+    "threads": [
+      {
+        "threadId": "00000003-0000-4000-8000-000000000001",
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "provider": "codex",
+        "status": "working",
+        "capabilities": {
+          "exactResume": false,
+          "structuredUserInput": false,
+          "conversationRollback": false,
+          "modelSwitch": "in-session",
+          "permissionSwitch": "in-session",
+          "compactionInstructions": false
+        },
+        "createdAt": "2026-12-08T00:00:08.000Z",
+        "updatedAt": "2026-12-08T00:00:29.000Z",
+        "permissionMode": "full-access",
+        "reasoningEffort": "w970361",
+        "errorMessage": "w497529",
+        "usageLimit": {
+          "resetsAt": "2025-06-20T14:29:17.407Z"
+        }
+      },
+      {
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "provider": "codex",
+        "status": "starting",
+        "capabilities": {},
+        "createdAt": "2026-12-08T00:00:09.000Z",
+        "updatedAt": "2026-12-08T00:00:16.000Z",
+        "reasoningEffort": "w964636",
+        "permissionMode": "read-only"
+      },
+      {
+        "threadId": "00000003-0000-4000-8000-000000000003",
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "provider": "codex",
+        "status": "starting",
+        "capabilities": {},
+        "createdAt": "2026-12-08T00:00:10.000Z",
+        "updatedAt": "2026-12-08T00:00:45.000Z"
+      },
+      {
+        "threadId": "00000003-0000-4000-8000-000000000004",
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "provider": "codex",
+        "status": "starting",
+        "capabilities": {},
+        "createdAt": "2026-12-08T00:00:11.000Z",
+        "updatedAt": "2026-12-08T00:00:27.000Z",
+        "providerSessionId": "w315626"
+      },
+      {
+        "threadId": "00000003-0000-4000-8000-000000000004",
+        "worktreeId": "00000002-0000-4000-8000-000000000001",
+        "provider": "w889456",
+        "status": "idle",
+        "capabilities": {
+          "structuredUserInput": false,
+          "conversationRollback": true,
+          "permissionSwitch": "unsupported",
+          "steering": "native"
+        },
+        "errorMessage": "w48220",
+        "permissionMode": "read-only",
+        "unattended": true,
+        "name": "w983197",
+        "startedBy": "00000003-0000-4000-8000-000000000002",
+        "sessionId": "00000006-0000-4000-8000-000000000001",
+        "providerSessionId": "w315626",
+        "accountId": "w706461",
+        "joins": "00000003-0000-4000-8000-000000000002",
+        "createdAt": "2026-12-08T00:00:26.000Z",
+        "updatedAt": "2026-12-08T00:00:27.000Z"
+      }
+    ],
+    "terminals": [
+      {
+        "terminalId": "00000005-0000-4000-8000-000000000000",
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "title": "t",
+        "status": "exited",
+        "lastSequence": 96,
+        "createdAt": "2026-12-08T00:00:12.000Z",
+        "updatedAt": "2026-12-08T00:00:47.000Z"
+      },
+      {
+        "terminalId": "00000005-0000-4000-8000-000000000001",
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "title": "t",
+        "status": "running",
+        "lastSequence": 0,
+        "createdAt": "2026-12-08T00:00:13.000Z",
+        "updatedAt": "2026-12-08T00:00:13.000Z"
+      },
+      {
+        "terminalId": "00000005-0000-4000-8000-000000000002",
+        "worktreeId": "00000002-0000-4000-8000-000000000000",
+        "title": "t",
+        "status": "running",
+        "lastSequence": 0,
+        "createdAt": "2026-12-08T00:00:14.000Z",
+        "updatedAt": "2026-12-08T00:00:46.000Z",
+        "activity": "working"
+      }
+    ],
+    "browserTabs": [],
+    "legacyImport": {
+      "status": "idle",
+      "importedProjectIds": [],
+      "importedWorktreeIds": []
+    },
+    "attention": [],
+    "lastSequence": 60,
+    "messages": [
+      {
+        "messageId": "m25",
+        "threadId": "00000003-0000-4000-8000-000000000001",
+        "turnId": "00000004-0000-4000-8000-000000000000",
+        "role": "system",
+        "text": "w986827",
+        "attachments": [
+          {
+            "name": "w827930",
+            "mimeType": "image/svg+xml",
+            "path": "w68112"
+          }
+        ],
+        "steered": true
+      },
+      {
+        "messageId": "m4",
+        "threadId": "00000003-0000-4000-8000-000000000004",
+        "role": "assistant",
+        "text": "w785403",
+        "sourceThreadId": "00000003-0000-4000-8000-000000000000",
+        "attachments": [
+          {
+            "name": "w320387",
+            "mimeType": "image/webp",
+            "path": "w620504"
+          }
+        ],
+        "steered": true
+      },
+      {
+        "messageId": "m22",
+        "threadId": "00000003-0000-4000-8000-000000000004",
+        "role": "user",
+        "text": "w319853"
+      }
+    ],
+    "activities": [],
+    "turns": [
+      {
+        "threadId": "00000003-0000-4000-8000-000000000001",
+        "turnId": "00000004-0000-4000-8000-000000000001",
+        "startedAt": "2026-12-08T00:00:29.000Z"
+      }
+    ],
+    "usage": [
+      {
+        "usageId": "u1",
+        "threadId": "00000003-0000-4000-8000-000000000002",
+        "turnId": "00000004-0000-4000-8000-000000000001",
+        "provider": "w482300",
+        "model": "w884773",
+        "accountId": "w856460",
+        "usage": {
+          "outputTokens": 101,
+          "contextTokens": 133,
+          "contextWindow": 73
+        },
+        "recordedAt": "2026-12-08T00:00:30.000Z"
+      }
+    ],
+    "checkpoints": [
+      {
+        "checkpointId": "00000008-0000-4000-8000-000000000001",
+        "threadId": "00000003-0000-4000-8000-000000000003",
+        "worktreeId": "00000002-0000-4000-8000-000000000002",
+        "turnId": "00000004-0000-4000-8000-000000000000",
+        "startTree": "abababababababababababababababababababab",
+        "endTree": "abababababababababababababababababababab",
+        "files": [],
+        "fileCount": 53,
+        "additions": 131,
+        "deletions": 107,
+        "recordedAt": "2026-12-08T00:00:31.000Z"
+      }
+    ],
+    "queuedMessages": [],
+    "requests": [],
+    "reviews": [
+      {
+        "worktreeId": "00000002-0000-4000-8000-000000000002",
+        "baseRef": "w857735",
+        "branch": "w102625",
+        "state": "changes",
+        "files": [],
+        "conflictFiles": ["w824590"],
+        "diff": {
+          "path": "w641986",
+          "oldPath": "w533839",
+          "binary": false,
+          "patch": "w387869",
+          "truncated": false,
+          "stagedPatch": "w494209",
+          "unstagedPatch": "w542382",
+          "generatedAt": "2025-06-22T17:58:23.914Z"
+        },
+        "updatedAt": "2025-06-20T05:00:04.776Z"
+      }
+    ],
+    "devServers": []
+  }
+}

@@ -163,4 +163,61 @@ describe("AgentServers", () => {
     await servers.find(steps, [threadId]);
     expect(lists).toBe(1);
   });
+
+  describe("while its servers live", () => {
+    const own = [...zli, info(21, 10, 102), info(22, 10, 103), info(4, 0, -9_000)];
+    const two = projection([
+      ...(steps.activities ?? []),
+      step("api", { detail: "Listening on http://localhost:3000", startedAt: iso(100), completedAt: iso(160) }),
+    ]);
+    const setup = (relistMs = 60_000) => {
+      const state = { ports: [{ pid: 21, port: 5173 }], dead: 0, reads: 0 };
+      const servers = new AgentServers({
+        root: 1,
+        relistMs,
+        alive: (pid) => pid !== state.dead,
+        probe: async (url) => state.ports.some(({ port }) => url.includes(`:${port}/`)),
+        listening: async () => {
+          state.reads += 1;
+          return state.ports;
+        },
+        processes: async () => own,
+      });
+      const ports = async () => (await servers.find(two, [threadId])).map((server) => server.port);
+      return { state, ports };
+    };
+
+    it("reads the ports once, and again for a server that starts to listen later", async () => {
+      const { state, ports } = setup();
+      expect(await ports()).toEqual([5173]);
+      expect(await ports()).toEqual([5173]);
+      expect(state.reads).toBe(1);
+      state.ports = [...state.ports, { pid: 22, port: 3000 }];
+      expect(await ports()).toEqual([3000, 5173]);
+      expect(state.reads).toBe(2);
+    });
+
+    it("reads the ports again when the server's process ended and another program took its port", async () => {
+      const { state, ports } = setup();
+      await ports();
+      state.dead = 21;
+      state.ports = [{ pid: 4, port: 5173 }];
+      expect(await ports()).toEqual([]);
+    });
+
+    it("keeps reading a port held by a stranger, as the chat's server can join it", async () => {
+      const { state, ports } = setup();
+      state.ports = [{ pid: 4, port: 5173 }];
+      expect(await ports()).toEqual([]);
+      state.ports = [...state.ports, { pid: 21, port: 5173 }];
+      expect(await ports()).toEqual([5173]);
+    });
+
+    it("reads the ports on every call where that is cheap", async () => {
+      const { state, ports } = setup(0);
+      await ports();
+      await ports();
+      expect(state.reads).toBe(2);
+    });
+  });
 });

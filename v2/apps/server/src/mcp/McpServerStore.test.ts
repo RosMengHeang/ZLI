@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { McpServerList } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { SecretBox } from "../secrets/SecretBox.js";
-import type { ConnectedApps } from "./ConnectedApps.js";
+import { type ConnectedApps, liftAppsHeader } from "./ConnectedApps.js";
 import type { McpProbe } from "./McpProbe.js";
 import {
   CONNECT_HEADERS_ENV,
@@ -370,6 +370,44 @@ describe("McpServerStore launch rules", () => {
     const lifted = liftSecretEnv(specs);
     expect(lifted.env).toEqual({ [CONNECT_HEADERS_ENV]: JSON.stringify({ Authorization: "Bearer token-wt-a" }) });
     expect(JSON.stringify(lifted.specs)).not.toContain("token-wt-a");
+
+    // An agent that keeps headers private gets the relay itself, with no process in between.
+    const direct = store.specs({ worktreeId: "wt-a", appsDirect: true }).slice(0, 1);
+    expect(direct).toEqual([
+      {
+        transport: "http",
+        name: "composio",
+        url: "http://127.0.0.1:4000/mcp",
+        headers: { Authorization: "Bearer token-wt-a" },
+      },
+    ]);
+    const filed = liftAppsHeader([
+      { transport: "http", name: "zli", url: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer host" } },
+      ...direct,
+    ]);
+    expect(filed.env).toEqual({ ZLI_MCP_HEADER_0: "Bearer token-wt-a" });
+    expect(filed.specs.map((entry) => "headers" in entry && entry.headers.Authorization)).toEqual([
+      "Bearer host",
+      `\${ZLI_MCP_HEADER_0}`,
+    ]);
+    // Without a worktree there is no token of its own to hand over.
+    expect(store.specs({ appsDirect: true })[0]).toHaveProperty("command");
+  });
+
+  it("keeps the bridge for connected apps with turned-off tools, which only it hides", async () => {
+    const relay = () => ({
+      name: "composio",
+      enabled: true,
+      transport: "http" as const,
+      url: "http://127.0.0.1:4000/mcp",
+      headers: { Authorization: "Bearer t" },
+      oauth: false,
+      disabledTools: ["COMPOSIO_REMOTE_BASH_TOOL"],
+    });
+    const apps = { server: relay } as unknown as ConnectedApps;
+    const store = new McpServerStore({ path: await storePath(), connectTool, apps, extraServers: () => [relay()] });
+    await store.load();
+    expect(store.specs({ worktreeId: "wt-a", appsDirect: true })[0]).toHaveProperty("command");
   });
 
   it("moves HTTP header values out of settings files and leaves references to the environment", () => {

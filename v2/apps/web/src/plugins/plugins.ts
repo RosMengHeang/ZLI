@@ -10,11 +10,12 @@ import {
   type PluginOrigin,
   type RpcResponse,
 } from "@zli-v2/contracts";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { runtimeOnWindows } from "../runtime/machine.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 type Schema<T> = { safeParse(value: unknown): { success: true; data: T } | { success: false } };
@@ -245,7 +246,7 @@ export function usePluginContributions(refreshKey: unknown = undefined): PluginC
   useEffect(() => {
     void refreshPluginContributions(dispatch);
   }, [dispatch, refreshKey]);
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     () => contributions,
     () => EMPTY,

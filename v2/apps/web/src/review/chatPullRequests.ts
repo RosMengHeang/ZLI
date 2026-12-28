@@ -1,7 +1,8 @@
 import type { PullRequestInfo, ThreadMessageProjection } from "@zli-v2/contracts";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 
 import { shareUnchanged } from "../runtime/runtimeStore.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { type Dispatch, lookupPullRequests } from "./pullRequestClient.js";
 import { forgetShippedPullRequests } from "./shippedPullRequests.js";
 
@@ -101,7 +102,7 @@ export function cachedChatPullRequests(
 
 /** Changes whenever any chat's linked pull requests were read, so a list built from the cache can follow. */
 export function useChatPullRequestsVersion(): number {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     () => version,
     () => version,
@@ -139,7 +140,7 @@ export function useChatPullRequests(
   links: readonly string[],
 ): readonly PullRequestInfo[] {
   const key = keyOf(worktreeId, links);
-  const pullRequests = useSyncExternalStore(
+  const pullRequests = useExternalStore(
     subscribe,
     () => (key ? (entries.get(key)?.pullRequests ?? EMPTY) : EMPTY),
     () => EMPTY,

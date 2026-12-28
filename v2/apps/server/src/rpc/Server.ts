@@ -80,7 +80,7 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
 import { parkableThreads } from "../db/StepParking.js";
 import { AgentServers } from "../devservers/agentServers.js";
-import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
+import { BackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
 import { ForgeService } from "../forges/ForgeService.js";
@@ -238,6 +238,7 @@ export class RpcServer {
   private readonly attachmentsDir: string | undefined;
   private readonly pullRequestService: PullRequestService;
   private readonly agentServers = new AgentServers();
+  private readonly backgroundCommands = new BackgroundCommands();
   private readonly gitChangesService: GitChangesService;
   private readonly issues: IssueSources;
   private readonly forges: ForgeService;
@@ -271,6 +272,7 @@ export class RpcServer {
   private readonly pendingClients = new Set<WebSocket>();
   /** Clients that read quiet chats' steps when they need them, with the chats whose steps each was not sent. */
   private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
+  private readonly keepsStepsClients = new WeakSet<WebSocket>();
   /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
   private readonly sentProviders = new WeakMap<WebSocket, string>();
   /** Terminals whose snapshot is still in the client's socket. */
@@ -392,7 +394,7 @@ export class RpcServer {
   async sendParkedSteps(): Promise<void> {
     const { parkedThreads } = await this.engine.projectionAndParked();
     for (const client of this.clients) {
-      const without = this.parkedStepsClients.get(client);
+      const without = this.keepsStepsClients.has(client) ? undefined : this.parkedStepsClients.get(client);
       if (without && parkedThreads.some((threadId) => !without.has(threadId)))
         void this.sendProjection(client, this.lastProviders).catch(() => undefined);
     }
@@ -1176,7 +1178,7 @@ export class RpcServer {
   private async runFileCommand(root: string, command: FileCommand): Promise<unknown> {
     switch (command.type) {
       case "files.list":
-        return FileListResult.parse(await this.fileService.list(root));
+        return FileListResult.parse(await this.fileService.listSince(root, command.known));
       case "files.read":
         return FileReadResult.parse(await this.fileService.read(root, command.path));
       case "files.readData":
@@ -1257,7 +1259,7 @@ export class RpcServer {
       const [servers, background] = await Promise.all([
         // Without the ports or processes, ZLI cannot tell the chat's servers from other programs, so it names none.
         this.agentServers.find(projection, command.threadIds).catch(() => []),
-        findBackgroundCommands(projection, command.threadIds).catch(() => []),
+        this.backgroundCommands.find(projection, command.threadIds).catch(() => []),
       ]);
       send(client, {
         type: "response",
@@ -1697,6 +1699,8 @@ export class RpcServer {
       case "subscribe": {
         if (message.data.parkedSteps) this.parkedStepsClients.set(client, new Set());
         else this.parkedStepsClients.delete(client);
+        if (message.data.keepsSteps) this.keepsStepsClients.add(client);
+        else this.keepsStepsClients.delete(client);
         const unsubscribe = this.engine.subscribe((envelope) => {
           // The client folds this step in, so it holds some of the chat's steps from here on.
           if (envelope.event.type === "thread.activity.updated")

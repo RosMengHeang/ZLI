@@ -1,7 +1,7 @@
 import type { Theme } from "@zli-v2/ui/themes";
-import { useSyncExternalStore } from "react";
 
 import { getBridge } from "../runtime/bridge.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { readAppSettings, subscribeAppSettings } from "../settings/appSettings.js";
 import { buildCustomTheme, resolveTheme, subscribeSystemScheme } from "./customThemes.js";
 import { readThemeEditor, subscribeThemeEditor } from "./themeEditorStore.js";
@@ -67,7 +67,7 @@ function subscribeCurrent(listener: () => void): () => void {
 
 /** The theme on screen, for code that draws colors outside CSS, such as the terminal. */
 export function useActiveTheme(): Theme {
-  return useSyncExternalStore(subscribeCurrent, readCurrent, readCurrent);
+  return useExternalStore(subscribeCurrent, readCurrent, readCurrent);
 }
 
 function refresh(): void {

@@ -1,8 +1,9 @@
 import type { RuntimeProjection } from "@zli-v2/contracts";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import type { NotificationSettings } from "../runtime/bridge.js";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { type AgentSession, sessionTitle } from "../sessions/sessions.js";
 import type { PaletteCommand } from "./CommandPalette.js";
 import { type SidePane, sidePaneIcon } from "./Topbar.js";
@@ -103,7 +104,7 @@ export function useWorkspaceSpace(): [(element: HTMLElement | null) => void, Wor
 
 /** Whether the window is too narrow for the sidebar and the work side by side, which zooming in can cause. */
 export function useNarrowWindow(): boolean {
-  return useSyncExternalStore(
+  return useExternalStore(
     (onChange) => {
       if (typeof window.matchMedia !== "function") return () => undefined;
       const query = window.matchMedia(NARROW_WINDOW);

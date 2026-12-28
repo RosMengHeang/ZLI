@@ -1,5 +1,5 @@
 import type { PermissionMode, ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
-import { type FormEvent, Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { FileLinks } from "../files/FileIndex.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -118,6 +118,15 @@ export function NativeTaskView({
   const turns = useMemo(() => groupTurns(timeline, !active), [timeline, active]);
   const times = useMemo(() => turnTimes(messages, activities), [messages, activities]);
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleFold = useCallback(
+    (key: string) =>
+      setOpenFolds((current) => {
+        const next = new Set(current);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      }),
+    [],
+  );
 
   // The chat records a sent message a moment later.
   if (justSent && sent.some((message) => message.id === justSent.id)) setJustSent(undefined);
@@ -195,6 +204,10 @@ export function NativeTaskView({
       />
     );
   };
+  // A closed fold keeps the props it was last drawn with, so they must not hold on to that draw's whole chat.
+  const latestRenderItem = useRef(renderItem);
+  latestRenderItem.current = renderItem;
+  const renderFolded = useCallback((index: number) => latestRenderItem.current(index), []);
 
   return (
     <section className="native-task" aria-label={item.name} ref={viewRef}>
@@ -218,19 +231,14 @@ export function NativeTaskView({
               ) : (
                 <TurnFold
                   key={row.key}
+                  foldKey={row.key}
                   activities={row.activities}
                   time={times.get(row.activities[0]?.turnId ?? "")}
                   open={openFolds.has(row.key)}
-                  onToggle={() =>
-                    setOpenFolds((current) => {
-                      const next = new Set(current);
-                      if (!next.delete(row.key)) next.add(row.key);
-                      return next;
-                    })
-                  }
-                >
-                  {() => row.indexes.map(renderItem)}
-                </TurnFold>
+                  onToggle={toggleFold}
+                  indexes={row.indexes}
+                  renderItem={renderFolded}
+                />
               ),
             )}
             {onTheWay.map((message) => (

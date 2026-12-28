@@ -36,30 +36,35 @@ export const ChatWork = memo(function ChatWork({
 
 /** A folded turn opens to its steps and remarks; closed, one line says what the agent did. */
 export const TurnFold = memo(function TurnFold({
+  foldKey,
   activities,
   time,
   open,
   onToggle,
-  children,
+  indexes,
+  renderItem,
 }: {
+  foldKey: string;
   activities: readonly ThreadActivityProjection[];
   /** "Worked for 1m 05s", when the turn's times are known. */
   time?: string | undefined;
   open: boolean;
-  onToggle(): void;
-  /** Draws the steps. Called only while the fold shows them, so a closed one costs its one line. */
-  children(): ReactNode;
+  onToggle(key: string): void;
+  /** The steps' places in the chat. */
+  indexes: readonly number[];
+  /** Draws one step. Called only while the fold shows them, so a closed one costs its one line. */
+  renderItem(index: number): ReactNode;
 }) {
   const summary = useMemo(() => trailSummary(activities), [activities]);
   return (
     <section className={`turn-fold${open ? " is-open" : ""}`} aria-label="Steps of an earlier turn">
-      <button type="button" className="turn-fold-row" aria-expanded={open} onClick={onToggle}>
+      <button type="button" className="turn-fold-row" aria-expanded={open} onClick={() => onToggle(foldKey)}>
         <span className="turn-fold-time">{time ?? "Worked"}</span>
         <span className="turn-fold-summary">{summary}</span>
         <Icon name="chevronRight" size={12} className="turn-fold-chevron" />
       </button>
       <Collapse open={open}>
-        <FoldBody draw={children} />
+        <FoldBody indexes={indexes} renderItem={renderItem} />
       </Collapse>
     </section>
   );
@@ -72,6 +77,6 @@ function sameClosedFold(before: FoldProps, after: FoldProps): boolean {
   return !before.open && !after.open && before.activities === after.activities && before.time === after.time;
 }
 
-function FoldBody({ draw }: { draw(): ReactNode }) {
-  return <div className="turn-fold-body">{draw()}</div>;
+function FoldBody({ indexes, renderItem }: { indexes: readonly number[]; renderItem(index: number): ReactNode }) {
+  return <div className="turn-fold-body">{indexes.map((index) => renderItem(index))}</div>;
 }

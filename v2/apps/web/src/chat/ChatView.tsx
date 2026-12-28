@@ -822,13 +822,16 @@ export function ChatView({
     if (drawn.current.laterRows > 0) setRowWindow({ threadId, count: ROW_WINDOW });
     log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
   };
-  const toggleFold = (key: string) =>
-    setOpenFolds((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const toggleFold = useCallback(
+    (key: string) =>
+      setOpenFolds((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      }),
+    [],
+  );
 
   type HostSendOptions = {
     permissionMode?: PermissionMode;
@@ -2354,6 +2357,10 @@ export function ChatView({
       </Fragment>
     );
   };
+  // A closed fold keeps the props it was last drawn with, so they must not hold on to that draw's whole chat.
+  const latestRenderItem = useRef(renderItem);
+  latestRenderItem.current = renderItem;
+  const renderFolded = useCallback((index: number) => latestRenderItem.current(index, false), []);
   const renderItemBody = (item: (typeof timeline)[number], index: number) => {
     return (
       <>
@@ -2721,13 +2728,14 @@ export function ChatView({
                   ) : (
                     <Fragment key={row.key}>
                       <TurnFold
+                        foldKey={row.key}
                         activities={row.activities}
                         time={worked.get(row.activities[0]?.turnId ?? "")}
                         open={openFolds.has(row.key)}
-                        onToggle={() => toggleFold(row.key)}
-                      >
-                        {() => row.indexes.map((index) => renderItem(index, false))}
-                      </TurnFold>
+                        onToggle={toggleFold}
+                        indexes={row.indexes}
+                        renderItem={renderFolded}
+                      />
                       {row.indexes.flatMap((index) => placedCheckpoints.after.get(index)?.map(turnChanges) ?? [])}
                     </Fragment>
                   ),

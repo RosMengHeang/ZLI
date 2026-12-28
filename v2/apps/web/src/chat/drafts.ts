@@ -2,7 +2,8 @@
  * Unsent text by message box, kept across switching chats and restarting the app. It lives in this browser's
  * storage only; when that is blocked, as in a private window, drafts last until the app closes.
  */
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 const STORAGE_KEY = "zli.drafts";
 /** The most drafts kept: the oldest go first. */
@@ -83,7 +84,7 @@ function subscribe(listener: () => void): () => void {
 
 /** The keys whose drafts hold more than whitespace. */
 export function useFilledDrafts(): ReadonlySet<string> {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     () => {
       load();
@@ -95,7 +96,7 @@ export function useFilledDrafts(): ReadonlySet<string> {
 
 /** One draft's text, kept current while it is typed elsewhere. */
 export function useDraftText(key: string): string {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     useCallback(() => readDraft(key), [key]),
     () => "",

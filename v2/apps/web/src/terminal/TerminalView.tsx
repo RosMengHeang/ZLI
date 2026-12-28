@@ -5,7 +5,7 @@ import { type ITheme, Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 
-import type { RpcResponse } from "@zli-v2/contracts";
+import { type RpcResponse, TERMINAL_HISTORY } from "@zli-v2/contracts";
 import type { FileLinks } from "../files/FileIndex.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { useAppSettings } from "../settings/appSettings.js";
@@ -32,13 +32,13 @@ const ATTACH_ATTEMPTS = 30;
 /** Hidden this long, a terminal gives its graphics memory back; flipping between tabs sooner keeps it. */
 const RELEASE_WEBGL_MS = 10_000;
 /**
- * A quiet shell hidden this long lets its scrollback go. The runtime keeps as many lines, so they are drawn again
- * when the tab shows or the shell prints something.
+ * A quiet shell hidden this long lets its scrollback go, as long as the runtime still has all of it. It is drawn
+ * again when the tab shows or the shell prints something.
  */
 const PARK_MS = 5 * 60_000;
-/** What xterm answers by itself when output asks about the terminal: its type, the cursor's place, its colors. */
+/** What xterm answers by itself when output asks about the terminal: its type, the cursor's place, its colors, focus. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: terminal replies start with ESC.
-const TERMINAL_REPLY = /^\x1b(?:\[[?>]?[\d;$]*[cnRy]|\]\d+;|P)/u;
+const TERMINAL_REPLY = /^\x1b(?:\[(?:[IO]|[?>]?[\d;$]*[cnRy])|\]\d+;|P)/u;
 
 export function TerminalView({
   bridge,
@@ -63,6 +63,8 @@ export function TerminalView({
   fontRef.current = { font, fontSize };
   /** Measures the cells again and tells the shell its new size; set while the terminal is open. */
   const refitRef = useRef<(() => void) | undefined>(undefined);
+  /** The same at once, for a shell that just started. */
+  const syncSizeRef = useRef<(() => void) | undefined>(undefined);
   const fileLinksRef = useRef(fileLinks);
   fileLinksRef.current = fileLinks;
   const autoFocusRef = useRef(autoFocus);
@@ -159,6 +161,14 @@ export function TerminalView({
     let synced = false;
     let lastSequence = 0;
     let lastOutputAt = 0;
+    // Everything drawn so far, counted as the runtime counts its history: below every limit, it has dropped none of it.
+    let drawn = { chunks: 0, bytes: 0, lines: 0 };
+    let missedOutput = false;
+    const countDrawn = (bytes: Uint8Array) => {
+      drawn.chunks += 1;
+      drawn.bytes += bytes.length;
+      drawn.lines += countLines(bytes);
+    };
     // Leading-edge + frame-batched writes: interactive keystrokes paint with zero delay, while
     // bursty PTY output arriving within the same frame coalesces into a single xterm write.
     // While hidden (e.g. minimized to tray) or past 256 KB, flush immediately so memory stays bounded.
@@ -264,6 +274,8 @@ export function TerminalView({
           }
           terminal.reset();
           lastSequence = 0;
+          drawn = { chunks: 0, bytes: 0, lines: 0 };
+          missedOutput = false;
           exitShown = false;
           attach();
           return;
@@ -276,17 +288,20 @@ export function TerminalView({
         }
         // A restarted runtime numbers its history from scratch, so none of it is known to be drawn before.
         if (parkedAt.current && snapshot.nextSequence < parkedAt.current.sequence) parkedAt.current.sequence = 0;
+        // The runtime already dropped output that came after what is drawn here.
+        if (snapshot.truncated && lastSequence > 0) missedOutput = true;
         if (fresh.length > 0) {
           flushWrites();
-          const drawnBefore = fresh.filter((chunk) => chunk.sequence <= (parkedAt.current?.sequence ?? 0));
-          if (drawnBefore.length > 0) {
+          const output = fresh.map((chunk) => decodeBase64(chunk.bytesBase64));
+          output.forEach(countDrawn);
+          const drawnBefore = fresh.filter((chunk) => chunk.sequence <= (parkedAt.current?.sequence ?? 0)).length;
+          if (drawnBefore > 0) {
             redrawing += 1;
-            terminal.write(concatBytes(drawnBefore.map((chunk) => decodeBase64(chunk.bytesBase64))), () => {
+            terminal.write(concatBytes(output.slice(0, drawnBefore)), () => {
               redrawing -= 1;
             });
           }
-          const unseen = fresh.slice(drawnBefore.length);
-          if (unseen.length > 0) terminal.write(concatBytes(unseen.map((chunk) => decodeBase64(chunk.bytesBase64))));
+          if (output.length > drawnBefore) terminal.write(concatBytes(output.slice(drawnBefore)));
         }
         lastSequence = Math.max(lastSequence, snapshot.nextSequence);
         synced = true;
@@ -303,7 +318,9 @@ export function TerminalView({
           return;
         }
         lastOutputAt = Date.now();
-        queueWrite(decodeBase64(stream.chunk.bytesBase64));
+        const bytes = decodeBase64(stream.chunk.bytesBase64);
+        countDrawn(bytes);
+        queueWrite(bytes);
         lastSequence = stream.chunk.sequence;
       } else if (stream.kind === "snapshot_required") {
         attach();
@@ -351,7 +368,12 @@ export function TerminalView({
       const { viewportY, baseY, type } = terminal.buffer.active;
       // Only what looks the same drawn again: not a full-screen program, picked text, or a place read further up.
       const plain = type === "normal" && viewportY === baseY && !terminal.hasSelection();
-      if (!synced || !runningRef.current || !plain || !host.closest("[hidden]")) return;
+      const kept =
+        !missedOutput &&
+        drawn.chunks < TERMINAL_HISTORY.maxChunks &&
+        drawn.bytes < TERMINAL_HISTORY.maxBytes &&
+        drawn.lines < TERMINAL_HISTORY.maxLines;
+      if (!synced || !runningRef.current || !plain || !kept || !host.closest("[hidden]")) return;
       parkedAt.current = { sequence: lastSequence, cols: terminal.cols, rows: terminal.rows };
       setParked(true);
     };
@@ -380,6 +402,7 @@ export function TerminalView({
     }
     remeasureWhenFontLoads(terminal, fontRef.current, () => (active ? fontRef.current : undefined), scheduleResize);
     refitRef.current = scheduleResize;
+    syncSizeRef.current = syncSize;
     // Coming back from parked is not opening: the person's focus stays where it is.
     if (autoFocusRef.current && parkedAt.current === undefined) terminal.focus();
     const focusSubscription = terminal.textarea
@@ -414,14 +437,14 @@ export function TerminalView({
       unsubscribe();
       terminalRef.current = undefined;
       refitRef.current = undefined;
+      syncSizeRef.current = undefined;
       disposeAfterPendingSync(terminal);
     };
   }, [bridge, terminalId, parked]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a shell that starts, or another one, needs the size.
   useEffect(() => {
-    const terminal = terminalRef.current;
-    if (!running || !terminal) return;
-    void sendRef.current({ type: "terminal.resize", terminalId, cols: terminal.cols, rows: terminal.rows });
+    if (running) syncSizeRef.current?.();
   }, [running, terminalId]);
 
   useEffect(() => {
@@ -570,6 +593,14 @@ function decodeBase64(value: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   return bytes;
+}
+
+/** As the runtime counts them for its limit: output without a line break still counts as one. */
+function countLines(bytes: Uint8Array): number {
+  if (bytes.length === 0) return 0;
+  let lines = 0;
+  for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) lines += 1;
+  return lines || 1;
 }
 
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {

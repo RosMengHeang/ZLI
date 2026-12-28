@@ -135,6 +135,8 @@ export const PeerServerControl = z.discriminatedUnion("type", [
     relayUrl: RelayUrlSchema.optional(),
     relayRoom: RelayRoomId.optional(),
     grant: PeerGrant,
+    /** This host answers `thread.steps`, so its projections can leave quiet chats' steps out. */
+    steps: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("peer.grant.updated"),
