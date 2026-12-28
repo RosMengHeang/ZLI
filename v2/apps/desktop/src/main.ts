@@ -124,7 +124,7 @@ import { shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
 import { EnvironmentProcess } from "./runtime/EnvironmentProcess.js";
 import { ensureScratchFolder } from "./scratch/ScratchFolder.js";
 import {
-  isPermissionAllowed,
+  isAppPermissionAllowed,
   shouldOpenExternal,
   visualFrameResponse,
   withRendererPolicy,
@@ -294,10 +294,13 @@ async function main(): Promise<void> {
   await app.whenReady();
   markStartup("app-ready");
   const rendererRoot = process.env.ZLI_RENDERER_ROOT ?? defaultRendererRoot();
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(isPermissionAllowed(permission));
+  const rendererUrl = process.env.ZLI_RENDERER_URL ?? `${APP_ORIGIN}/index.html`;
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    callback(isAppPermissionAllowed(permission, details.requestingUrl, rendererUrl));
   });
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => isPermissionAllowed(permission));
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, _origin, details) =>
+    isAppPermissionAllowed(permission, details.requestingUrl, rendererUrl),
+  );
   // The window starts loading while the handlers are still being registered, so its renderer process and preload
   // start in the meantime. The page's scripts are held until every channel they can call exists.
   let openScripts: () => void = () => undefined;
@@ -413,7 +416,6 @@ async function main(): Promise<void> {
   mainWindow = electronWindow;
   markStartup("window-created");
   applyZoomKeys(window, zoomApp);
-  const rendererUrl = process.env.ZLI_RENDERER_URL ?? `${APP_ORIGIN}/index.html`;
   // A dev server serves its pages itself, without waiting for openScripts, so they load once the handlers exist.
   const pageLoaded = process.env.ZLI_RENDERER_URL ? undefined : window.loadURL?.(rendererUrl);
   // The load is awaited below; until then a failure must not count as unhandled.
