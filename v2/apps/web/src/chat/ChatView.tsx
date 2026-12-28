@@ -11,6 +11,8 @@ import {
   type PermissionMode,
   type RuntimeProjection,
   redactSecrets,
+  requestSubAgent,
+  type SubAgentRecipient,
   savedPermission,
   type ThreadActivityProjection,
   type ThreadAttachment,
@@ -18,6 +20,7 @@ import {
   type ThreadMessageProjection,
   type ThreadProjection,
   type ThreadQueuedMessage,
+  type ThreadRequestProjection,
   teamDefaults,
   type WorktreeProjection,
   worksForBuddy,
@@ -25,7 +28,6 @@ import {
 import {
   Fragment,
   memo,
-  type ReactNode,
   Suspense,
   useCallback,
   useContext,
@@ -44,8 +46,8 @@ import { teamStatus } from "../buddies/teamStatus.js";
 import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
-import { makeCommandId } from "../runtime/commandId.js";
 import { MoveNotice } from "../machines/move/MoveNotice.js";
+import { makeCommandId } from "../runtime/commandId.js";
 import { currentPeerGrant } from "../runtime/machine.js";
 import { useRuntime, useRuntimeConnected, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
@@ -62,7 +64,6 @@ import type { Buddy } from "../teammates/buddies.js";
 import { useChatBuddy } from "../teammates/chatBuddies.js";
 import { buddyGuests, defaultBuddy, leadingMentions, roomBuddies, teammateNamed } from "../teammates/teammates.js";
 import { Button, IconButton } from "../ui/Button.js";
-import { Collapse } from "../ui/Collapse.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
 import { lazyPane } from "../ui/lazyPane.js";
@@ -89,7 +90,8 @@ import {
   reviewFindings,
 } from "./ChatExtras.js";
 import { ChatImageScope } from "./ChatImage.js";
-import { AssistantMessage, UserMessage, WorkingStatus } from "./ChatMessages.js";
+import { AssistantMessage, SubAgentRelay, UserMessage, WorkingStatus } from "./ChatMessages.js";
+import { ChatWork, TurnFold } from "./ChatRows.js";
 import { CompactionDivider, type CompactionState } from "./CompactionDivider.js";
 import { Composer, type ComposerAttachment, type ComposerBestOf } from "./Composer.js";
 import { ConnectorCard } from "./ConnectorCard.js";
@@ -130,6 +132,7 @@ import {
   type DeliveryOutcome,
   deliver,
   deliveryProblem,
+  forgetChangedDelivery,
   forgetDelivery,
   type RecipientDelivery,
 } from "./delivery.js";
@@ -138,6 +141,7 @@ import { conversationMarkdown, downloadText, exportFileName } from "./exportChat
 import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { createLiveTimeline } from "./liveTimeline.js";
+import { NativeTaskView } from "./NativeTaskView.js";
 import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
 import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
@@ -165,7 +169,7 @@ import {
 } from "./SideChat.js";
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
-import { buildSubAgents, NativeTaskView, type SubAgentItem, SubAgentsCard } from "./SubAgents.js";
+import { buildSubAgents, canStop, reachesSubAgents, type SubAgentItem, SubAgentsCard } from "./SubAgents.js";
 import { SwitchDivider } from "./SwitchDivider.js";
 import { SwitchLine } from "./SwitchLine.js";
 import { ScratchPlaceContext } from "./scratchPlace.js";
@@ -173,13 +177,13 @@ import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
 import { chipModel, servedModelNote } from "./servedModel.js";
 import { isSideChat } from "./sideChats.js";
 import { groupSubAgents } from "./subAgentGroups.js";
+import { relayText, type SubAgentSend, sentToSubAgent, subAgentDraftKey } from "./subAgentMessages.js";
 import { isSwitchNotice, modelName, switchNotice, switchSides } from "./switchNotice.js";
 import { TurnChanges } from "./TurnChanges.js";
 import { scrollToTurn, TurnRail } from "./TurnRail.js";
-import { type ChatRow, groupTurns, trailSummary, workedFor } from "./turns.js";
+import { type ChatRow, groupTurns, workedFor } from "./turns.js";
 import { UsageLimitNote } from "./UsageLimitNote.js";
 import { useDockHeight } from "./useDockHeight.js";
-import { ChangedFiles, WorkSteps } from "./WorkLog.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
 
@@ -203,6 +207,7 @@ export function ChatView({
   onOpenAgent,
   subAgentHost,
   onSubAgentSelect,
+  onSubAgentShown,
   onBranch,
   onNewChatWithPrompt,
   onAskAside,
@@ -245,6 +250,8 @@ export function ChatView({
   onOpenAgent?: ((agentId: string) => void) | undefined;
   subAgentHost?: HTMLElement | null;
   onSubAgentSelect?: () => void;
+  /** Told which sub-agent's page covers the chat, if any, so the header can name it and lead back. */
+  onSubAgentShown?: ((shown: { name: string; onClose(): void } | undefined) => void) | undefined;
   /** Starts a new chat that carries this conversation up to a reply. */
   onBranch?: ((branch: { from: string; context: string }) => void) | undefined;
   /** Opens a new chat in this project with the task already typed. */
@@ -823,11 +830,24 @@ export function ChatView({
       return next;
     });
 
+  type HostSendOptions = {
+    permissionMode?: PermissionMode;
+    note?: string;
+    steer?: boolean;
+    messageId?: string;
+    toSubAgent?: SubAgentRecipient;
+  };
   const sendToHost = async (
     text: string,
     attachments: readonly (ComposerAttachment | ThreadAttachment)[],
-    options: { permissionMode?: PermissionMode; note?: string; steer?: boolean; messageId?: string } = {},
-  ): Promise<boolean> => {
+    options: HostSendOptions = {},
+  ): Promise<boolean> => (await deliverToHost(text, attachments, options)).state === "sent";
+
+  const deliverToHost = async (
+    text: string,
+    attachments: readonly (ComposerAttachment | ThreadAttachment)[],
+    options: HostSendOptions,
+  ): Promise<SubAgentSend> => {
     setError(undefined);
     // The first message to an agent that took the chat over brings it the conversation so far. The chat
     // shows the message alone.
@@ -939,6 +959,7 @@ export function ChatView({
         .join("\n\n") || undefined;
     const mode = options.permissionMode ?? permissionMode;
     const messageId = options.messageId ?? makeCommandId();
+    let queueId = messageId;
     const result = await deliver(
       messageId,
       [
@@ -958,20 +979,24 @@ export function ChatView({
             ...(brief ? { context: brief } : {}),
             ...(carried ? { forkContext: takeover } : {}),
             ...(options.steer ? { steer: true } : {}),
+            ...(options.toSubAgent ? { toSubAgent: options.toSubAgent } : {}),
           }),
         },
       ],
-      dispatchOutcome,
+      (commandId, command) => {
+        queueId = commandId;
+        return dispatchOutcome(commandId, command);
+      },
     );
     // Only a message box retries under the same id; any other send is done with either way.
     if (!options.messageId) forgetDelivery(messageId);
     const problem = deliveryProblem(result);
     if (problem) {
       setError(problem);
-      return false;
+      return { state: result.failed.some((entry) => entry.unknown) ? "unknown" : "refused", id: queueId };
     }
     stickToBottom.current = true;
-    return true;
+    return { state: "sent", id: queueId };
   };
 
   /**
@@ -1391,6 +1416,7 @@ export function ChatView({
         helpers: descendants,
         turns: helperTurns,
         threads: projection.threads,
+        requests: projection.requests,
         nativeActivities: [...earlierActivities, ...activities, ...guestActivities, ...helperActivities],
         activities: helperActivities,
         providers: projection.providers,
@@ -1406,6 +1432,7 @@ export function ChatView({
       activities,
       guestActivities,
       helperActivities,
+      projection.requests,
       projection.threads,
       projection.providers,
       projection.worktrees,
@@ -1415,6 +1442,35 @@ export function ChatView({
   );
   const [nativeTaskId, setNativeTaskId] = useState<string>();
   const nativeTask = subAgents.find((item) => item.native && item.id === nativeTaskId);
+  const nativeTaskName = nativeTask?.name;
+  useEffect(() => {
+    if (!nativeTaskName || !onSubAgentShown) return;
+    onSubAgentShown({ name: nativeTaskName, onClose: () => setNativeTaskId(undefined) });
+    return () => onSubAgentShown(undefined);
+  }, [nativeTaskName, onSubAgentShown]);
+  /** Only the agent that started a sub-agent can always message it, so the main agent passes the person's words on. */
+  const messageNativeTask = (activityId: string, name: string) => (text: string, agentId: string) => {
+    const messageId = subAgentDraftKey(activityId);
+    const relayed = relayText(name, text);
+    forgetChangedDelivery(messageId, (command) => command.text === relayed);
+    return deliverToHost(relayed, [], {
+      messageId,
+      toSubAgent: { activityId, name },
+      note: [
+        `The person wrote this on the page of your sub-agent "${name}" (agent id ${agentId}).`,
+        thread.provider === "codex"
+          ? `Give that sub-agent the text after "For ${name}:" word for word, once, with send_input or, where you do not have it, followup_task. If the agent is closed or not found, call resume_agent with its id first where you have it.`
+          : `Call SendMessage once with to: "${agentId}" and the text after "For ${name}:" word for word as the message. If SendMessage is not loaded, load it with ToolSearch first. It also wakes a sub-agent that finished.`,
+        "Do not do the task yourself and do not start another sub-agent for it. If the message cannot be sent, say so and why.",
+        "Then go on with what you were doing. If you were doing nothing, end with one short line saying it was passed on.",
+      ].join("\n"),
+      steer: steering?.joins === true,
+    });
+  };
+  const sentToNativeTask = useMemo(
+    () => (nativeTaskId ? sentToSubAgent(nativeTaskId, [...earlierMessages, ...messages], queued) : []),
+    [nativeTaskId, earlierMessages, messages, queued],
+  );
   const openSubAgent = (id: string) => {
     onSubAgentSelect?.();
     const item = subAgents.find((entry) => entry.id === id);
@@ -1424,9 +1480,27 @@ export function ChatView({
       onOpenAgent?.(id);
     }
   };
+  /** Opens what now stands for a sub-agent: its own page, or the agent that took its task over. */
+  const openerOf = (activityId: string) => {
+    const item = subAgents.find((entry) => entry.id === activityId || entry.taskId === activityId);
+    return item && (() => openSubAgent(item.id));
+  };
+  /** The agent that continues a sub-agent's task. It opens once the app lists it, a moment after it was started. */
+  const [takingOver, setTakingOver] = useState<string>();
+  const tookOver = projection.threads.some((entry) => entry.threadId === takingOver) ? takingOver : undefined;
+  useEffect(() => {
+    if (!tookOver) return;
+    setTakingOver(undefined);
+    setNativeTaskId(undefined);
+    onOpenAgent?.(tookOver);
+  }, [tookOver, onOpenAgent]);
   const stopSubAgent = (item: SubAgentItem) =>
-    void run(
-      item.terminal ? { type: "terminal.stop", terminalId: item.id } : { type: "thread.stop", threadId: item.id },
+    run(
+      item.native
+        ? { type: "subAgent.stop", threadId: item.ownerId as ThreadProjection["threadId"], activityId: item.id }
+        : item.terminal
+          ? { type: "terminal.stop", terminalId: item.id }
+          : { type: "thread.stop", threadId: item.id },
     );
   const agentGroups = useMemo(() => groupSubAgents(timeline, subAgents), [timeline, subAgents]);
   const agentGroup = (index: number) => {
@@ -1731,6 +1805,23 @@ export function ChatView({
     if (problem) setError(problem);
     return !problem;
   };
+  const asCard = ({
+    entry,
+    provider,
+    name,
+  }: {
+    entry: ThreadRequestProjection;
+    provider: string;
+    name: string;
+  }): PendingRequest => ({
+    request: entry,
+    provider,
+    displayName: requestSubAgent(entry)?.name ?? name,
+    onRespond: (decision: unknown) =>
+      run({ type: "thread.respond", threadId: entry.threadId, requestId: entry.requestId, decision }),
+    onAnswer: (answers: Record<string, string>) =>
+      run({ type: "thread.user-input", threadId: entry.threadId, requestId: entry.requestId, answers }),
+  });
   // Every open request in the chat, the host's first, for the one card that pages through them.
   const pendingRequests: PendingRequest[] = [
     ...hostRequests.map((entry) => ({ entry, provider: thread.provider, name: displayName })),
@@ -1738,15 +1829,13 @@ export function ChatView({
       const guest = guests.find((candidate) => candidate.threadId === entry.threadId);
       return guest ? [{ entry, provider: guest.provider, name: nameOfThread(guest) }] : [];
     }),
-  ].map(({ entry, provider, name }) => ({
-    request: entry,
-    provider,
-    displayName: name,
-    onRespond: (decision: unknown) =>
-      run({ type: "thread.respond", threadId: entry.threadId, requestId: entry.requestId, decision }),
-    onAnswer: (answers: Record<string, string>) =>
-      run({ type: "thread.user-input", threadId: entry.threadId, requestId: entry.requestId, answers }),
-  }));
+  ].map(asCard);
+  // A helper's sub-agent asks through the helper, which is no part of this chat, so its page looks in every chat.
+  const nativeTaskRequests = nativeTask
+    ? (projection.requests ?? [])
+        .filter((entry) => requestSubAgent(entry)?.activityId === nativeTask.id)
+        .map((entry) => asCard({ entry, provider: nativeTask.provider, name: nativeTask.name }))
+    : [];
   // An error shown under the request card belongs to the request it came from, so it goes when that one does.
   const pendingRequestKey = pendingRequests.map(({ request }) => `${request.threadId}:${request.requestId}`).join("|");
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key alone decides when the error is stale.
@@ -1876,6 +1965,7 @@ export function ChatView({
     lastSent?.kind === "message" &&
     lastSent.message.threadId === thread.threadId &&
     lastSent.message.text.trim() !== "" &&
+    !lastSent.message.toSubAgent &&
     continuedAt !== chatPoint
       ? lastSent.message
       : undefined;
@@ -2294,36 +2384,44 @@ export function ChatView({
         ) : (
           <>
             {speakerAt.has(index) ? <RoomSpeaker person={personFor(item.message.threadId)} /> : null}
-            <ChatMessage
-              message={item.message}
-              index={index}
-              links={fileLinks}
-              handoff={parseAgentHandoff(item.message, projection)}
-              onOpenAgent={onOpenAgent}
-              // A reply still being written has no Copy yet: it would copy half an answer.
-              reply={working && index >= turns.latestStart ? undefined : turns.replies.get(index)}
-              sources={item.message.turnId ? sourcesByTurn.get(item.message.turnId) : undefined}
-              workedFor={
-                item.message.turnId && !foldedTurns.has(item.message.turnId)
-                  ? worked.get(item.message.turnId)
-                  : undefined
-              }
-              onEdit={
-                settled &&
-                item.message.threadId === thread.threadId &&
-                !replaced.has(index) &&
-                !isAgentHandoffMessage(item.message)
-                  ? editMessage
-                  : undefined
-              }
-              onBranch={onBranch && !working ? branchAt : undefined}
-              onRegenerate={
-                index === lastReplyIndex && settled && !cutOff && regenerable && !replaced.has(index)
-                  ? regenerate
-                  : undefined
-              }
-              onJumpToMessage={jumpToMessage}
-            />
+            {item.message.toSubAgent ? (
+              <SubAgentRelay
+                message={item.message}
+                recipient={item.message.toSubAgent}
+                onOpen={openerOf(item.message.toSubAgent.activityId)}
+              />
+            ) : (
+              <ChatMessage
+                message={item.message}
+                index={index}
+                links={fileLinks}
+                handoff={parseAgentHandoff(item.message, projection)}
+                onOpenAgent={onOpenAgent}
+                // A reply still being written has no Copy yet: it would copy half an answer.
+                reply={working && index >= turns.latestStart ? undefined : turns.replies.get(index)}
+                sources={item.message.turnId ? sourcesByTurn.get(item.message.turnId) : undefined}
+                workedFor={
+                  item.message.turnId && !foldedTurns.has(item.message.turnId)
+                    ? worked.get(item.message.turnId)
+                    : undefined
+                }
+                onEdit={
+                  settled &&
+                  item.message.threadId === thread.threadId &&
+                  !replaced.has(index) &&
+                  !isAgentHandoffMessage(item.message)
+                    ? editMessage
+                    : undefined
+                }
+                onBranch={onBranch && !working ? branchAt : undefined}
+                onRegenerate={
+                  index === lastReplyIndex && settled && !cutOff && regenerable && !replaced.has(index)
+                    ? regenerate
+                    : undefined
+                }
+                onJumpToMessage={jumpToMessage}
+              />
+            )}
             {/* The next steps a reply suggests sit right under it, where they were read. */}
             {index === lastReplyIndex && followUps.length > 0 && findings.length === 0 ? (
               <FollowUps items={followUps} onHere={(task) => void send(task, [])} onNewChat={onNewChatWithPrompt} />
@@ -2511,46 +2609,78 @@ export function ChatView({
         </Dialog>
       ) : null}
       {nativeTask ? (
-        <NativeTaskView
-          key={nativeTask.id}
-          item={nativeTask}
-          onBack={() => setNativeTaskId(undefined)}
-          onRecover={
-            nativeTask.parentId === thread.threadId &&
-            worktree?.status === "ready" &&
-            (nativeTask.status === "failed" || nativeTask.status === "stopped")
-              ? async () => {
-                  try {
+        <ChatImageScope value={worktree?.worktreeId}>
+          <NativeTaskView
+            key={nativeTask.id}
+            item={nativeTask}
+            host={{ busy, waiting: thread.status === "waiting" }}
+            sent={sentToNativeTask}
+            requests={
+              nativeTaskRequests.length > 0 ? (
+                <>
+                  <RequestPager requests={nativeTaskRequests} />
+                  {visibleError ? (
+                    <div className="chat-note is-error" role="alert">
+                      <span className="chat-note-dot" aria-hidden="true" />
+                      <span className="chat-note-text">{visibleError}</span>
+                    </div>
+                  ) : null}
+                </>
+              ) : undefined
+            }
+            links={fileLinks}
+            connected={connected}
+            onOpenDiff={openDiff}
+            onOpenMain={() => setNativeTaskId(undefined)}
+            onStop={canStop(nativeTask) ? () => stopSubAgent(nativeTask) : undefined}
+            access={threadMode}
+            onSend={
+              reachesSubAgents(thread.provider) &&
+              nativeTask.ownerId === thread.threadId &&
+              canSend &&
+              !hostsBuddy &&
+              !unavailable
+                ? messageNativeTask(nativeTask.id, nativeTask.name)
+                : undefined
+            }
+            onRecover={
+              nativeTask.parentId === thread.threadId &&
+              worktree?.status === "ready" &&
+              (nativeTask.status === "failed" || nativeTask.status === "stopped")
+                ? async (permissionMode) => {
                     const threadId = makeCommandId();
-                    const result = await dispatch({
-                      protocolVersion: 1,
-                      commandId: makeCommandId(),
-                      command: {
-                        type: "thread.start",
-                        threadId,
-                        sessionId: makeCommandId(),
-                        startedBy: thread.threadId,
-                        nativeTaskId: nativeTask.id,
-                        worktreeId: thread.worktreeId,
-                        cwd: worktree.path,
-                        shareWorktree: true,
-                        permissionMode: "read-only",
-                        provider: thread.provider,
-                        model: thread.model,
-                        accountId: thread.accountId,
-                      },
-                    });
-                    if (!result) return "No response from ZLI. Check Computer before retrying.";
-                    if (!result.accepted) return result.error.message;
-                    setNativeTaskId(undefined);
-                    return undefined;
-                  } catch {
-                    return "Could not start the review. Check Computer before retrying.";
+                    try {
+                      setTakingOver(threadId);
+                      const result = await dispatch({
+                        protocolVersion: 1,
+                        commandId: makeCommandId(),
+                        command: {
+                          type: "thread.start",
+                          threadId,
+                          sessionId: makeCommandId(),
+                          startedBy: thread.threadId,
+                          nativeTaskId: nativeTask.id,
+                          worktreeId: thread.worktreeId,
+                          cwd: worktree.path,
+                          shareWorktree: true,
+                          permissionMode,
+                          provider: thread.provider,
+                          model: thread.model,
+                          accountId: thread.accountId,
+                        },
+                      });
+                      if (!result) return "No response from ZLI. Check Computer before retrying.";
+                      if (result.accepted) return undefined;
+                      setTakingOver(undefined);
+                      return result.error.message;
+                    } catch {
+                      return "Could not start the agent. Check Computer before retrying.";
+                    }
                   }
-                }
-              : undefined
-          }
-        />
+                : undefined
+            }
+          />
+        </ChatImageScope>
       ) : null}
       <ChatImageScope value={worktree?.worktreeId}>
         <div className="chat-stage">
@@ -3006,7 +3136,8 @@ export function ChatView({
                 onStop={working ? stopTurn : undefined}
                 suggestion={suggestion}
                 bestOf={bestOf}
-                active={nativeTask ? false : active}
+                // Taking focus puts this chat in front, which would undo opening the agent that takes over.
+                active={nativeTask || takingOver ? false : active}
                 draftKey={thread.sessionId ?? thread.threadId}
               />
             </CompactActionContext.Provider>
@@ -3176,30 +3307,6 @@ export function currentStep(timeline: readonly TimelineItem[]): ThreadActivityPr
   return running;
 }
 
-const ChatWork = memo(function ChatWork({
-  item,
-  showChangedFiles,
-  onOpenDiff,
-  links,
-}: {
-  item: Extract<TimelineItem, { kind: "work" }>;
-  /** Off once the turn has a checkpoint, which lists the same files with their real diff. */
-  showChangedFiles: boolean;
-  onOpenDiff(path?: string): void;
-  links: FileLinks | undefined;
-}) {
-  // The plan has its own card above the message box, so its updates are not steps.
-  const steps = useMemo(() => item.activities.filter((activity) => !activity.todos), [item.activities]);
-  const files = showChangedFiles ? item.changedFiles : [];
-  if (steps.length === 0 && files.length === 0) return null;
-  return (
-    <div className="chat-work">
-      {steps.length > 0 ? <WorkSteps activities={steps} onOpenFile={onOpenDiff} links={links} /> : null}
-      {files.length > 0 ? <ChangedFiles files={files} onOpenDiff={onOpenDiff} /> : null}
-    </div>
-  );
-});
-
 /**
  * Each turn's changes go after the last item of that turn as drawn, which a fold can move: an answer is drawn
  * below steps that ran after it. A turn with no reply and no tool calls in the timeline, for example one stopped
@@ -3215,10 +3322,13 @@ export function placeCheckpoints(
   const lastIndex = new Map<string, number>();
   for (let at = rows.length - 1; at >= 0 && lastIndex.size < wanted.size; at -= 1) {
     const row = rows[at] as ChatRow;
-    for (const index of row.kind === "item" ? [row.index] : row.indexes.toReversed()) {
+    const indexes = row.kind === "item" ? [row.index, ...(row.quiet ?? [])] : row.indexes;
+    for (const index of indexes.toReversed()) {
       const item = timeline[index] as TimelineItem;
       const turnId = item.kind === "work" ? item.turnId : item.message.turnId;
-      if (turnId && wanted.has(turnId) && !lastIndex.has(turnId)) lastIndex.set(turnId, index);
+      // Quiet items are not drawn, so what goes after one of them goes after its row.
+      if (turnId && wanted.has(turnId) && !lastIndex.has(turnId))
+        lastIndex.set(turnId, row.kind === "item" ? row.index : index);
     }
   }
   const after = new Map<number, ThreadCheckpoint[]>();
@@ -3252,48 +3362,6 @@ export type StartRunsRequest = {
   from: RunStart;
   permissionMode: PermissionMode;
 };
-
-/** A folded turn opens to its steps and remarks; closed, one line says what the agent did. */
-const TurnFold = memo(function TurnFold({
-  activities,
-  time,
-  open,
-  onToggle,
-  children,
-}: {
-  activities: readonly ThreadActivityProjection[];
-  /** "Worked for 1m 05s", when the turn's times are known. */
-  time?: string | undefined;
-  open: boolean;
-  onToggle(): void;
-  /** Draws the steps. Called only while the fold shows them, so a closed one costs its one line. */
-  children(): ReactNode;
-}) {
-  const summary = useMemo(() => trailSummary(activities), [activities]);
-  return (
-    <section className={`turn-fold${open ? " is-open" : ""}`} aria-label="Steps of an earlier turn">
-      <button type="button" className="turn-fold-row" aria-expanded={open} onClick={onToggle}>
-        <span className="turn-fold-time">{time ?? "Worked"}</span>
-        <span className="turn-fold-summary">{summary}</span>
-        <Icon name="chevronRight" size={12} className="turn-fold-chevron" />
-      </button>
-      <Collapse open={open}>
-        <FoldBody draw={children} />
-      </Collapse>
-    </section>
-  );
-}, sameClosedFold);
-
-type FoldProps = { activities: readonly ThreadActivityProjection[]; time?: string | undefined; open: boolean };
-
-/** A closed fold shows one line, so only that line's content redraws it; an open one follows its steps. */
-function sameClosedFold(before: FoldProps, after: FoldProps): boolean {
-  return !before.open && !after.open && before.activities === after.activities && before.time === after.time;
-}
-
-function FoldBody({ draw }: { draw(): ReactNode }) {
-  return <div className="turn-fold-body">{draw()}</div>;
-}
 
 const ChatMessage = memo(function ChatMessage({
   message,

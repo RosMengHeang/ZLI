@@ -133,6 +133,21 @@ describe("upsertThreadActivity", () => {
     expect(upsertThreadActivity([], step)[0]).toEqual(step);
   });
 
+  it("counts the time a woken sub-agent was finished as idle", () => {
+    const step = { activityId: "a", threadId: busy, kind: "tool", title: "Agent" } as const;
+    let activities: ThreadActivityProjection[] = [];
+    const at = (second: string, status: ThreadActivityProjection["status"]) => {
+      activities = upsertThreadActivity(activities, { ...step, status }, `2026-01-01T00:00:${second}.000Z`);
+    };
+    at("00", "running");
+    at("10", "completed");
+    at("30", "running");
+    at("31", "running");
+    at("35", "completed");
+    at("40", "running");
+    expect(activities[0]).toMatchObject({ startedAt: "2026-01-01T00:00:00.000Z", idleMs: 25_000 });
+  });
+
   it("extends a reasoning step's text with each update and keeps the start of long thinking", () => {
     const part = (text: string, status: ThreadActivityProjection["status"] = "running"): ThreadActivityProjection => ({
       activityId: "r",

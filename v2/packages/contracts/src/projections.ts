@@ -330,7 +330,8 @@ export function upsertUsageRecord(
 /**
  * A later update for the same tool call replaces it in place so the work log keeps its order.
  * `at` is when the event was recorded: the first update stamps startedAt and the first finished one
- * stamps completedAt. A reasoning step's text arrives in parts, so each update adds to it.
+ * stamps completedAt. A reasoning step's text arrives in parts, so each update adds to it. A finished
+ * sub-agent can be set to work again, and the time in between is kept as idleMs.
  */
 export function upsertThreadActivity(
   activities: readonly ThreadActivityProjection[],
@@ -342,12 +343,17 @@ export function upsertThreadActivity(
   const previous = index === -1 ? undefined : activities[index];
   const startedAt = previous?.startedAt ?? activity.startedAt ?? at;
   const completedAt = activity.status === "running" ? undefined : (previous?.completedAt ?? activity.completedAt ?? at);
+  const idle =
+    activity.status === "running" && previous?.completedAt && at
+      ? Date.parse(at) - Date.parse(previous.completedAt)
+      : 0;
   const text = activity.kind === "reasoning" ? reasoningText(previous?.text, activity.text) : undefined;
   const truncated = previous?.truncated === true || activity.truncated === true || text?.truncated === true;
   const stamped: ThreadActivityProjection = {
     ...activity,
     ...(startedAt ? { startedAt } : {}),
     ...(completedAt ? { completedAt } : {}),
+    ...(idle > 0 ? { idleMs: (previous?.idleMs ?? 0) + idle } : {}),
     ...(text?.value ? { text: text.value } : {}),
     ...(truncated ? { truncated } : {}),
   };

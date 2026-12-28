@@ -248,6 +248,22 @@ not cover, add it to the primitives instead of styling it locally.
 - In chats, user messages are right-aligned bubbles,
   replies are plain text in a centered column, and the log fades out above
   the composer. Tiles under 520px use smaller gutters and 13px text.
+- A sub-agent's page is drawn like any chat: the same bubbles, replies, steps,
+  and folds. The header reads chat name / sub-agent name, and the chat name
+  goes back to the main chat. For a sub-agent Claude Code or Codex started by
+  itself, the message box says that the main agent passes the message on, and a
+  sent message stays on the page, also after leaving it, with its delivery state
+  until the sub-agent has it. One the main agent skipped or may have reworded
+  stays in its place with a note saying so. The main chat keeps one small line for it ("To",
+  the name, the words) that opens the page. A running sub-agent has its own
+  Stop, on its row and on its page. What a sub-agent asks shows on its page,
+  under its name, as well as in the main chat, and its row says Needs your
+  input. One that failed or was stopped offers Continue as ZLI agent, then
+  Finish the job (with the main chat's permissions, never more) or Review only,
+  and the new agent opens once it has started. The original is stopped first, and
+  when the new agent cannot start, the offer stays. A failure says why, once.
+  Agents that share no transcript show the task and the report, with no message
+  box.
 - The composer footer is one row of 28px controls on the 8px radius. On the
   left a single + button opens a menu with Attach files, Attach a window
   (only in the desktop app), and Saved prompts, each with an icon and a

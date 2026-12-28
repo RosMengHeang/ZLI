@@ -1,11 +1,12 @@
 import { ThreadId } from "@zli-v2/contracts";
 import type { CodexProviderEvent } from "@zli-v2/provider-codex";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CodexProviderAdapter, codexApprovalDecision, codexUserInputAnswers } from "./CodexProviderAdapter.js";
 import type { ProviderEvent } from "./ProviderService.js";
 
 const threadId = ThreadId.parse("00000000-0000-4000-8000-000000000701");
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 class FakeClient {
   readonly calls: Array<{ method: string; value: unknown }> = [];
@@ -58,6 +59,216 @@ class FakeClient {
     for (const listener of this.listeners) listener(event);
   }
 }
+
+describe("Codex sub-agents", () => {
+  const child = "codex-child";
+  const main = { providerThreadId: "codex-thread-1", providerTurnId: "codex-turn-1" };
+  const own = { providerThreadId: child, providerTurnId: "child-turn" };
+
+  async function chat(options: { findSubAgent?: () => Promise<{ turnId: string; name: string }> } = {}) {
+    const client = new FakeClient();
+    const adapter = new CodexProviderAdapter({ createClient: async () => client, ...options });
+    const events: ProviderEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    await adapter.startSession({ threadId, cwd: "C:/workspace/tree" });
+    const rows = () =>
+      events.flatMap((event) =>
+        event.type === "activity" && event.activity.subAgent
+          ? [[event.turnId, event.activity.subAgent, event.activity.status, event.activity.detail]]
+          : [],
+      );
+    return { client, adapter, events, rows };
+  }
+
+  it("follows one from its start to its report, and stops only that one", async () => {
+    const { client, adapter, events, rows } = await chat();
+    await expect(adapter.stopSubAgent({ threadId, activityId: child })).rejects.toThrow("not running");
+    client.emit({
+      type: "subagent.seen",
+      ...main,
+      subAgent: { agentThreadId: child, kind: "started", prompt: "Fix it" },
+    });
+    client.emit({ type: "turn.started", ...own });
+    client.emit({ type: "turn.completed", ...main, status: "completed" });
+    client.emit({ type: "assistant.delta", ...own, text: "Looking." });
+    client.emit({
+      type: "tool.updated",
+      ...own,
+      tool: { callId: "x", name: "shell", input: { command: "ls" }, status: "running" },
+    });
+    client.emit({ type: "approval.requested", ...own, requestId: "7", payload: { command: "rm x" } });
+    const asked = events.find((event) => event.type === "approval.requested");
+    expect(asked).toMatchObject({
+      threadId,
+      payload: { command: "rm x", subAgent: { name: "Fix it", activityId: `${threadId}:${child}` } },
+    });
+    let stopped = false;
+    const stopping = adapter.stopSubAgent({ threadId, activityId: child }).then(() => {
+      stopped = true;
+    });
+    await tick();
+    expect(client.calls.at(-1)).toEqual({ method: "interrupt", value: { threadId: child, turnId: "child-turn" } });
+    // Codex answered the interrupt, which only says that it got it.
+    expect(stopped).toBe(false);
+    client.emit({ type: "turn.completed", ...own, status: "interrupted" });
+    await stopping;
+    client.emit({ type: "turn.started", ...own, providerTurnId: "child-turn-2" });
+    client.emit({ type: "assistant.delta", ...own, text: "All fixed." });
+    client.emit({ type: "turn.completed", ...own, providerTurnId: "child-turn-2", status: "completed" });
+    expect(rows()).toEqual([
+      ["codex-turn-1", "Fix it", "running", undefined],
+      ["codex-turn-1", "Fix it", "running", "ls"],
+      ["codex-turn-1", "Fix it", "failed", "Stopped"],
+      ["codex-turn-1", "Fix it", "running", undefined],
+      ["codex-turn-1", "Fix it", "completed", "All fixed."],
+    ]);
+    // Its words are its own, not the main chat's.
+    expect(events.some((event) => event.type === "assistant.delta")).toBe(false);
+  });
+
+  it("stops one that has not started its turn yet as soon as it does", async () => {
+    const { client, adapter, rows } = await chat();
+    client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "started" } });
+    const stopping = adapter.stopSubAgent({ threadId, activityId: child });
+    await tick();
+    expect(client.calls.map((call) => call.method)).toEqual(["start"]);
+    client.emit({ type: "turn.started", ...own });
+    await tick();
+    expect(client.calls.at(-1)).toEqual({ method: "interrupt", value: { threadId: child, turnId: "child-turn" } });
+    client.emit({ type: "turn.completed", ...own, status: "interrupted" });
+    await stopping;
+    expect(rows().at(-1)).toEqual(["codex-turn-1", "Sub-agent", "failed", "Stopped"]);
+    await expect(adapter.stopSubAgent({ threadId, activityId: child })).rejects.toMatchObject({ code: "not_running" });
+  });
+
+  it("says so when Codex does not confirm a stop, or refuses it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, adapter } = await chat();
+      client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "started" } });
+      client.emit({ type: "turn.started", ...own });
+      const silent = expect(adapter.stopSubAgent({ threadId, activityId: child })).rejects.toThrow("did not confirm");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await silent;
+      client.interruptTurn = async () => {
+        throw new Error("Refused.");
+      };
+      await expect(adapter.stopSubAgent({ threadId, activityId: child })).rejects.toThrow("Refused.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends what still starts in a chat after its stop, also under a sub-agent it did not know yet", async () => {
+    const { client, adapter, events } = await chat();
+    client.emit({ type: "turn.started", ...main });
+    client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "started" } });
+    const stopping = adapter.stopSession({ threadId });
+    await tick();
+    const interrupted = () =>
+      client.calls.flatMap((call) =>
+        call.method === "interrupt" ? [(call.value as { threadId: string }).threadId] : [],
+      );
+    expect(interrupted()).toEqual(["codex-thread-1"]);
+    client.emit({ type: "turn.completed", ...main, status: "interrupted" });
+    await stopping;
+    const before = events.length;
+    client.emit({ type: "turn.started", ...own });
+    client.emit({ type: "turn.started", providerThreadId: "grandchild", providerTurnId: "g1" });
+    client.emit({ type: "subagent.seen", ...own, subAgent: { agentThreadId: "grandchild", kind: "started" } });
+    await tick();
+    expect(interrupted()).toEqual(["codex-thread-1", child, "grandchild"]);
+    expect(events).toHaveLength(before);
+
+    await adapter.startSession({ threadId, cwd: "C:/workspace/tree", resumeSessionId: "codex-thread-1" });
+    client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "started" } });
+    client.emit({ type: "turn.started", ...own, providerTurnId: "again" });
+    await tick();
+    expect(interrupted()).toHaveLength(3);
+  });
+
+  it("keeps an early request behind a long run of thoughts and steps", async () => {
+    const { client, events, rows } = await chat();
+    client.emit({ type: "turn.started", ...own });
+    for (let step = 0; step < 300; step += 1) {
+      client.emit({ type: "reasoning.delta", ...own, reasoningId: "r", text: "hm" });
+      const tool = { callId: `x${step}`, name: "shell", input: { command: `ls ${step}` }, status: "running" as const };
+      client.emit({ type: "tool.updated", ...own, tool });
+    }
+    client.emit({ type: "approval.requested", ...own, requestId: "7", payload: { command: "rm x" } });
+    client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "started" } });
+    expect(events.some((event) => event.type === "approval.requested")).toBe(true);
+    expect(rows().at(-1)?.[3]).toBe("ls 299");
+  });
+
+  it("puts one from before a restart back in its own row", async () => {
+    const { client, rows } = await chat({ findSubAgent: async () => ({ turnId: "old-turn", name: "Fix the poller" }) });
+    client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "messaged" } });
+    client.emit({ type: "turn.started", ...own });
+    client.emit({ type: "assistant.delta", ...own, text: "Done." });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    client.emit({ type: "turn.completed", ...own, status: "completed" });
+    expect(rows()).toEqual([
+      ["old-turn", "Fix the poller", "running", undefined],
+      ["old-turn", "Fix the poller", "completed", "Done."],
+    ]);
+  });
+
+  it("ends the running ones with their chat, since the app server goes on for others", async () => {
+    const { client, adapter } = await chat();
+    client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "started" } });
+    client.emit({ type: "turn.started", ...own });
+    const stopping = adapter.stopSession({ threadId });
+    await tick();
+    expect(client.calls.at(-1)).toEqual({ method: "interrupt", value: { threadId: child, turnId: "child-turn" } });
+    client.emit({ type: "turn.completed", ...own, status: "interrupted" });
+    await stopping;
+  });
+
+  it("marks the running ones ended when their chat or the app server stops", async () => {
+    const start = { type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "started" } } as const;
+    const stopped = await chat();
+    stopped.client.emit(start);
+    await stopped.adapter.stopSession({ threadId });
+    expect(stopped.rows().at(-1)).toEqual(["codex-turn-1", "Sub-agent", "failed", "Stopped"]);
+
+    const crashed = await chat();
+    crashed.client.emit(start);
+    crashed.client.emit({ type: "session.closed", reason: "exited" } as CodexProviderEvent);
+    expect(crashed.rows().at(-1)).toEqual(["codex-turn-1", "Sub-agent", "failed", "exited"]);
+    expect(crashed.events.at(-1)?.type).toBe("session.closed");
+  });
+
+  it("keeps what one did before Codex said who started it", async () => {
+    const { client, adapter, events, rows } = await chat();
+    client.emit({ type: "turn.started", ...own });
+    client.emit({ type: "approval.requested", ...own, requestId: "7", payload: { command: "rm x" } });
+    client.emit({ type: "assistant.delta", ...own, text: "Al" });
+    client.emit({ type: "assistant.delta", ...own, text: "most." });
+    expect(events).toEqual([]);
+    client.emit({
+      type: "subagent.seen",
+      ...main,
+      subAgent: { agentThreadId: child, kind: "started", prompt: "Fix it" },
+    });
+    expect(events.find((event) => event.type === "approval.requested")).toMatchObject({
+      payload: { subAgent: { name: "Fix it" } },
+    });
+    const stopping = adapter.stopSubAgent({ threadId, activityId: child });
+    client.emit({ type: "turn.completed", ...own, status: "completed" });
+    await stopping;
+    expect(rows().at(-1)).toEqual(["codex-turn-1", "Fix it", "completed", "Almost."]);
+  });
+
+  it("leaves one from before a restart as it was when a message does not wake it", async () => {
+    const { client, rows } = await chat({ findSubAgent: async () => ({ turnId: "old-turn", name: "Fix the poller" }) });
+    client.emit({ type: "subagent.seen", ...main, subAgent: { agentThreadId: child, kind: "messaged" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rows()).toEqual([]);
+    client.emit({ type: "turn.started", ...own });
+    expect(rows()).toEqual([["old-turn", "Fix the poller", "running", undefined]]);
+  });
+});
 
 describe("CodexProviderAdapter", () => {
   it("sends /compact to Codex's own compaction instead of a turn, without focus text", async () => {
@@ -301,6 +512,45 @@ describe("CodexProviderAdapter accounts", () => {
     expect(created[1]?.client.calls.at(-1)?.method).toBe("close");
     await adapter.stopSession({ threadId });
     expect(created[0]?.client.calls.map((call) => call.method)).not.toContain("close");
+  });
+
+  it("does not close an account's unused app server while a chat starts on it", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      const adapter = new CodexProviderAdapter({ createClient: async () => client });
+      const account = { accountId: "work", env: {} };
+      const closed = () => client.calls.some((call) => call.method === "close");
+      await adapter.readSubAgent({ agentThreadId: "child", account });
+      await vi.advanceTimersByTimeAsync(59_000);
+      let answer = () => {};
+      client.startSession = () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ providerThreadId: "codex-thread-1" });
+        });
+      const starting = adapter.startSession({ threadId, cwd: "/tree", account });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(closed()).toBe(false);
+      answer();
+      await starting;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(closed()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes an account's app server a while after the last read of it", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeClient();
+      const adapter = new CodexProviderAdapter({ createClient: async () => client });
+      await adapter.readSubAgent({ agentThreadId: "child", account: { accountId: "work", env: {} } });
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(client.calls.map((call) => call.method)).toEqual(["read", "close"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("tells apart the requests of two app servers that both count from 0", async () => {

@@ -25,6 +25,8 @@ export type ClaudeInbound =
       toolName?: string;
       input?: Record<string, unknown>;
       toolUseId?: string;
+      /** The sub-agent that asks, when it is not the main agent. */
+      agentId?: string;
     }
   | { kind: "control_response"; requestId: string; ok: boolean; error?: string }
   | { kind: "ignore" }
@@ -95,6 +97,14 @@ export function interruptRequest(requestId: string): {
     request_id: requestId,
     request: { subtype: "interrupt" },
   };
+}
+
+/** Ends one background task or sub-agent. The turn and the other ones carry on. */
+export function stopTaskRequest(
+  requestId: string,
+  taskId: string,
+): { type: "control_request"; request_id: string; request: { subtype: "stop_task"; task_id: string } } {
+  return { type: "control_request", request_id: requestId, request: { subtype: "stop_task", task_id: taskId } };
 }
 
 export function denyToolRequest(
@@ -440,6 +450,7 @@ function classifyControlRequest(record: Record<string, unknown>): ClaudeInbound 
   const toolName = typeof request?.tool_name === "string" && request.tool_name ? request.tool_name : undefined;
   const input = asRecord(request?.input);
   const toolUseId = typeof request?.tool_use_id === "string" && request.tool_use_id ? request.tool_use_id : undefined;
+  const agentId = typeof request?.agent_id === "string" && request.agent_id ? request.agent_id : undefined;
   return {
     kind: "control_request",
     requestId,
@@ -447,6 +458,7 @@ function classifyControlRequest(record: Record<string, unknown>): ClaudeInbound 
     ...(toolName ? { toolName } : {}),
     ...(input ? { input } : {}),
     ...(toolUseId ? { toolUseId } : {}),
+    ...(agentId ? { agentId } : {}),
   };
 }
 

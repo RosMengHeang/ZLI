@@ -26,11 +26,13 @@ import {
   setEffortRequest,
   setFastModeRequest,
   setModelRequest,
+  stopTaskRequest,
   unsupportedControlResponse,
   userTurnMessage,
 } from "./schema.js";
 
 const SESSION_INIT_TIMEOUT_MS = 20_000;
+const STOP_AGENT_TIMEOUT_MS = 10_000;
 
 export type ClaudeProviderEvent =
   | { type: "turn.started"; providerTurnId: string }
@@ -44,6 +46,7 @@ export type ClaudeProviderEvent =
   /** text is the whole block, sent only when it was not streamed. */
   | { type: "reasoning.completed"; providerTurnId: string; reasoningId: string; text?: string }
   | { type: "usage.updated"; providerTurnId: string; usage: ProviderUsage }
+  /** payload.subAgent names the sub-agent that asks, with the id of the call that started it when that is known. */
   | { type: "approval.requested"; requestId: string; payload: Record<string, unknown> }
   /** Claude asked the person something with AskUserQuestion. payload.questions holds each question and its choices. */
   | { type: "user-input.requested"; requestId: string; payload: Record<string, unknown> }
@@ -102,6 +105,9 @@ export type ClaudeSpawnOptions = {
   windowsHide: true;
 };
 
+/** The Agent call that started a sub-agent, which its row in the chat follows. */
+export type ClaudeAgentCall = { turnId: string; callId: string; name: string; input?: Record<string, unknown> };
+
 export type ClaudeCodeClientOptions = {
   cwd: string;
   command?: string;
@@ -121,6 +127,11 @@ export type ClaudeCodeClientOptions = {
   forkSessionId?: string;
   /** MCP config file (or JSON) passed as --mcp-config for this session. */
   mcpConfig?: string;
+  /**
+   * Finds a sub-agent an earlier process of this conversation started, by Claude's task id. A new process can wake
+   * one without saying which call started it.
+   */
+  findAgent?: (taskId: string) => Promise<ClaudeAgentCall | undefined>;
   /** Replaces the clock used for prompt cache expiry. */
   now?: () => number;
   /** The session's display name, passed as --name. */
@@ -138,12 +149,23 @@ export type ClaudeCodeClientOptions = {
   promptSuggestions?: boolean;
 };
 
+/** Finished sub-agents remembered, so one that is messaged again shows as working in its own row. */
+const MAX_FINISHED_AGENTS = 100;
+
 /** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
 const MAX_TRANSCRIPT_TURNS = 20;
 
 export class ClaudeProviderError extends Error {
   constructor(
-    readonly code: "cli_missing" | "invalid_response" | "request_failed" | "closed" | "unsupported",
+    readonly code:
+      | "cli_missing"
+      | "invalid_response"
+      | "request_failed"
+      | "closed"
+      | "unsupported"
+      /** Claude no longer waits for this answer, so trying again cannot help. */
+      | "request_gone"
+      | "not_running",
     message: string,
     options?: ErrorOptions,
   ) {
@@ -169,7 +191,23 @@ type ActiveTurn = {
   steers: Set<string>;
   /** Claude ended its reply before reading a steer, so it answers the steer next and the turn waits for that. */
   heldForSteer?: true;
+  /** Claude started this turn, not the person, as when a background sub-agent reports back. */
+  own?: true;
 };
+
+const newTurn = (): ActiveTurn => ({
+  id: randomUUID(),
+  text: "",
+  sawPartial: false,
+  sawText: false,
+  tools: new Map(),
+  thinking: new Map(),
+  thinkingCount: 0,
+  sawPartialThinking: false,
+  steers: new Set(),
+});
+
+type RunningAgent = { turnId: string; tool: ClaudeToolUpdate; taskId?: string; stopped?: true };
 
 export class ClaudeCodeClient {
   private readonly listeners = new Set<(event: ClaudeProviderEvent) => void>();
@@ -183,17 +221,26 @@ export class ClaudeCodeClient {
   private initRequestId = "";
   private initFailure: Error | undefined;
   private initGate: { resolve: () => void; reject: (error: Error) => void } | undefined;
-  private readonly pendingApprovals = new Map<string, { toolName: string; input: Record<string, unknown> }>();
+  private readonly pendingApprovals = new Map<
+    string,
+    { toolName: string; input: Record<string, unknown>; agentId?: string }
+  >();
   /** AskUserQuestion calls waiting on the person, with each question's text by the id the card answers with. */
   private readonly pendingQuestions = new Map<
     string,
-    { input: Record<string, unknown>; questions: ReadonlyMap<string, string> }
+    { input: Record<string, unknown>; questions: ReadonlyMap<string, string>; agentId?: string }
   >();
   /** Tools the person allowed for the rest of this session. Claude Code does not remember them for us. */
   private readonly sessionAllowedTools = new Set<string>();
   private approveTool?: (name: string) => boolean;
   private staleResult = false;
-  private readonly agents = new Map<string, { turnId: string; tool: ClaudeToolUpdate; taskId?: string }>();
+  private readonly agents = new Map<string, RunningAgent>();
+  /** Sub-agents that reported, by Claude's task id. A message from the main agent sets one working again. */
+  private readonly finishedAgents = new Map<string, RunningAgent>();
+  private findAgent: ClaudeCodeClientOptions["findAgent"];
+  /** What Claude said about tasks findAgent is still looking up, and what those asked, by task id. */
+  private readonly unknownTasks = new Map<string, unknown[]>();
+  private readonly pendingStops = new Map<string, (failure?: string) => void>();
   /** The completed turn a suggestion would follow. Cleared by the next turn. */
   private suggestAfter: string | undefined;
   /** Background work still running. Claude carries on by itself when it ends, so nothing is suggested before then. */
@@ -237,6 +284,7 @@ export class ClaudeCodeClient {
     );
     if (options.now) client.now = options.now;
     if (options.approveTool) client.approveTool = options.approveTool;
+    client.findAgent = options.findAgent;
     try {
       client.sendInitialize(options.promptSuggestions === true);
       await client.waitForInit(options.initTimeoutMs ?? SESSION_INIT_TIMEOUT_MS);
@@ -272,21 +320,17 @@ export class ClaudeCodeClient {
     this.assertOpen();
     const sessionId = this.currentSessionId;
     if (!this.ready) throw new ClaudeProviderError("request_failed", "Claude Code session is not started.");
+    if (this.active?.own) {
+      // The message crossed with a turn Claude had just started, so it joins that one instead of failing.
+      const providerTurnId = this.active.id;
+      await this.steerTurn(providerTurnId, input.text);
+      return { providerTurnId };
+    }
     if (this.active) throw new ClaudeProviderError("request_failed", "Claude Code already has a turn in progress.");
     const model = input.model?.trim();
     const effort = input.reasoningEffort?.trim() || undefined;
-    const providerTurnId = randomUUID();
-    this.active = {
-      id: providerTurnId,
-      text: "",
-      sawPartial: false,
-      sawText: false,
-      tools: new Map(),
-      thinking: new Map(),
-      thinkingCount: 0,
-      sawPartialThinking: false,
-      steers: new Set(),
-    };
+    this.active = newTurn();
+    const providerTurnId = this.active.id;
     try {
       // The session keeps its model across turns, so only a different one needs a switch.
       if (model && model !== this.model) {
@@ -341,6 +385,34 @@ export class ClaudeCodeClient {
     this.finishTurn("interrupted");
   }
 
+  /** Ends one running sub-agent, by the id of the call that started it. */
+  async stopAgent(callId: string): Promise<void> {
+    this.assertOpen();
+    const agent = this.agents.get(callId);
+    if (!agent) throw new ClaudeProviderError("not_running", "This sub-agent is not running anymore.");
+    if (!agent.taskId)
+      throw new ClaudeProviderError("request_failed", "This sub-agent is still starting. Try again in a moment.");
+    const requestId = `stop_task_${randomUUID()}`;
+    agent.stopped = true;
+    const failure = await new Promise<string | undefined>((resolve) => {
+      const timer = setTimeout(() => settle("Claude Code did not answer."), STOP_AGENT_TIMEOUT_MS);
+      const settle = (message?: string) => {
+        clearTimeout(timer);
+        this.pendingStops.delete(requestId);
+        resolve(message);
+      };
+      this.pendingStops.set(requestId, settle);
+      try {
+        this.write(stopTaskRequest(requestId, agent.taskId as string));
+      } catch (error) {
+        settle(error instanceof Error ? error.message : String(error));
+      }
+    });
+    if (failure === undefined) return;
+    delete agent.stopped;
+    throw new ClaudeProviderError("request_failed", `The sub-agent was not stopped. ${failure}`);
+  }
+
   /**
    * Answers a can_use_tool request raised while the session runs supervised. forSession also
    * allows later calls of the same tool without asking.
@@ -348,29 +420,28 @@ export class ClaudeCodeClient {
   async respondToApproval(requestId: string, allow: boolean, options: { forSession?: boolean } = {}): Promise<void> {
     this.assertOpen();
     const pending = this.pendingApprovals.get(requestId);
-    if (!pending)
-      throw new ClaudeProviderError("request_failed", `Claude Code approval request not found: ${requestId}`);
-    this.pendingApprovals.delete(requestId);
-    if (allow && options.forSession) this.sessionAllowedTools.add(pending.toolName);
+    if (!pending) throw new ClaudeProviderError("request_gone", `Claude Code approval request not found: ${requestId}`);
     this.write(
       allow
         ? allowToolRequest(requestId, pending.input)
         : denyToolRequest(requestId, "The user declined this tool call."),
     );
+    this.pendingApprovals.delete(requestId);
+    if (allow && options.forSession) this.sessionAllowedTools.add(pending.toolName);
   }
 
   /** Answers an AskUserQuestion call. Answers are by question id; Claude reads them by the question's text. */
   async respondToQuestions(requestId: string, answers: Readonly<Record<string, string>>): Promise<void> {
     this.assertOpen();
     const pending = this.pendingQuestions.get(requestId);
-    if (!pending) throw new ClaudeProviderError("request_failed", `Claude Code question not found: ${requestId}`);
-    this.pendingQuestions.delete(requestId);
+    if (!pending) throw new ClaudeProviderError("request_gone", `Claude Code question not found: ${requestId}`);
     const byText: Record<string, string> = {};
     for (const [id, question] of pending.questions) {
       const answer = answers[id]?.trim();
       if (answer) byText[question] = answer;
     }
     this.write(allowToolRequest(requestId, { ...pending.input, answers: byText }));
+    this.pendingQuestions.delete(requestId);
   }
 
   /** The process that close() ends. */
@@ -429,6 +500,12 @@ export class ClaudeCodeClient {
     if (cacheRequest) {
       this.lastRequestAt = this.now();
       if (cacheRequest.ttlMs !== undefined) this.cacheTtlMs = cacheRequest.ttlMs;
+      // Claude goes on by itself when background work ends. What is still streaming after a Stop is not that.
+      if (this.ready && !this.active && !this.staleResult) {
+        this.active = { ...newTurn(), own: true };
+        this.suggestAfter = undefined;
+        this.emit({ type: "turn.started", providerTurnId: this.active.id });
+      }
     }
     const limit = claudeUsageLimit(raw);
     if (limit && this.active) {
@@ -476,9 +553,12 @@ export class ClaudeCodeClient {
           this.emit({ type: "prompt.suggested", providerTurnId, text: message.text });
         return;
       }
-      case "control_request":
-        this.answerControl(message);
+      case "control_request": {
+        const waiting = message.agentId ? this.unknownTasks.get(message.agentId) : undefined;
+        if (waiting) waiting.push(raw);
+        else this.answerControl(message);
         return;
+      }
       case "control_response":
         if (message.requestId === this.initRequestId && !this.ready) {
           if (message.ok) this.resolveInit();
@@ -486,6 +566,12 @@ export class ClaudeCodeClient {
             this.failInit(
               new ClaudeProviderError("request_failed", message.error ?? "Claude Code rejected session initialize."),
             );
+          return;
+        }
+        if (this.pendingStops.has(message.requestId)) {
+          this.pendingStops.get(message.requestId)?.(
+            message.ok ? undefined : (message.error ?? "Claude Code refused."),
+          );
           return;
         }
         if (!message.ok) {
@@ -598,8 +684,8 @@ export class ClaudeCodeClient {
     }
     this.active = undefined;
     this.suggestAfter = status === "completed" && !errorMessage ? active.id : undefined;
-    this.pendingApprovals.clear();
-    this.pendingQuestions.clear();
+    // A sub-agent in the background works on after the turn, so what it asked still waits for the person.
+    this.forgetRequests((agentId) => agentId === undefined);
     if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status });
@@ -658,22 +744,96 @@ export class ClaudeCodeClient {
       this.emit({ type: "tool.updated", providerTurnId: turnId, tool: { ...tool, status: "failed", output } });
     }
     this.agents.clear();
+    for (const settle of [...this.pendingStops.values()]) settle();
+  }
+
+  private forgetRequests(gone: (agentId: string | undefined) => boolean): void {
+    for (const pending of [this.pendingApprovals, this.pendingQuestions])
+      for (const [requestId, { agentId }] of pending) if (gone(agentId)) pending.delete(requestId);
+  }
+
+  private subAgentPayload(agentId: string | undefined) {
+    if (!agentId) return {};
+    const call = [...this.agents.values()].find((agent) => agent.taskId === agentId)?.tool;
+    const name = call?.input?.description;
+    return {
+      subAgent: {
+        ...(call ? { callId: call.callId } : {}),
+        name: typeof name === "string" && name.trim() ? name.trim() : "Sub-agent",
+      },
+    };
+  }
+
+  private agentFinished({ stopped: _stopped, ...agent }: RunningAgent): void {
+    this.agents.delete(agent.tool.callId);
+    if (!agent.taskId) return;
+    this.forgetRequests((agentId) => agentId === agent.taskId);
+    if (this.finishedAgents.size >= MAX_FINISHED_AGENTS)
+      this.finishedAgents.delete(this.finishedAgents.keys().next().value as string);
+    this.finishedAgents.set(agent.taskId, agent);
+  }
+
+  /** Claude names the call that sent the message here, not the one that started the sub-agent. */
+  private resumeAgent(taskId: string): void {
+    const agent = this.finishedAgents.get(taskId);
+    if (!agent) {
+      void this.recallAgent(taskId);
+      return;
+    }
+    this.finishedAgents.delete(taskId);
+    this.agents.set(agent.tool.callId, agent);
+    this.emit({
+      type: "tool.updated",
+      providerTurnId: agent.turnId,
+      tool: { ...agent.tool, status: "running", output: "Reading a new message" },
+    });
+  }
+
+  /** A sub-agent from before this process started. It can ask or finish while it is looked up, so that waits. */
+  private async recallAgent(taskId: string): Promise<void> {
+    if (!this.findAgent || this.unknownTasks.has(taskId)) return;
+    const waiting: unknown[] = [];
+    this.unknownTasks.set(taskId, waiting);
+    const call = await this.findAgent(taskId).catch(() => undefined);
+    this.unknownTasks.delete(taskId);
+    if (this.closed) return;
+    if (call && !this.agents.has(call.callId)) {
+      const { turnId, ...tool } = call;
+      this.finishedAgents.set(taskId, { turnId, taskId, tool: { ...tool, status: "completed" } });
+      this.resumeAgent(taskId);
+    }
+    // Claude waits for an answer to what was asked, also when nobody knows the sub-agent.
+    for (const raw of waiting) {
+      const message = classifyClaudeMessage(raw);
+      if (message.kind === "control_request") this.answerControl(message);
+      else if (call) this.handleAgentEvent(raw as Record<string, unknown>);
+    }
   }
 
   private handleAgentEvent(frame: Record<string, unknown>): void {
     if (frame.type !== "system" || typeof frame.task_id !== "string") return;
+    const waiting = this.unknownTasks.get(frame.task_id);
+    if (waiting) {
+      waiting.push(frame);
+      return;
+    }
     const agent =
       (typeof frame.tool_use_id === "string" ? this.agents.get(frame.tool_use_id) : undefined) ??
       [...this.agents.values()].find((entry) => entry.taskId === frame.task_id);
-    if (!agent) return;
+    if (!agent) {
+      if (frame.subtype === "task_started") this.resumeAgent(frame.task_id);
+      return;
+    }
     if (frame.subtype === "task_started") {
       agent.taskId = frame.task_id;
       return;
     }
     const finished = frame.subtype === "task_notification";
     if (!finished && frame.subtype !== "task_progress") return;
-    const output = finished ? frame.summary : frame.description;
-    if (finished) this.agents.delete(agent.tool.callId);
+    // It can finish its work before the stop reaches it.
+    const stopped = agent.stopped && frame.status !== "completed";
+    const output = !finished ? frame.description : stopped ? "Stopped" : frame.summary;
+    if (finished) this.agentFinished({ ...agent, taskId: frame.task_id });
     this.emit({
       type: "tool.updated",
       providerTurnId: agent.turnId,
@@ -720,7 +880,7 @@ export class ClaudeCodeClient {
           if (typeof id === "string") agent.taskId ??= id;
           continue;
         }
-        this.agents.delete(block.toolUseId);
+        this.agentFinished(typeof result?.agentId === "string" ? { ...agent, taskId: result.agentId } : agent);
       }
       this.emit({
         type: "tool.updated",
@@ -742,11 +902,12 @@ export class ClaudeCodeClient {
     toolName?: string;
     input?: Record<string, unknown>;
     toolUseId?: string;
+    agentId?: string;
   }): void {
-    const { requestId, subtype } = message;
+    const { requestId, subtype, agentId } = message;
     try {
       if (subtype === "can_use_tool" && message.toolName === "AskUserQuestion") {
-        this.askQuestions(requestId, message.input ?? {});
+        this.askQuestions(requestId, message.input ?? {}, agentId);
         return;
       }
       if (subtype === "can_use_tool" && this.permissionMode !== "full-access") {
@@ -756,7 +917,7 @@ export class ClaudeCodeClient {
           this.write(allowToolRequest(requestId, input));
           return;
         }
-        this.pendingApprovals.set(requestId, { toolName, input });
+        this.pendingApprovals.set(requestId, { toolName, input, ...(agentId ? { agentId } : {}) });
         this.emit({
           type: "approval.requested",
           requestId,
@@ -764,6 +925,7 @@ export class ClaudeCodeClient {
             toolName,
             input,
             ...(message.toolUseId ? { toolUseId: message.toolUseId } : {}),
+            ...this.subAgentPayload(agentId),
           },
         });
         return;
@@ -783,7 +945,7 @@ export class ClaudeCodeClient {
   }
 
   /** Shows Claude's questions as a question card. A call with no readable question is sent back unanswered. */
-  private askQuestions(requestId: string, input: Record<string, unknown>): void {
+  private askQuestions(requestId: string, input: Record<string, unknown>, agentId?: string): void {
     const asked = Array.isArray(input.questions) ? input.questions : [];
     const questions = new Map<string, string>();
     const cards: Array<Record<string, unknown>> = [];
@@ -814,8 +976,12 @@ export class ClaudeCodeClient {
       this.write(allowToolRequest(requestId, { ...input, answers: {} }));
       return;
     }
-    this.pendingQuestions.set(requestId, { input, questions });
-    this.emit({ type: "user-input.requested", requestId, payload: { questions: cards } });
+    this.pendingQuestions.set(requestId, { input, questions, ...(agentId ? { agentId } : {}) });
+    this.emit({
+      type: "user-input.requested",
+      requestId,
+      payload: { questions: cards, ...this.subAgentPayload(agentId) },
+    });
   }
 
   private onPeerClose(error?: Error): void {

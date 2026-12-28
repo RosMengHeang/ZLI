@@ -4,10 +4,12 @@ import { compactUsage, growth, type ProviderUsage, spawnCli, sumCounts, tokenCou
 
 import { decodeJsonRpc, encodeJsonRpc, JsonRpcId, JsonRpcMessage, JsonRpcResponse } from "./protocol.js";
 import {
+  type CodexSubAgent,
   type CodexToolUpdate,
   codexItemTool,
   codexReasoningDelta,
   codexReasoningItem,
+  codexSubAgent,
   ThreadReadResponse,
   ThreadStartResponse,
   TurnStartResponse,
@@ -38,6 +40,8 @@ export type CodexProviderEvent =
       errorMessage?: string;
     }
   | { type: "tool.updated"; providerThreadId: string; providerTurnId: string; tool: CodexToolUpdate }
+  /** The thread started a sub-agent or wrote to one. The sub-agent's own events carry its own thread id. */
+  | { type: "subagent.seen"; providerThreadId: string; providerTurnId: string; subAgent: CodexSubAgent }
   /** Reasoning for one item. The first delta, which may be empty, starts it. reasoningId is the item id. */
   | { type: "reasoning.delta"; providerThreadId: string; providerTurnId: string; reasoningId: string; text: string }
   /** text is the whole item, sent only when none of it streamed. */
@@ -285,10 +289,15 @@ export class CodexAppServerClient {
     const key = String(requestId);
     const pending = this.serverRequests.get(key);
     this.serverRequests.delete(key);
-    await this.peer.respond(
-      pending?.id ?? JsonRpcId.parse(requestId),
-      pending ? serverRequestResult(pending, result) : result,
-    );
+    try {
+      await this.peer.respond(
+        pending?.id ?? JsonRpcId.parse(requestId),
+        pending ? serverRequestResult(pending, result) : result,
+      );
+    } catch (error) {
+      if (pending) this.serverRequests.set(key, pending);
+      throw error;
+    }
   }
 
   async readThread(providerThreadId: string): Promise<{ providerThreadId: string; turns: unknown[] }> {
@@ -359,6 +368,11 @@ export class CodexAppServerClient {
       return;
     }
     this.noteFileChange(method, params);
+    if (method === "item/completed") {
+      const seen = codexSubAgent(params);
+      const event = seen && ({ type: "subagent.seen", ...seen } as const);
+      if (event && !this.isRestoredHistory(event)) this.emit(event);
+    }
     if (method === "thread/tokenUsage/updated") {
       const usage = this.turnUsage(params);
       if (usage) this.emit(usage);

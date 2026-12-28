@@ -14,7 +14,12 @@ import type {
 import { toolActivity } from "./toolActivity.js";
 
 type ClaudeClient = Pick<ClaudeCodeClient, "sendTurn" | "interruptTurn" | "transcript" | "subscribe" | "close"> &
-  Partial<Pick<ClaudeCodeClient, "processId" | "respondToApproval" | "respondToQuestions" | "sessionId" | "steerTurn">>;
+  Partial<
+    Pick<
+      ClaudeCodeClient,
+      "processId" | "respondToApproval" | "respondToQuestions" | "sessionId" | "steerTurn" | "stopAgent"
+    >
+  >;
 type ClientStart = Pick<
   ProviderSessionStart,
   | "cwd"
@@ -111,6 +116,12 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
       throw new ClaudeProviderError("unsupported", "This Claude Code session cannot take a message mid-turn.");
     }
     await context.client.steerTurn(input.turnId, input.text);
+  }
+
+  async stopSubAgent(input: { threadId: ThreadId; activityId: string }): Promise<void> {
+    const { client } = this.context(input.threadId);
+    if (!client.stopAgent) throw new ClaudeProviderError("unsupported", "Claude Code cannot stop one sub-agent here.");
+    await client.stopAgent(input.activityId);
   }
 
   async respondToRequest(input: { threadId: ThreadId; requestId: string; decision: unknown }): Promise<void> {
@@ -250,7 +261,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
           type: "approval.requested",
           threadId,
           requestId: `${threadId}:${event.requestId}`,
-          payload: event.payload,
+          payload: withSubAgentStep(threadId, event.payload),
         });
         return;
       case "user-input.requested":
@@ -258,7 +269,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
           type: "user-input.requested",
           threadId,
           requestId: `${threadId}:${event.requestId}`,
-          payload: event.payload,
+          payload: withSubAgentStep(threadId, event.payload),
         });
         return;
       case "prompt.suggested":
@@ -350,6 +361,14 @@ export function approvalForSession(decision: unknown): boolean {
   if (!approvalAllowed(decision) || !decision || typeof decision !== "object") return false;
   const record = decision as Record<string, unknown>;
   return record.scope === "session" || record.decision === "acceptForSession";
+}
+
+/** The chat knows a sub-agent by its step, whose id starts with the thread. */
+function withSubAgentStep(threadId: ThreadId, payload: Record<string, unknown>): Record<string, unknown> {
+  const asking = payload.subAgent as { callId?: string; name: string } | undefined;
+  if (!asking) return payload;
+  const { callId, name } = asking;
+  return { ...payload, subAgent: { name, ...(callId ? { activityId: `${threadId}:${callId}` } : {}) } };
 }
 
 /** The CLI numbers its own requests, so ZLI's id starts with the thread; this is the part the CLI knows. */
