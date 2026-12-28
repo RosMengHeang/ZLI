@@ -176,6 +176,13 @@ describe("watching the person's chats", () => {
     expect(off.buddySettings?.watch).toEqual({ on: false, muted: ["a"], offered: true });
     const heard = run([command({ type: "buddies.watch.mute", threadId: "a", muted: false })], off);
     expect(heard.buddySettings?.watch?.muted).toEqual([]);
+    // A mute is the chat's, so it holds when the chat moves to another model.
+    const [first] = chats.threads;
+    const moved = { ...chats, threads: [{ ...first, sessionId: "s" }] } as RuntimeProjection;
+    const muted = run([command({ type: "buddies.watch.mute", threadId: "a", muted: true })], moved);
+    expect(muted.buddySettings?.watch?.muted).toEqual(["s"]);
+    const mute = (threadId: string) => command({ type: "buddies.watch.mute", threadId, muted: false });
+    for (const id of ["a", "s"]) expect(run([mute(id)], muted).buddySettings?.watch?.muted).toEqual([]);
   });
 
   it("keeps follow-ups between chats that exist, up to 20", () => {
@@ -189,7 +196,9 @@ describe("watching the person's chats", () => {
   });
 
   it("posts a report in the Primary's chat once, and settles each line once", () => {
-    const items = [{ itemId: "i", threadId: "a", kind: "question", text: "asks something.", choices: ["Keep"] }];
+    const items = [
+      { itemId: "i", threadId: "a", title: "Search", kind: "question", text: "asks something.", choices: ["Keep"] },
+    ];
     const report = command({
       type: "buddy.report.post",
       buddyId: "p",

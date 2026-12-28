@@ -22,20 +22,25 @@ describe("watches", () => {
       { threadId: "quiet" },
     ])
       expect(watches(on, chat(extra)), JSON.stringify(extra)).toBe(false);
+    // The same chat after a switch to another model.
+    expect(watches(on, chat({ threadId: "t9", sessionId: "quiet" }))).toBe(false);
     expect(watches({}, chat())).toBe(false);
     expect(watches({ buddySettings: { ...on.buddySettings, watch: { on: false, muted: [] } } }, chat())).toBe(false);
   });
 });
 
 describe("reportText", () => {
-  const item = (threadId: string, text: string): ReportItem => ({ itemId: threadId, threadId, kind: "finished", text });
+  const item = (title: string, text: string): ReportItem => ({
+    itemId: title,
+    threadId: "t",
+    title,
+    kind: "finished",
+    text,
+  });
   it("puts a report in plain words, with the rest counted", () => {
-    const items = [item("a", "finished. Tests pass."), item("b", "waits for your approval.")];
-    const name = (threadId: string) => ({ a: "Login fix", b: "Search" })[threadId] ?? "A chat";
-    expect(reportText(items, name)).toBe(
-      "- **Login fix** finished. Tests pass.\n- **Search** waits for your approval.",
-    );
-    expect(reportText(items, name, 38)).toMatch(/\nand 38 more$/u);
+    const items = [item("Login fix", "finished. Tests pass."), item("Search", "waits for your approval.")];
+    expect(reportText(items)).toBe("- **Login fix** finished. Tests pass.\n- **Search** waits for your approval.");
+    expect(reportText(items, 38)).toMatch(/\nand 38 more$/u);
     expect(WATCH.items).toBe(12);
   });
 });
@@ -45,14 +50,14 @@ describe("a deleted chat", () => {
     const follow = { followId: "f", watch: "quiet", note: "", at: "2026-12-28T09:00:00Z" };
     const state = {
       worktrees: [],
-      threads: [],
+      threads: [{ threadId: "t9", worktreeId: "w1", sessionId: "quiet" }],
       terminals: [],
       browserTabs: [],
       attention: [],
       follows: [follow],
       ...on,
     };
-    const next = removeSession(state as unknown as RuntimeProjection, [], ["quiet"]);
+    const next = removeSession(state as unknown as RuntimeProjection, [], ["t9"]);
     expect(next.buddySettings?.watch).toEqual({ on: true, muted: [] });
     expect(next.follows).toEqual([follow]);
   });

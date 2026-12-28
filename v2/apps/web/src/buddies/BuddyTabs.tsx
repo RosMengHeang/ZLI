@@ -28,6 +28,7 @@ import { RulesEditor, rulesSummary } from "./BuddyAutonomy.js";
 import { BuddyModelPicker } from "./BuddyModelPicker.js";
 import { exportBuddy, money } from "./team.js";
 import type { Run } from "./useRun.js";
+import { WatchSettings } from "./WatchSettings.js";
 
 /* ---------- Shared pieces ---------- */
 
@@ -537,6 +538,8 @@ export function SettingsTab({
           </span>
         </button>
       </div>
+
+      {buddy.role === "primary" ? <WatchSettings projection={projection} run={run} /> : null}
 
       <div className="bset-actions">
         {buddy.role !== "primary" ? (

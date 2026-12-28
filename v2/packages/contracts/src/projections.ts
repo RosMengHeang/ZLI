@@ -30,7 +30,7 @@ import {
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalProjection } from "./terminal.js";
-import { Follow } from "./watch.js";
+import { Follow, mutedAs } from "./watch.js";
 
 export const EnvironmentCapabilities = z.object({
   worktrees: z.boolean().optional(),
@@ -241,13 +241,14 @@ export function removeSession(
   );
   const settings = projection.buddySettings;
   const watch = settings?.watch;
+  const deleted = new Set(projection.threads.filter((thread) => threads.has(thread.threadId)).map(mutedAs));
   return {
     ...dropHuddleMembers(projection, [...terminalIds, ...threadIds]),
     ...(settings && watch
       ? {
           buddySettings: {
             ...settings,
-            watch: { ...watch, muted: watch.muted.filter((threadId) => !threads.has(threadId)) },
+            watch: { ...watch, muted: watch.muted.filter((chatId) => !deleted.has(chatId)) },
           },
         }
       : {}),

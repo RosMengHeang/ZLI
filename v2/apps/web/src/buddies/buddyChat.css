@@ -192,6 +192,22 @@
 .buddy-chat-dock > * { pointer-events: auto; }
 .buddy-chat-resend { display: flex; gap: var(--zli-space-2); margin-top: var(--zli-space-2); }
 
+/* What the person's chats did: a line each in the buddy's bubble, with a rule between them. */
+.buddy-report { align-self: flex-start; width: min(100%, 640px); padding: 4px 16px; border-radius: 20px 20px 20px 6px; background: var(--zli-overlay); color: var(--zli-text); font-size: var(--zli-text-chat); line-height: var(--zli-leading-relaxed); }
+.buddy-report ul { margin: 0; padding: 0; list-style: none; }
+.buddy-report p { margin: 0; }
+.buddy-report-row { padding: 8px 0; }
+.buddy-report-row + .buddy-report-row { border-top: 1px solid var(--zli-border); }
+.buddy-report-line { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--zli-space-3); }
+.buddy-report-line > p { min-width: 0; overflow-wrap: anywhere; }
+.buddy-report-line > .btn { flex: 0 0 auto; }
+.buddy-report-chat { padding: 0; border: 0; background: transparent; color: inherit; cursor: default; font: inherit; font-weight: 600; text-align: left; }
+.buddy-report-chat:hover { text-decoration: underline; }
+.buddy-report-chat:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 2px; border-radius: var(--zli-radius-sm); }
+.buddy-report-settled, .buddy-report-more { color: var(--zli-muted); font-size: var(--zli-text-sm); }
+.buddy-report-more { padding: 8px 0; border-top: 1px solid var(--zli-border); }
+.buddy-report-choices { display: flex; min-width: 0; flex-wrap: wrap; gap: var(--zli-space-1-5); margin: var(--zli-space-1-5) 0 0; padding: 0; border: 0; }
+
 /* Calm chat: the same soft bubble and round box as an agent's chat. */
 .buddy-chat-you { padding: 10px 18px; border-radius: 22px; background: var(--zli-overlay); box-shadow: none; color: var(--zli-text); }
 .buddy-chat-composer, .buddy-chat-dock .buddy-chat-composer { max-width: 712px; padding: 7px; border: 0; border-radius: 999px; background: var(--zli-overlay); box-shadow: 0 0 0 1px var(--zli-border), var(--zli-shadow-lift); }
@@ -513,6 +529,9 @@
 .bset-list { display: flex; flex-direction: column; }
 .bset-row { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: var(--zli-space-3); border-bottom: 1px solid var(--zli-border); }
 .bset-row:last-child { border-bottom: 0; }
+.bset-chat { min-width: 0; padding: var(--zli-space-2) 0; color: var(--zli-muted); font-size: var(--zli-text-sm); overflow-wrap: anywhere; }
+.bset-switch { padding: var(--zli-space-2) 0; }
+.bset-switch:not(:last-child) { border-bottom: 1px solid var(--zli-border); }
 .bset-label { flex: 0 0 auto; color: var(--zli-muted); font-size: var(--zli-text-sm); }
 .bset-value { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: var(--zli-space-1); color: var(--zli-text); font-size: var(--zli-text-sm); }
 .bset-value .picker-trigger { max-width: 100%; height: 28px; padding: 0 var(--zli-space-1-5); border-radius: var(--zli-radius-sm); }

@@ -3977,6 +3977,7 @@ function WorkspaceApp() {
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
               onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
               onMoveToMachine={moveApi ? askMove : undefined}
+              onMuteChat={(threadId, muted) => void send({ type: "buddies.watch.mute", threadId, muted })}
               onSelectWorktree={(worktree) => {
                 machineFrames.back();
                 setNotice(undefined);

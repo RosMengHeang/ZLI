@@ -10,8 +10,10 @@ import type {
 import {
   buddyChatRule,
   canRecoverWorktreeSetup,
+  mutedAs,
   type ThreadProjection,
   threadOccupiesWorktree,
+  watches,
 } from "@zli-v2/contracts";
 import {
   type CSSProperties,
@@ -189,6 +191,8 @@ type Props = {
   onHandToBuddy?: ((session: AgentSession) => void) | undefined;
   /** Absent where chats cannot go to another machine. */
   onMoveToMachine?: ((session: AgentSession) => void) | undefined;
+  /** Takes a chat out of what the Primary reports on, or puts it back. */
+  onMuteChat?: ((threadId: string, muted: boolean) => void) | undefined;
   onSelectWorktree(worktree: WorktreeProjection): void;
   onNewAgent(project?: ProjectProjection): void;
   /** Opens the issue picker for the project, to start a chat from an issue. */
@@ -278,6 +282,7 @@ export const Sidebar = memo(function Sidebar({
   onRenameSession,
   onHandToBuddy,
   onMoveToMachine,
+  onMuteChat,
   onSelectWorktree,
   onNewAgent,
   onStartFromIssue,
@@ -1129,6 +1134,23 @@ export const Sidebar = memo(function Sidebar({
         title: "The chat and its files go on there",
         run: () => onMoveToMachine(session),
       });
+    const watch = projection?.buddySettings?.watch;
+    const primary = projection?.buddies?.find((buddy) => buddy.role === "primary" && !buddy.archived);
+    const { thread } = session;
+    if (
+      onMuteChat &&
+      thread &&
+      watch &&
+      primary &&
+      watches({ buddySettings: { watch: { ...watch, muted: [] } } }, thread)
+    ) {
+      const muted = watch.muted.includes(mutedAs(thread));
+      items.push({
+        label: muted ? `Report to ${primary.name}` : `Don't report to ${primary.name}`,
+        icon: "bell",
+        run: () => onMuteChat(thread.threadId, !muted),
+      });
+    }
     const pinned = layout.chatPinned(session.sessionId);
     items.push({
       label: pinned ? "Unpin chat" : "Pin chat",

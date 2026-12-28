@@ -1,6 +1,7 @@
 import { conversationRequests, jobGroup, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
 import {
   type BuddyLook,
+  type BuddyMessage,
   type BuddyProjection,
   buddyQueueId,
   firstSentence,
@@ -39,8 +40,10 @@ import { Icon, type IconName } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { LiveReply } from "./LiveReply.js";
+import { ReportCard } from "./ReportCard.js";
 import { friendlySteps } from "./stepLabel.js";
 import { FOCUS_PRESETS, focusSaved, triggerLabel } from "./team.js";
+import { WatchOffer } from "./WatchSettings.js";
 import "./buddyChat.css";
 
 type Run = (command: Record<string, unknown>) => Promise<boolean>;
@@ -77,6 +80,8 @@ export type ChatItem =
     }
   | { kind: "reply"; key: string; at: string; task: TaskProjection }
   | { kind: "live"; key: string; at: string; task: TaskProjection }
+  /** What the person's chats did, from the Primary's watch over them. */
+  | { kind: "report"; key: string; at: string; message: BuddyMessage }
   | { kind: "thinking"; key: string; at: string };
 
 function who(state: RuntimeProjection, buddyId: string): Who | undefined {
@@ -128,6 +133,10 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
     }
     if (message.role === "you") {
       items.push({ kind: "you", key: message.messageId, at: message.at, text: message.text });
+      continue;
+    }
+    if (message.report) {
+      items.push({ kind: "report", key: message.messageId, at: message.at, message });
       continue;
     }
     items.push({
@@ -286,7 +295,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
   }
   // Your message is waiting on its answer.
   // Lines the buddy sent while working do not answer it, and teammate messages do not affect your turn.
-  const last = messages.findLast((message) => !message.from && !message.to);
+  const last = messages.findLast((message) => !message.from && !message.to && !message.report);
   const asked = ownWaiting(buddy, state).at(-1);
   if (asked && last) items.push({ kind: "thinking", key: `${asked.messageId}-thinking`, at: last.at });
   // Stable by time, so entries recorded at the same moment keep the order they were added in.
@@ -457,6 +466,11 @@ export function BuddyChat({
   // A note that the buddy could not answer offers the person's message again, as a new message.
   const resend = (text: string) => void deliver(makeCommandId(), text);
   const asking = asksFocus(buddy, projection);
+  const watch = projection.buddySettings?.watch;
+  const offering =
+    buddy.role === "primary" && !watch?.on && !watch?.offered && !asking && ownWaiting(buddy, projection).length === 0;
+  // Reports come in at any time, so they do not make the note before them an old one.
+  const newest = items.findLastIndex((item) => item.kind !== "report");
   return (
     <div className="buddy-chat" ref={view}>
       <div
@@ -494,16 +508,22 @@ export function BuddyChat({
                 onRetry={(messageId, text) => void deliver(messageId, text)}
                 buddy={buddy}
                 projection={projection}
+                run={run}
                 onOpenThread={onOpenThread}
                 renderReply={renderReply}
                 // Only the newest note offers to send again: an older one was already followed by something.
-                {...(index === items.length - 1 ? { onResend: resend } : {})}
+                {...(index === newest ? { onResend: resend } : {})}
               />
             </div>
           ))}
           {asking ? (
             <div className="buddy-chat-entry is-answers">
               <FocusAnswers buddy={buddy} run={run} />
+            </div>
+          ) : null}
+          {offering ? (
+            <div className="buddy-chat-entry is-say">
+              <WatchOffer run={run} />
             </div>
           ) : null}
           <BuddyRequests projection={projection} requests={requests} run={run} />
@@ -649,6 +669,7 @@ function ChatEntry({
   item,
   buddy,
   projection,
+  run,
   onOpenThread,
   renderReply,
   onResend,
@@ -661,6 +682,7 @@ function ChatEntry({
   onRetry?: (messageId: string, text: string) => void;
   buddy: BuddyProjection;
   projection: RuntimeProjection;
+  run: Run;
   onOpenThread(threadId: string): void;
   renderReply(task: TaskProjection): ReactNode;
   onResend?: (text: string) => void;
@@ -717,6 +739,8 @@ function ChatEntry({
           ) : null}
         </div>
       );
+    case "report":
+      return <ReportCard message={item.message} projection={projection} run={run} onOpenChat={onOpenThread} />;
     case "live":
       return <LiveRow task={item.task} buddy={buddy} projection={projection} onOpenThread={onOpenThread} />;
     case "reply":

@@ -17,6 +17,7 @@ import {
   MAX_HANDOFF_DEPTH,
   MAX_OPEN_JOBS,
   MAX_TEAM_TASKS,
+  mutedAs,
   type RuntimeProjection,
   screenNote,
   type TaskProjection,
@@ -285,11 +286,11 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
     case "buddies.watch.offered":
       return projection.buddySettings?.watch?.offered ? [] : [{ type: "buddies.watch.offer.made" }];
     case "buddies.watch.mute": {
-      if (command.muted) requireChat(projection, command.threadId);
-      const muted = projection.buddySettings?.watch?.muted.includes(command.threadId) ?? false;
-      return muted === command.muted
-        ? []
-        : [{ type: "buddies.watch.muted", threadId: command.threadId, muted: command.muted }];
+      const thread = projection.threads.find((entry) => [entry.threadId, mutedAs(entry)].includes(command.threadId));
+      if (command.muted && !thread) throw new DomainError("thread_missing", "That chat no longer exists.");
+      const threadId = thread ? mutedAs(thread) : command.threadId;
+      const muted = projection.buddySettings?.watch?.muted.includes(threadId) ?? false;
+      return muted === command.muted ? [] : [{ type: "buddies.watch.muted", threadId, muted: command.muted }];
     }
     case "buddies.follow.set": {
       const { follow } = command;

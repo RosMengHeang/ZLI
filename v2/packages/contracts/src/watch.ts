@@ -34,6 +34,8 @@ export type ReportKind = z.infer<typeof ReportKind>;
 export const ReportItem = z.object({
   itemId: Id,
   threadId: Id,
+  /** What the chat was called then. It still names the chat once that is deleted. */
+  title: z.string().min(1).max(200),
   kind: ReportKind,
   /** Reads on from the chat's name, as in "finished. Tests pass." */
   text: z.string().min(1).max(1_000),
@@ -56,7 +58,7 @@ export const Watch = z.object({
   on: z.boolean(),
   /** When it was last turned on. Nothing from before is reported. */
   since: Time.optional(),
-  /** Chats the person took out. */
+  /** Chats the person took out, by `mutedAs`. */
   muted: z.array(Id),
   /** The Primary has offered to watch, so it does not ask again. */
   offered: z.literal(true).optional(),
@@ -76,20 +78,25 @@ export const Follow = z.object({
 });
 export type Follow = z.infer<typeof Follow>;
 
+/** What a mute is kept under: the chat, which goes on under the same session when it moves to another model. */
+export function mutedAs(thread: Pick<ThreadProjection, "threadId" | "sessionId">): string {
+  return thread.sessionId ?? thread.threadId;
+}
+
 /** Whether the Primary looks after this chat: one of the person's own, watching on, and not taken out. */
 export function watches(
   state: { buddySettings?: Pick<BuddySettings, "watch"> | undefined },
   thread: ThreadProjection,
 ): boolean {
   const watch = state.buddySettings?.watch;
-  if (!watch?.on || watch.muted.includes(thread.threadId)) return false;
+  if (!watch?.on || watch.muted.includes(mutedAs(thread))) return false;
   // Buddies, and whoever started or forked a chat, already look after these.
   if (thread.unattended || thread.buddyChat || thread.forBuddy || thread.startedBy) return false;
   return !thread.joins && !thread.forkOf && !thread.move;
 }
 
 /** The report as plain text, for phones and PCs that do not draw report cards. `more` counts what was left out. */
-export function reportText(items: readonly ReportItem[], chatName: (threadId: string) => string, more = 0): string {
-  const lines = items.map((item) => `- **${chatName(item.threadId)}** ${item.text}`);
+export function reportText(items: readonly ReportItem[], more = 0): string {
+  const lines = items.map((item) => `- **${item.title}** ${item.text}`);
   return [...lines, ...(more > 0 ? [`and ${more} more`] : [])].join("\n");
 }

@@ -125,7 +125,7 @@ describe("WatchReactor", () => {
         text: "- **Login fix** finished.\n- **Phone sync** failed: Network error",
         report: {
           items: [
-            { threadId: login.threadId, kind: "finished", text: "finished." },
+            { threadId: login.threadId, title: "Login fix", kind: "finished", text: "finished." },
             { threadId: phone.threadId, kind: "failed" },
           ],
         },

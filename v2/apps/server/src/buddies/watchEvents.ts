@@ -130,10 +130,11 @@ export function watchLine(state: RuntimeProjection, found: WatchCase): string {
   }
 }
 
-export function reportItem(state: RuntimeProjection, found: WatchCase): ReportItem {
+export function reportItem(state: RuntimeProjection, found: WatchCase, title: string): ReportItem {
   return {
     itemId: caseId(found),
     threadId: found.threadId,
+    title: title.slice(0, 200),
     kind: found.kind,
     text: watchLine(state, found),
     ...(found.requestId ? { requestId: found.requestId } : {}),

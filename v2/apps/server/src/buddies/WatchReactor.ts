@@ -74,7 +74,8 @@ export class WatchReactor {
     const cases = findCases(state, reported(state), now);
     // The first one waits a minute for company. By then the person may have seen to it, and it is gone from here.
     if (!cases[0] || now - cases[0].at < WATCH.groupMs) return;
-    const items = cases.slice(0, WATCH.items).map((found) => reportItem(state, found));
+    const name = chatNames(state);
+    const items = cases.slice(0, WATCH.items).map((found) => reportItem(state, found, name(found.threadId)));
     const more = cases.slice(WATCH.items).map(caseId);
     const key = `report:${stableId(cases.map(caseId).join())}`;
     await this.dispatch(
@@ -82,7 +83,7 @@ export class WatchReactor {
         type: "buddy.report.post",
         buddyId: primary.buddyId,
         messageId: stableId(key),
-        text: reportText(items, chatNames(state), more.length),
+        text: reportText(items, more.length),
         report: { items, ...(more.length > 0 ? { more } : {}) },
       },
       key,

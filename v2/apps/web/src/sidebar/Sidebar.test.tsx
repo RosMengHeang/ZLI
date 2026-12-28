@@ -102,6 +102,7 @@ type MountOptions = {
   machine?: Parameters<typeof Sidebar>[0]["machine"];
   openMachineId?: string;
   onOpenMachine?: Parameters<typeof Sidebar>[0]["onOpenMachine"];
+  onMuteChat?: Parameters<typeof Sidebar>[0]["onMuteChat"];
 };
 
 async function mount(current: RuntimeProjection | undefined, options: MountOptions = {}) {
@@ -141,6 +142,7 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           machine={options.machine}
           openMachineId={options.openMachineId}
           onOpenMachine={options.onOpenMachine}
+          onMuteChat={options.onMuteChat}
         />
       </RuntimeProvider>,
     );
@@ -1347,6 +1349,46 @@ describe("Sidebar buddy chats", () => {
     expect(sessionMatches(session({ unattended: true, threadId: "t-job" as never }), isBuddyChat)).toBe(false);
     expect(sessionMatches(session({ unattended: true, threadId: "t-chat" as never }), isBuddyChat)).toBe(true);
     expect(sessionMatches(session({ name: "Primary chat", threadId: "t-old" as never }), isBuddyChat)).toBe(true);
+  });
+});
+
+describe("Sidebar chats the Primary watches", () => {
+  const thread = { threadId: "t1", worktreeId: checkoutId, provider: "codex", status: "idle" };
+  const session = { ...agent(checkoutId), mode: "chat", status: "ready", thread } as unknown as AgentSession;
+  const menuWith = async (watch: object | undefined, shown = session) => {
+    const onMuteChat = vi.fn();
+    const base = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const current = {
+      ...base,
+      threads: [shown.thread],
+      buddies: [{ buddyId: "p", name: "Pip", role: "primary" }],
+      buddySettings: { paused: false, quality: "balanced", watch },
+    } as unknown as RuntimeProjection;
+    const { container } = await mount(current, { sessions: [shown], onMuteChat });
+    return { items: await openMenu(container, "Agent actions"), onMuteChat };
+  };
+  const pick = (label: string) =>
+    act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find((item) => item.textContent === label)
+        ?.click(),
+    );
+
+  it("can be taken out and put back, while watching is on", async () => {
+    const out = await menuWith({ on: true, muted: [] });
+    await pick("Don't report to Pip");
+    expect(out.onMuteChat).toHaveBeenCalledWith("t1", true);
+    const back = await menuWith({ on: true, muted: ["t1"] });
+    await pick("Report to Pip");
+    expect(back.onMuteChat).toHaveBeenCalledWith("t1", false);
+  });
+
+  it("says nothing about it otherwise", async () => {
+    const joined = { ...session, thread: { ...thread, startedBy: "t0" } } as unknown as AgentSession;
+    for (const { items } of [await menuWith({ on: false, muted: [] }), await menuWith({ on: true, muted: [] }, joined)])
+      expect(items.filter((item) => item.includes("eport to Pip"))).toEqual([]);
   });
 });
 
