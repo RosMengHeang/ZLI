@@ -395,7 +395,7 @@ function NotificationsPage() {
       <NotificationPrivacy />
       <Section
         title="Tell me when"
-        footer="These choose the alerts this phone shows while it is connected. Alerts the desktop pushes while the phone is away follow the desktop's settings."
+        footer="Also used while the app is closed. Chats on other computers and sandboxes alert too, when the desktop shares them with this phone."
       >
         <ToggleRow
           title="It needs me"

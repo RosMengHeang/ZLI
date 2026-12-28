@@ -184,6 +184,10 @@ asks for approval, asks a question, finishes a turn, fails, or stops. Nothing is
 conversation already on screen, and an answered request removes its notification. Tapping one opens
 that agent.
 
+Chats on the desktop's other computers and sandboxes alert the same way, with the machine's name, while
+"Chats on other computers" is on in the desktop's Settings > Phone access. The "Tell me when" switches
+choose which alerts arrive. The phone gives them to the desktop, so pushes follow them too.
+
 ### Push notifications
 
 While the app is not connected, or on iPhone once it leaves the screen, the desktop sends the same

@@ -22,6 +22,12 @@ export async function notificationContent(): Promise<Prefs["notificationContent"
   return contentOverride ?? stored?.notificationContent ?? "off";
 }
 
+let alertsOverride: Prefs["alerts"] | undefined;
+export async function alertChoices(): Promise<Prefs["alerts"]> {
+  const stored = await loadPrefs().catch(() => undefined);
+  return alertsOverride ?? stored?.alerts ?? DEFAULT_PREFS.alerts;
+}
+
 /** When the person last had each buddy chat open, by buddy id, so the list can mark new replies. */
 export type BuddySeen = Readonly<Record<string, string>>;
 
@@ -60,7 +66,13 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
   const [buddySeen, setBuddySeen] = useState<BuddySeen>({});
   useEffect(() => {
     void loadPrefs()
-      .then((stored) => setPrefs({ ...stored, notificationContent: contentOverride ?? stored.notificationContent }))
+      .then((stored) =>
+        setPrefs({
+          ...stored,
+          notificationContent: contentOverride ?? stored.notificationContent,
+          alerts: alertsOverride ?? stored.alerts,
+        }),
+      )
       .catch(() => {});
     void SecureStore.getItemAsync(SEEN_KEY)
       .then((raw) => setBuddySeen((current) => ({ ...parseSeen(raw), ...current })))
@@ -68,6 +80,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
   }, []);
   const setPref = useCallback(<K extends keyof Prefs>(key: K, value: Prefs[K]) => {
     if (key === "notificationContent") contentOverride = value as Prefs["notificationContent"];
+    if (key === "alerts") alertsOverride = value as Prefs["alerts"];
     setPrefs((current) => {
       const next = { ...current, [key]: value };
       savePrefs(next);

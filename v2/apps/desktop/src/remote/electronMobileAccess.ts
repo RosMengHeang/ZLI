@@ -271,6 +271,7 @@ export async function registerMobileAccess(options: {
   const initial = options.projection();
   if (initial) push.update(initial);
   options.subscribe((projection) => push.update(projection));
+  phoneMachines?.watch((machines) => push.updateMachines(machines));
 
   const start = async () => {
     if (gateway.listening) return;

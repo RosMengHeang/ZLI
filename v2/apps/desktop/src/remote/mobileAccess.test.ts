@@ -218,6 +218,11 @@ describe("MobileAccessStore", () => {
     expect(await store.setPush("d1", push)).toBe(true);
     expect(await store.setPush("d1", push)).toBe(false);
     expect(await store.setPush("missing", push)).toBe(false);
+    const alerts = { needsYou: true, finished: false, failed: true };
+    expect(await store.setPush("d1", { ...push, alerts })).toBe(true);
+    expect(await store.setPush("d1", { ...push, alerts: { ...alerts } })).toBe(false);
+    expect(await store.setPush("d1", { ...push, alerts: { ...alerts, finished: true } })).toBe(true);
+    expect(await store.setPush("d1", push)).toBe(true);
 
     const reloaded = new MobileAccessStore(path, codec, random);
     await reloaded.load();

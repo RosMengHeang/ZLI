@@ -95,10 +95,38 @@ export const PushPlatform = z.enum(["ios", "android"]);
 export type PushPlatform = z.infer<typeof PushPlatform>;
 export const NotificationContent = z.enum(["private", "detailed", "off"]);
 export type NotificationContent = z.infer<typeof NotificationContent>;
+
+/** Which agent alerts a phone wants, as set in its Settings > Notifications. */
+export const AlertChoices = z.object({
+  /** Approvals and questions. */
+  needsYou: z.boolean(),
+  finished: z.boolean(),
+  /** Failed or stopped. */
+  failed: z.boolean(),
+});
+export type AlertChoices = z.infer<typeof AlertChoices>;
+
+/** Whether the phone wants an alert of this kind. A phone from before the choices were sent wants all. */
+export function alertWanted(
+  kind: "approval" | "question" | "finished" | "failed" | "stopped",
+  choices: AlertChoices | undefined,
+): boolean {
+  if (!choices) return true;
+  if (kind === "approval" || kind === "question") return choices.needsYou;
+  return kind === "finished" ? choices.finished : choices.failed;
+}
+
 export const PRIVATE_PREVIEW = { title: "ZLI", body: "Open ZLI to see the update." } as const;
 
 export function notificationPreview(
-  alert: { title: string; body: string; state?: string; threadId?: string; page?: string },
+  alert: {
+    title: string;
+    body: string;
+    state?: string;
+    threadId?: string;
+    page?: string;
+    machine?: { id: string; name: string };
+  },
   content: NotificationContent = "private",
 ) {
   if (content === "off") return undefined;
@@ -107,7 +135,15 @@ export function notificationPreview(
     title: alert.title,
     body: alert.body,
     ...(alert.state ? { subtitle: alert.state } : {}),
-    ...(alert.threadId ? { data: { threadId: alert.threadId, ...(alert.page ? { page: alert.page } : {}) } } : {}),
+    ...(alert.threadId
+      ? {
+          data: {
+            threadId: alert.threadId,
+            ...(alert.page ? { page: alert.page } : {}),
+            ...(alert.machine ? { machineId: alert.machine.id, machineName: alert.machine.name } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -205,6 +241,8 @@ export const ClientControl = z.discriminatedUnion("type", [
     content: NotificationContent.optional(),
     // Older desktops ignore privateToken and clear their detailed registration on token: null.
     privateToken: PushToken.optional(),
+    /** Sent by phones that can also open an alert about a chat on another machine. */
+    alerts: AlertChoices.optional(),
   }),
   /**
    * The app left the screen and the system is about to suspend it, so this connection will not show
@@ -328,9 +366,10 @@ export type ClientControl = z.infer<typeof ClientControl>;
 
 export function registeredPush(control: Extract<ClientControl, { type: "gateway.push" }>) {
   const { token, platform, content, privateToken } = control;
+  const alerts = control.alerts ? { alerts: control.alerts } : {};
   if (content === "off") return undefined;
-  if (privateToken) return { token: privateToken, platform, content: "private" as const };
-  return token ? { token, platform, ...(content ? { content } : {}) } : undefined;
+  if (privateToken) return { token: privateToken, platform, content: "private" as const, ...alerts };
+  return token ? { token, platform, ...(content ? { content } : {}), ...alerts } : undefined;
 }
 
 export const ServerControl = z.discriminatedUnion("type", [

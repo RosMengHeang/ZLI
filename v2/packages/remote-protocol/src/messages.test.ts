@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  alertWanted,
   ClientControl,
   isControlType,
   notificationPreview,
@@ -32,6 +33,17 @@ describe("ClientControl", () => {
     expect(() => registration({ content: true })).toThrow();
   });
 
+  it("carries which alerts the phone wants, and treats a phone that does not say as wanting all", () => {
+    const alerts = { needsYou: true, finished: false, failed: true };
+    const control = ClientControl.parse({ type: "gateway.push", token, platform: "ios", content: "detailed", alerts });
+    if (control.type !== "gateway.push") throw new Error("unexpected control");
+    expect(registeredPush(control)).toEqual({ token, platform: "ios", content: "detailed", alerts });
+    expect(registeredPush({ ...control, token: null, privateToken: token })).toMatchObject({ alerts });
+    expect(alertWanted("finished", alerts)).toBe(false);
+    expect(alertWanted("stopped", alerts)).toBe(true);
+    expect(alertWanted("finished", undefined)).toBe(true);
+  });
+
   it("omits sensitive fields from alerts and one-off notices unless detailed", () => {
     const notice = { title: "Laptop", body: "Run a command" };
     const alert = { ...notice, state: "Approval", threadId: "id" };
@@ -44,6 +56,11 @@ describe("ClientControl", () => {
       ...notice,
       subtitle: "Approval",
       data: { threadId: "id" },
+    });
+    const elsewhere = { ...alert, machine: { id: "m1", name: "Load test box" } };
+    expect(notificationPreview(elsewhere)).toEqual({ title: "ZLI", body: "Open ZLI to see the update." });
+    expect(notificationPreview(elsewhere, "detailed")).toMatchObject({
+      data: { threadId: "id", machineId: "m1", machineName: "Load test box" },
     });
   });
 

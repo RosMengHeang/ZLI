@@ -63,9 +63,10 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
     openThreadId:
       top?.name === "side"
         ? sideChatOf(link.getSnapshot().projection, top.mainId)?.threadId
-        : top?.name === "agent"
+        : top?.name === "agent" || top?.name === "machineChat"
           ? top.threadId
           : undefined,
+    openMachineId: top?.name === "machineChat" ? top.machineId : undefined,
     openPage: top?.name === "buddy" ? top.buddyId : top?.name === "group" ? `group:${top.groupId}` : undefined,
   }));
   const openAgent = useCallback(
@@ -79,11 +80,13 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
       }),
     [],
   );
-  const openTarget = ({ threadId, page }: Target) => {
-    if (!page) return openAgent(threadId);
-    const route: Route = page.startsWith("group:")
-      ? { name: "group", groupId: page.slice("group:".length) }
-      : { name: "buddy", buddyId: page };
+  const openTarget = ({ threadId, page, machine }: Target) => {
+    if (!page && !machine) return openAgent(threadId);
+    const route: Route = machine
+      ? { name: "machineChat", machineId: machine.id, machineName: machine.name, threadId }
+      : page?.startsWith("group:")
+        ? { name: "group", groupId: page.slice("group:".length) }
+        : { name: "buddy", buddyId: page ?? "" };
     setStack((current) => {
       const same = current.findIndex((entry) => JSON.stringify(entry) === JSON.stringify(route));
       return same >= 0 ? current.slice(0, same + 1) : [...current, route];

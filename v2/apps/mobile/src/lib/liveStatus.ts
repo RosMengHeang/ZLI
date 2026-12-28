@@ -324,8 +324,25 @@ const AGENT_LINK = "zli-remote://agent/";
 /** What a tap on a list of working agents opens. */
 export const CHATS_LINK = "zli-remote://chats";
 
-/** What a tap outside the app opens: an agent, or for a buddy the page of its conversation. */
-export type Target = { threadId: string; page?: string | undefined };
+/** What a tap outside the app opens: an agent, here or on another machine, or for a buddy the page of its conversation. */
+export type Target = {
+  threadId: string;
+  page?: string | undefined;
+  machine?: { id: string; name: string } | undefined;
+};
+
+/** What a tapped notification is about, from the data it was sent with. */
+export function targetOfData(data: Record<string, unknown> | null | undefined): Target | undefined {
+  const { threadId, page, machineId, machineName } = data ?? {};
+  if (typeof threadId !== "string") return undefined;
+  if (typeof machineId === "string") {
+    return {
+      threadId,
+      machine: { id: machineId, name: typeof machineName === "string" ? machineName : "Remote computer" },
+    };
+  }
+  return { threadId, ...(typeof page === "string" ? { page } : {}) };
+}
 
 /** The link a tap on the live status opens, back to the featured agent. */
 export function agentLink({ threadId, page }: Target): string {
