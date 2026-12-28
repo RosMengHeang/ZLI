@@ -249,7 +249,7 @@ describe("isBuddyToolCall", () => {
 
 describe("buddyChatRule", () => {
   it("tells a buddy's earlier chats from a chat of the same name that a person started", () => {
-    const isBuddyChat = buddyChatRule([{ name: "Nova", chatThreadId: "now" as never }]);
+    const isBuddyChat = buddyChatRule({ buddies: [{ name: "Nova", chatThreadId: "now" }] } as never);
     const thread = (threadId: string, extra: object = {}) => ({ threadId, name: "Nova chat", ...extra }) as never;
     const chats = {
       current: isBuddyChat(thread("now", { name: undefined, unattended: true })),
@@ -259,6 +259,21 @@ describe("buddyChatRule", () => {
       ordinary: isBuddyChat(thread("mine", { sessionId: "session" })),
     };
     expect(chats).toEqual({ current: true, retired: true, oldest: true, ordinary: false });
+  });
+
+  it("knows a buddy's earlier chats without their name", () => {
+    const isBuddyChat = buddyChatRule({
+      buddies: [{ buddyId: "b1", name: "Primary", chatThreadId: "now", home: { worktreeId: "home", path: "C:/h" } }],
+      tasks: [{ taskId: "t1", buddyId: "b1", threadId: "web-job" }],
+    } as never);
+    const thread = (threadId: string, extra: object = {}) =>
+      ({ threadId, worktreeId: "home", unattended: true, ...extra }) as never;
+    expect(isBuddyChat(thread("now"))).toBe(true);
+    expect(isBuddyChat(thread("unnamed"))).toBe(true);
+    expect(isBuddyChat(thread("marked", { worktreeId: "gone", buddyChat: "b1" }))).toBe(true);
+    // A web job works in the same home, and is listed like every other job.
+    expect(isBuddyChat(thread("web-job"))).toBe(false);
+    expect(isBuddyChat(thread("mine", { worktreeId: "w1", unattended: undefined, sessionId: "s" }))).toBe(false);
   });
 });
 

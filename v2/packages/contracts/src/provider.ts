@@ -203,6 +203,8 @@ export const ThreadProjection = z.object({
    * person a question or to approve a plan; it says what it needs in its reply instead.
    */
   unattended: z.literal(true).optional(),
+  /** The buddy whose own conversation with the person this is. It shows on that buddy's page, never among the chats. */
+  buddyChat: z.string().min(1).max(200).optional(),
   model: z.string().min(1).max(200).optional(),
   /**
    * The model the agent runs instead of `model`, when it switched on its own, as Droid does to a Droid Core

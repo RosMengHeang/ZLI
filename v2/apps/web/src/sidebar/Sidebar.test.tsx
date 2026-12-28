@@ -16,7 +16,7 @@ import { readDraft, resetDraftsForTests, sideDraftKey, writeDraft } from "../cha
 import { recordShippedPullRequest, resetShippedPullRequestsForTests } from "../review/shippedPullRequests.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import type { AgentSession } from "../sessions/sessions.js";
+import { type AgentSession, deriveSessions } from "../sessions/sessions.js";
 import { updateAppSettings } from "../settings/appSettings.js";
 import { type ProjectAgentActions, Sidebar, sessionMatches, type WorktreeAction } from "./Sidebar.js";
 import { parseSidebarCollapsed } from "./sidebarLayout.js";
@@ -1333,7 +1333,7 @@ describe("Sidebar buddy chats", () => {
       thread,
     }) as unknown as AgentSession;
 
-  const buddies = [{ name: "Primary", chatThreadId: "t-chat" }];
+  const buddies = { buddies: [{ name: "Primary", chatThreadId: "t-chat" }] } as unknown as RuntimeProjection;
 
   it("leaves out a buddy's chats and jobs, which live on the Buddies page", () => {
     const isBuddyWork = buddyWorkRule(buddies);
@@ -1347,6 +1347,44 @@ describe("Sidebar buddy chats", () => {
     expect(sessionMatches(session({ unattended: true, threadId: "t-job" as never }), isBuddyChat)).toBe(false);
     expect(sessionMatches(session({ unattended: true, threadId: "t-chat" as never }), isBuddyChat)).toBe(true);
     expect(sessionMatches(session({ name: "Primary chat", threadId: "t-old" as never }), isBuddyChat)).toBe(true);
+  });
+});
+
+describe("Sidebar with a buddy's earlier chats", () => {
+  it("shows none of them under All activity, also one that has no name", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    // The window's projection has no homes project, only its worktree.
+    const home = { worktreeId: "home", projectId: "homes", path: "/data/zli-buddy-homes/b1", branch: "HEAD" };
+    const thread = (threadId: string, extra: object = {}) => ({
+      threadId,
+      worktreeId: "home",
+      provider: "claude-code",
+      status: "failed",
+      capabilities: {},
+      unattended: true,
+      createdAt: "2026-12-25T14:18:00.000Z",
+      updatedAt: "2026-12-25T14:18:00.000Z",
+      ...extra,
+    });
+    const threads = [thread("old"), thread("web-job", { name: "Price check" })];
+    const current = {
+      ...projection([{ ...home, status: "ready", kind: "checkout" }] as unknown as RuntimeProjection["worktrees"]),
+      threads,
+      buddies: [
+        {
+          buddyId: "b1",
+          name: "Primary",
+          color: "sky",
+          chatThreadId: "now",
+          home: { worktreeId: "home", path: home.path },
+        },
+      ],
+      tasks: [{ taskId: "t1", buddyId: "b1", threadId: "web-job" }],
+    } as unknown as RuntimeProjection;
+    const { container } = await mount(current, { sessions: deriveSessions(current) });
+    // Only the web job is left, listed under the buddy that does it.
+    const rows = [...container.querySelectorAll(".session-row")];
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([expect.stringContaining("Primary")]);
   });
 });
 

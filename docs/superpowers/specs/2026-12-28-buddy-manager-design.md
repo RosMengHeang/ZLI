@@ -48,7 +48,8 @@ OpenBot was studied for ideas only. Its license covers noncommercial use, so non
 
 **Cause.** `buddyChatRule` (`packages/contracts/src/buddies.ts`) knows a buddy's older chats by their name,
 `Primary chat`. `BuddyChatReactor.open` leaves the name out when another listed chat still has it. That chat is hidden
-only while it is the buddy's current one. When the buddy moves on, it shows up in Chats.
+only while it is the buddy's current one. When the buddy moves on, it shows up in the desktop sidebar under All activity,
+and in `list_agents`. The phone already hides it, since it leaves out everything that runs unattended.
 
 **Fix.**
 

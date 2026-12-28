@@ -16,6 +16,7 @@ import {
   agentNameKey,
   agentNameTaken,
   agentTerminalInput,
+  buddyChatRule,
   catalogEntryServer,
   conversationHeadThread,
   GitBranchesResult,
@@ -570,6 +571,10 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     ).agent;
     const shown = (agent: Agent): AgentSummary =>
       agent.id === self?.id ? { ...summary(agent), you: true } : summary(agent);
+    // A buddy's own chat is not one of the person's chats. list_buddies tells about buddies.
+    const isBuddyChat = buddyChatRule(state);
+    const buddyChats = new Set<string>(state.threads.filter(isBuddyChat).map((thread) => thread.threadId));
+    const listed = (agents: Agent[]) => agents.filter((agent) => agent.id === self?.id || !buddyChats.has(agent.id));
     const heading = {
       project: project.name,
       yourBranch: worktree.branch,
@@ -578,7 +583,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     if (!input.allProjects)
       return {
         ...heading,
-        agents: projectAgents(state, project.projectId, worktree.worktreeId).map(shown),
+        agents: listed(projectAgents(state, project.projectId, worktree.worktreeId)).map(shown),
         ...(state.projects.length > 1
           ? {
               otherProjects:
@@ -590,7 +595,9 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       };
     await reachOtherProjects(settings, state, { worktree, project });
     const order = (agent: Agent) => (agent.projectId === project.projectId ? "" : agent.project.toLocaleLowerCase());
-    const agents = agentsIn(state, new Set(state.projects.map((entry) => entry.projectId)), worktree.worktreeId);
+    const agents = listed(
+      agentsIn(state, new Set(state.projects.map((entry) => entry.projectId)), worktree.worktreeId),
+    );
     return {
       ...heading,
       // Stable sort: the caller's project first, then the others by name, each oldest agent first.

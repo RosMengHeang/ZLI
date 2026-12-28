@@ -58,25 +58,39 @@ export function isBuddyHome(project: { path: string } | undefined): boolean {
   return folder.toLowerCase() === BUDDY_HOMES_FOLDER;
 }
 
-type MaybeBuddyThread = Pick<ThreadProjection, "threadId" | "name" | "sessionId" | "unattended">;
-type ChatOwners = readonly Pick<BuddyProjection, "name" | "chatThreadId">[] | undefined;
+type MaybeBuddyThread = Pick<
+  ThreadProjection,
+  "threadId" | "worktreeId" | "name" | "sessionId" | "unattended" | "buddyChat"
+>;
+type ChatOwners =
+  | {
+      buddies?: readonly Pick<BuddyProjection, "name" | "chatThreadId" | "home">[] | undefined;
+      tasks?: readonly Pick<TaskProjection, "threadId">[] | undefined;
+    }
+  | undefined;
 
 /**
  * Tells a buddy's own conversation with the person, which lives on the Buddies page, from every other chat. A buddy
- * keeps only its newest thread's id. The ones it had before carry the "<name> chat" name ZLI gave them, and no session:
- * a chat of the same name that a person or an agent started always has one.
+ * keeps only its newest thread's id, and marks each thread it opens. Threads from before the mark are known by where
+ * they ran: unattended in a buddy's home, and not one of its web jobs, which work there too. Those from before homes
+ * carry the "<name> chat" name ZLI gave them, and no session, which a chat a person or an agent started always has.
  */
-export function buddyChatRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
-  const threads = new Set((buddies ?? []).map((buddy) => buddy.chatThreadId));
-  const names = new Set((buddies ?? []).map((buddy) => `${buddy.name} chat`));
+export function buddyChatRule(state: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const buddies = state?.buddies ?? [];
+  const threads = new Set(buddies.map((buddy) => buddy.chatThreadId));
+  const names = new Set(buddies.map((buddy) => `${buddy.name} chat`));
+  const homes = new Set<string>(buddies.flatMap((buddy) => (buddy.home ? [buddy.home.worktreeId] : [])));
+  const jobs = new Set((state?.tasks ?? []).map((task) => task.threadId));
   return (thread) =>
+    thread.buddyChat !== undefined ||
     threads.has(thread.threadId) ||
+    (thread.unattended === true && homes.has(thread.worktreeId) && !jobs.has(thread.threadId)) ||
     (thread.name !== undefined && thread.sessionId === undefined && names.has(thread.name));
 }
 
 /** Tells a buddy's chat or job, which run unattended, from the chats a person or their agents started. */
-export function buddyWorkRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
-  const isBuddyChat = buddyChatRule(buddies);
+export function buddyWorkRule(state: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const isBuddyChat = buddyChatRule(state);
   return (thread) => thread.unattended === true || isBuddyChat(thread);
 }
 

@@ -547,6 +547,7 @@ export class BuddyChatReactor {
         cwd: checkout.path,
         permissionMode: messagePermission(state, buddy, first),
         unattended: true,
+        buddyChat: buddy.buddyId,
         ...(pick.model ? { model: pick.model } : {}),
         ...(pick.accountId ? { accountId: pick.accountId } : {}),
         ...(agentNameTaken(state, { projectId: checkout.projectId, name }) ? {} : { name }),

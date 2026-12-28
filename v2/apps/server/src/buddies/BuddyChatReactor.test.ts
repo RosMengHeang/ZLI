@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   BUDDY_HOMES_FOLDER,
   type BuddyProjection,
+  buddyChatRule,
   CommandId,
   type EnvironmentDescriptor,
   EnvironmentId,
@@ -961,6 +962,19 @@ describe("BuddyChatReactor edge cases", () => {
     await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-e2", text: "again" } as RuntimeCommand);
     state = await settle();
     expect(state.buddies?.[0]?.chatThreadId).not.toBe(threadId);
+  });
+
+  it("marks every chat it opens as the buddy's own, also when an earlier one still has its name", async () => {
+    const { engine, settle } = await setup();
+    await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-n", text: "go" } as RuntimeCommand);
+    for (let round = 0; round < 2; round += 1) {
+      const threadId = (await settle()).buddies?.[0]?.chatThreadId as string;
+      await send(engine, { type: "thread.status", threadId, status: "failed" } as RuntimeCommand);
+    }
+    const state = await settle();
+    expect(state.threads).toHaveLength(3);
+    expect(state.threads.map((thread) => thread.buddyChat)).toEqual(["b1", "b1", "b1"]);
+    expect(state.threads.every(buddyChatRule(state))).toBe(true);
   });
 
   it("gives up on a message after its agent failed to start three times", async () => {

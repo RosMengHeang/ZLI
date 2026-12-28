@@ -369,9 +369,9 @@ export const Sidebar = memo(function Sidebar({
   // A buddy's own conversation lives on the Buddies page. Its jobs do not: they are real agent chats on their own
   // branches, so they are listed here with the other chats.
   const sessions = useMemo(() => {
-    const isBuddyChat = buddyChatRule(projection?.buddies);
+    const isBuddyChat = buddyChatRule({ buddies: projection?.buddies, tasks: projection?.tasks });
     return allSessions.filter((session) => !sessionMatches(session, isBuddyChat));
-  }, [allSessions, projection?.buddies]);
+  }, [allSessions, projection?.buddies, projection?.tasks]);
   const filledDrafts = useFilledDrafts();
   const unsentDrafts = draftSessions.filter((session) => filledDrafts.has(session.sessionId));
   /**

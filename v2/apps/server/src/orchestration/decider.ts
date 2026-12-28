@@ -543,6 +543,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             capabilities: {},
             ...(command.permissionMode ? { permissionMode: command.permissionMode } : {}),
             ...(command.unattended ? { unattended: true as const } : {}),
+            ...(command.buddyChat !== undefined ? { buddyChat: command.buddyChat } : {}),
             ...(command.model ? { model: command.model } : {}),
             ...(command.name !== undefined ? { name: command.name } : {}),
             ...(command.startedBy !== undefined

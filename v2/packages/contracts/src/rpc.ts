@@ -53,10 +53,10 @@ import {
   ThreadMessageProjection,
   ThreadProjection,
   ThreadRequestProjection,
+  ThreadSuggestion,
   ThreadVisual,
   TurnUsage,
   UsageLimitStop,
-  ThreadSuggestion,
 } from "./provider.js";
 import { PullRequestCommand } from "./pullRequest.js";
 import { ReviewProjection } from "./review.js";
@@ -177,6 +177,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     permissionMode: PermissionMode.optional(),
     /** Nobody answers the agent's prompts as they come: it must not stop to ask. See ThreadProjection. */
     unattended: z.literal(true).optional(),
+    /** The buddy whose own conversation this is. See ThreadProjection. */
+    buddyChat: z.string().min(1).max(200).optional(),
     model: z.string().min(1).max(200).optional(),
     /** A name for the agent. Rejected when another agent in the project has it. */
     name: AgentName.optional(),
