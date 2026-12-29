@@ -138,7 +138,7 @@ function Row({
       </Tappable>
       {primary ? (
         <Button
-          label={row.managed ? "Take back" : "Give"}
+          label={row.managed ? "Take back" : `Give to ${primary}`}
           accessibilityLabel={row.managed ? `Take back ${row.title}` : `Give ${row.title} to ${primary}`}
           busy={busy}
           disabled={disabled}
