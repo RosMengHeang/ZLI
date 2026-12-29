@@ -294,7 +294,38 @@ describe("TaskReactor", () => {
     expect(state.tasks?.map((task) => task.status)).toEqual(["preparing", "preparing", "queued"]);
   });
 
-  it("runs one Primary job at a time in a project's checkout, so its tools always find the right job", async () => {
+  it("lets the Primary do the person's jobs itself, each on its own branch", async () => {
+    const { engine, projectId, settle } = await setup();
+    const project = (await engine.projection()).projects.find((entry) => entry.projectId === projectId);
+    await send(engine, {
+      type: "worktree.import",
+      worktreeId: stableId("checkout"),
+      projectId,
+      path: project?.path ?? "",
+      branch: "main",
+      kind: "checkout",
+    } as RuntimeCommand);
+    for (const taskId of ["p1", "p2"])
+      await send(engine, {
+        type: "task.assign",
+        task: { taskId, buddyId: "b1", projectId, kind: "job", goal: `Fix ${taskId}`, origin: { kind: "buddy" } },
+      });
+    for (const worktree of (await settle()).worktrees)
+      if (worktree.status !== "ready")
+        await send(engine, {
+          type: "worktree.status",
+          worktreeId: worktree.worktreeId,
+          status: "ready",
+        } as RuntimeCommand);
+    const state = await settle();
+    expect(state.tasks?.map((task) => task.status)).toEqual(["working", "working"]);
+    const places = state.tasks?.map((task) => task.worktreeId);
+    expect(new Set([...(places ?? []), stableId("checkout")]).size).toBe(3);
+    expect(state.queuedMessages).toHaveLength(2);
+    for (const { context } of state.queuedMessages ?? []) expect(context).not.toContain("Do not edit files yourself");
+  });
+
+  it("runs one of the Primary's own jobs at a time in a project's checkout, so its tools always find the right job", async () => {
     const { engine, projectId, settle } = await setup();
     const state0 = await engine.projection();
     // The first buddy made is the Primary; it works in the project's checkout.
@@ -311,7 +342,7 @@ describe("TaskReactor", () => {
     for (const taskId of ["p1", "p2"])
       await send(engine, {
         type: "task.assign",
-        task: { taskId, buddyId: "b1", projectId, kind: "job", goal: `Job ${taskId}`, origin: { kind: "chat" } },
+        task: { taskId, buddyId: "b1", projectId, kind: "job", goal: `Job ${taskId}`, origin: { kind: "routine" } },
       });
     const state = await settle();
     expect(state.tasks?.map((task) => [task.taskId, task.status])).toEqual([
@@ -338,13 +369,13 @@ describe("TaskReactor", () => {
     });
     await send(engine, {
       type: "task.assign",
-      task: { taskId: "p1", buddyId: "b1", projectId, kind: "job", goal: "Job p1", origin: { kind: "chat" } },
+      task: { taskId: "p1", buddyId: "b1", projectId, kind: "job", goal: "Job p1", origin: { kind: "routine" } },
     });
     await runtime();
     await runtime({ taskId: "p1", summary: "Done p1." });
     await send(engine, {
       type: "task.assign",
-      task: { taskId: "p2", buddyId: "b1", projectId, kind: "job", goal: "Job p2", origin: { kind: "chat" } },
+      task: { taskId: "p2", buddyId: "b1", projectId, kind: "job", goal: "Job p2", origin: { kind: "routine" } },
     });
     await settle();
     const state = await runtime();

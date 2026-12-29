@@ -17,7 +17,6 @@ import {
  */
 
 const KIND_WORDS: ReadonlyArray<[JobKind, RegExp]> = [
-  ["review", /\b(review|look over|check (the|my) (pr|diff|change))/iu],
   ["tests", /\b(tests?|spec|coverage|flaky)\b/iu],
   ["docs", /\b(docs?|readme|changelog|release notes|document)\b/iu],
   ["bugfix", /\b(fix|bug|broken|crash|error|fails?|failing|regression)\b/iu],
@@ -30,6 +29,12 @@ const KIND_WORDS: ReadonlyArray<[JobKind, RegExp]> = [
   ],
   ["chore", /\b(bump|upgrade|update deps?|dependency|lint|format|ci)\b/iu],
 ];
+
+/** A goal that asks for a review first of all. "Open a pull request for review" ends a job that changes files. */
+const REVIEW =
+  /^\W*((please|can you|could you)\s+)?((do|give|run)\s.*\breview|review|look over|check (the|my) (pr|diff|change))/iu;
+/** A review that changes files as well cannot run read-only. */
+const CHANGES = /\b(fix|add|update|remove|implement|refactor|rename)\b/iu;
 
 const RISKY =
   /\b(auth|login|password|token|secret|payment|billing|migration|schema|database|security|ci config|deploy)\b/iu;
@@ -45,7 +50,8 @@ export function profileJob(input: {
 }): JobProfile {
   const text = `${input.skill ?? ""} ${input.goal}`.trim();
   let kind: JobKind = "feature";
-  if (input.kind === "review") kind = "review";
+  if (input.kind === "review" || /review/iu.test(input.skill ?? "")) kind = "review";
+  else if (REVIEW.test(input.goal) && !CHANGES.test(input.goal)) kind = "review";
   else if (/write-tests|\btests?\b/iu.test(input.skill ?? "")) kind = "tests";
   else
     for (const [candidate, pattern] of KIND_WORDS)

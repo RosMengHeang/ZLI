@@ -378,14 +378,7 @@ export class TaskReactor {
   }
 
   private placement(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection) {
-    // A team's task needs a branch of its own to be merged, even when the Primary does it.
-    if (
-      buddy.role === "primary" &&
-      !task.parentTaskId &&
-      !task.origin.threadId &&
-      !task.origin.goalId &&
-      !teamOf(state, task)
-    ) {
+    if (handsOut(state, task, buddy) && !task.parentTaskId && !task.origin.threadId && !task.origin.goalId) {
       const checkout = state.worktrees.find(
         (worktree) =>
           worktree.projectId === task.projectId && worktree.kind === "checkout" && worktree.status === "ready",
@@ -560,8 +553,7 @@ export class TaskReactor {
       project,
       branch: worktree.branch,
       parent,
-      // A team's task is the Primary's to do itself, on its own branch.
-      primary: buddy.role === "primary" && !isBuddyHome(project) && !teamOf(state, task),
+      primary: handsOut(state, task, buddy) && !isBuddyHome(project),
       homePath: isBuddyHome(project) ? worktree.path : undefined,
       about: state.buddySettings?.aboutMe,
       group: taskGroup(state, task),
@@ -1519,6 +1511,15 @@ function isReviewNote(note: string): boolean {
 }
 
 /**
+ * Whether the buddy only plans this job and gives it to the team, from the project's checkout: the Primary, on work
+ * nobody asked for just now, such as a routine. What the person asks for, and a team's task, it does itself on a
+ * branch of its own, so it can be checked, kept going and merged like any other buddy's.
+ */
+function handsOut(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection | undefined): boolean {
+  return buddy?.role === "primary" && !runsUntilDone(task) && !teamOf(state, task);
+}
+
+/**
  * The folder a job shares with others of its kind, or undefined for a job with its own worktree: a buddy's home
  * for its web jobs, a project's checkout for the Primary's jobs there. A review reads its parent's worktree, so
  * when that is a shared folder the review holds it too: otherwise the buddy's next job could start there, change
@@ -1534,7 +1535,7 @@ function sharedPlace(state: RuntimeProjection, task: TaskProjection): string | u
   const project = state.projects.find((candidate) => candidate.projectId === task.projectId);
   if (!project) return undefined;
   if (isBuddyHome(project)) return `home:${task.buddyId}`;
-  if (findBuddy(state, task.buddyId)?.role !== "primary" || teamOf(state, task)) return undefined;
+  if (!handsOut(state, task, findBuddy(state, task.buddyId))) return undefined;
   // As in placement: the Primary works in the project's checkout only when there is a ready one.
   const checkout = state.worktrees.some(
     (worktree) => worktree.projectId === task.projectId && worktree.kind === "checkout" && worktree.status === "ready",

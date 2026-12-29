@@ -39,6 +39,16 @@ describe("profileJob", () => {
     expect(profileJob({ goal: "Why does the total load twice?" }).kind).toBe("question");
     for (const goal of ["Can you add dark mode?", "How about dark mode?", "Why not add dark mode?"])
       expect(profileJob({ goal }).kind, goal).toBe("feature");
+    for (const goal of ["Review the open pull request", "Please review my diff", "Do a code review of the cart"])
+      expect(profileJob({ goal }).kind, goal).toBe("review");
+    // A read-only job could not do any of these.
+    for (const goal of [
+      "Fix cart.js and finish with a pull request for review.",
+      "Add a CONTACT.md, then open a pull request for review.",
+      "Add a page where customers review a product",
+      "Review the cart and fix what is wrong",
+    ])
+      expect(profileJob({ goal }).kind, goal).not.toBe("review");
     expect(profileJob({ goal: "Make the settings page layout tidy" })).toMatchObject({
       kind: "ui",
       needsBrowser: true,
