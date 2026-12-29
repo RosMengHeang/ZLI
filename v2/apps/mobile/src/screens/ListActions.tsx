@@ -1,34 +1,44 @@
 import type { TerminalProjection, ThreadProjection } from "@zli-v2/contracts";
 import { AgentName, MAX_AGENT_NAME_LENGTH } from "@zli-v2/contracts";
-import { type ReactNode, useState } from "react";
-import { Alert, Platform, StyleSheet, View } from "react-native";
+import { Fragment, type ReactNode, useState } from "react";
+import { Alert, Platform, StyleSheet, Text, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useMachine } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { usePrefs } from "../PrefsContext.js";
-import { space } from "../theme.js";
-import { Button, Field, Sheet, SheetOption, type SwipeAction } from "../ui/components.js";
+import { radius, space, type, usePalette } from "../theme.js";
+import { Button, Field, Sheet, SheetOption, type SwipeAction, Tappable } from "../ui/components.js";
+import { Icon } from "../ui/Icon.js";
 
 /** An entry the agent's "..." menu shows above Rename, Stop and Remove, such as its Changes or Terminal. */
-export type ToolAction = { label: string; icon: SwipeAction["icon"]; description?: string; onPress: () => void };
+export type ToolAction = {
+  label: string;
+  icon: SwipeAction["icon"];
+  description?: string;
+  /** Sits in the row of tiles on top. Its description is only read aloud. */
+  tile?: boolean;
+  /** One line under the menu's title, so every tile keeps the same height and content. */
+  note?: string;
+  onPress: () => void;
+};
 
-type Target =
-  | { kind: "agent"; thread: ThreadProjection; name: string; providerName: string; tools?: ToolAction[] }
-  | { kind: "shell"; terminal: TerminalProjection };
+type Target = { thread: ThreadProjection; name: string; providerName: string; tools?: ToolAction[] };
 
 function shellName(terminal: TerminalProjection): string {
   return terminal.title || "Shell";
 }
 
 /**
- * Rename, Stop, and Remove for agents and Stop for shells, shared by the swipe actions and the
- * long-press sheet so both always offer the same things.
+ * Rename, Stop, and Remove for agents, shared by the swipe actions and the long-press sheet so both always offer the
+ * same things, and Stop for the shell on the terminal screen.
  */
 export function useListActions(onError: (message: string | undefined) => void) {
   const link = useLink();
+  const machine = useMachine();
+  const palette = usePalette();
   const { prefs, setPref } = usePrefs();
   const [menu, setMenu] = useState<Target>();
-  const [renaming, setRenaming] = useState<Extract<Target, { kind: "agent" }>>();
+  const [renaming, setRenaming] = useState<Target>();
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [renameError, setRenameError] = useState<string>();
@@ -40,7 +50,7 @@ export function useListActions(onError: (message: string | undefined) => void) {
     return outcome.ok;
   };
 
-  const startRename = (target: Extract<Target, { kind: "agent" }>) => {
+  const startRename = (target: Target) => {
     setMenu(undefined);
     setDraft(target.thread.name ?? "");
     setRenameError(undefined);
@@ -67,20 +77,24 @@ export function useListActions(onError: (message: string | undefined) => void) {
     else setRenameError(outcome.error);
   };
 
-  const stopAgent = (target: Extract<Target, { kind: "agent" }>) => {
+  const stopAgent = (target: Target) => {
     setMenu(undefined);
-    Alert.alert(`Stop ${target.name}?`, "The agent's process ends on the desktop. The conversation stays.", [
-      { text: "Keep running", style: "cancel" },
-      {
-        text: "Stop agent",
-        style: "destructive",
-        onPress: () =>
-          void run({ type: "thread.stop", threadId: target.thread.threadId }, "The agent could not be stopped."),
-      },
-    ]);
+    Alert.alert(
+      `Stop ${target.name}?`,
+      `The agent's process ends on ${machine?.name ?? "the desktop"}. The conversation stays.`,
+      [
+        { text: "Keep running", style: "cancel" },
+        {
+          text: "Stop agent",
+          style: "destructive",
+          onPress: () =>
+            void run({ type: "thread.stop", threadId: target.thread.threadId }, "The agent could not be stopped."),
+        },
+      ],
+    );
   };
 
-  const removeAgent = (target: Extract<Target, { kind: "agent" }>) => {
+  const removeAgent = (target: Target) => {
     setMenu(undefined);
     const sessionId = target.thread.sessionId;
     if (!sessionId) {
@@ -102,7 +116,6 @@ export function useListActions(onError: (message: string | undefined) => void) {
   };
 
   const stopShell = (terminal: TerminalProjection) => {
-    setMenu(undefined);
     Alert.alert(`Stop ${shellName(terminal)}?`, "The shell and whatever runs in it end on the desktop.", [
       { text: "Keep running", style: "cancel" },
       {
@@ -125,9 +138,10 @@ export function useListActions(onError: (message: string | undefined) => void) {
   };
 
   const agentActions = (thread: ThreadProjection, name: string, providerName: string): SwipeAction[] => {
-    const target = { kind: "agent", thread, name, providerName } as const;
+    const target = { thread, name, providerName };
     const live = thread.status !== "stopped" && thread.status !== "failed";
     const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
+    if (machine) return live ? [{ label: "Stop", icon: "stop", onPress: () => stopAgent(target) }] : [];
     const markedDone = prefs.doneThreads.includes(thread.threadId);
     return [
       ...(!busy && markedDone
@@ -141,56 +155,77 @@ export function useListActions(onError: (message: string | undefined) => void) {
     ];
   };
 
-  const shellActions = (terminal: TerminalProjection): SwipeAction[] => [
-    { label: "Stop", icon: "stop", tone: "danger", onPress: () => stopShell(terminal) },
-  ];
-
-  const menuActions =
-    menu?.kind === "agent"
-      ? agentActions(menu.thread, menu.name, menu.providerName)
-      : menu?.kind === "shell"
-        ? shellActions(menu.terminal)
-        : [];
+  const menuActions = menu ? agentActions(menu.thread, menu.name, menu.providerName) : [];
+  const tools = menu?.tools ?? [];
+  const tiles = tools.filter((tool) => tool.tile);
+  const rows = tools.filter((tool) => !tool.tile);
+  // iOS drops an alert or a second sheet shown while this sheet is still closing.
+  const pick = (onPress: () => void) => {
+    setMenu(undefined);
+    setTimeout(onPress, Platform.OS === "ios" ? 350 : 0);
+  };
+  // Stop and Remove end something, so a line keeps them away from the everyday ones.
+  const firstEnding = menuActions.findIndex((action) => action.label === "Stop" || action.label === "Remove");
 
   const sheets: ReactNode = (
     <>
       <Sheet
         visible={menu !== undefined}
-        title={menu?.kind === "agent" ? menu.name : menu ? shellName(menu.terminal) : undefined}
+        title={menu?.name}
+        subtitle={tiles.find((tool) => tool.note)?.note}
         onClose={() => setMenu(undefined)}
       >
-        {(menu?.kind === "agent" ? (menu.tools ?? []) : []).map((tool) => (
+        {tiles.length > 0 ? (
+          <View style={local.tiles}>
+            {tiles.map((tool) => (
+              <Tappable
+                key={tool.label}
+                accessibilityRole="button"
+                accessibilityLabel={tool.description ? `${tool.label}, ${tool.description}` : tool.label}
+                onPress={() => pick(tool.onPress)}
+                focusRadius={radius.island}
+                style={({ pressed }) => [
+                  local.tile,
+                  { backgroundColor: pressed ? palette.overlay : palette.raised, borderColor: palette.border },
+                ]}
+              >
+                <Icon name={tool.icon} size={20} color={palette.text} />
+                <Text style={[local.tileLabel, { color: palette.text }]} numberOfLines={1}>
+                  {tool.label}
+                </Text>
+              </Tappable>
+            ))}
+          </View>
+        ) : null}
+        {rows.map((tool) => (
           <SheetOption
             key={`tool:${tool.label}`}
             icon={tool.icon}
             label={tool.label}
             description={tool.description}
-            onPress={() => {
-              setMenu(undefined);
-              setTimeout(tool.onPress, Platform.OS === "ios" ? 350 : 0);
-            }}
+            onPress={() => pick(tool.onPress)}
           />
         ))}
-        {menuActions.map((action) => (
-          <SheetOption
-            key={action.label}
-            icon={action.icon}
-            label={
-              action.label === "Rename"
-                ? "Rename chat"
-                : action.label === "Done"
-                  ? "Mark as done"
-                  : action.label === "Active"
-                    ? "Move back to active"
-                    : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
-            }
-            tone={action.tone ?? "default"}
-            onPress={() => {
-              setMenu(undefined);
-              // iOS drops an alert or a second sheet shown while this sheet is still closing.
-              setTimeout(action.onPress, Platform.OS === "ios" ? 350 : 0);
-            }}
-          />
+        {menuActions.map((action, index) => (
+          <Fragment key={action.label}>
+            {index === firstEnding && (index > 0 || tools.length > 0) ? (
+              <View style={[local.rule, { backgroundColor: palette.separator }]} />
+            ) : null}
+            <SheetOption
+              icon={action.icon}
+              label={
+                action.label === "Rename"
+                  ? "Rename chat"
+                  : action.label === "Done"
+                    ? "Mark as done"
+                    : action.label === "Active"
+                      ? "Move back to active"
+                      : `${action.label} agent`
+              }
+              tone={action.tone ?? "default"}
+              onPress={() => pick(action.onPress)}
+            />
+          </Fragment>
         ))}
       </Sheet>
       <Sheet
@@ -237,16 +272,31 @@ export function useListActions(onError: (message: string | undefined) => void) {
 
   return {
     agentActions,
-    shellActions,
     openAgentMenu: (thread: ThreadProjection, name: string, providerName: string, tools?: ToolAction[]) =>
-      setMenu({ kind: "agent", thread, name, providerName, ...(tools ? { tools } : {}) }),
-    openShellMenu: (terminal: TerminalProjection) => setMenu({ kind: "shell", terminal }),
+      setMenu({ thread, name, providerName, ...(tools ? { tools } : {}) }),
     stopShell,
     sheets,
   };
 }
 
+export type ListActions = ReturnType<typeof useListActions>;
+
 const local = StyleSheet.create({
+  tiles: { flexDirection: "row", gap: space.sm, paddingHorizontal: space.sm, paddingBottom: space.sm },
+  tile: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 72,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs,
+    paddingVertical: space.sm + 2,
+    paddingHorizontal: space.xs,
+    borderRadius: radius.island,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  tileLabel: { ...type.meta, fontWeight: "500" },
+  rule: { height: StyleSheet.hairlineWidth, marginHorizontal: space.md, marginVertical: space.xs },
   form: { gap: space.md, paddingHorizontal: space.md, paddingBottom: space.xs },
   buttons: { flexDirection: "row", gap: space.sm },
 });

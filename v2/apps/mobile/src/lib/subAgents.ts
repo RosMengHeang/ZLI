@@ -3,7 +3,7 @@ import type { RuntimeProjection, ThreadActivityProjection, ThreadProjection } fr
 
 import { previewText } from "./markdown.js";
 import type { TranscriptItem } from "./transcript.js";
-import { agentTitle, providerName, type Tone } from "./views.js";
+import { agentTitle, limitState, providerName, type Tone } from "./views.js";
 
 /** An agent that a chat's own agent started: its own chat, a terminal, or a task inside the agent's CLI. */
 export type SubAgent = {
@@ -67,7 +67,7 @@ export function isHelper(thread: ThreadProjection): boolean {
 
 function chatStatus(thread: ThreadProjection, asks: boolean): SubAgent["status"] {
   if (asks || thread.status === "waiting") return { label: "Needs you", tone: "amber" };
-  if (thread.usageLimit) return { label: "Limit reached", tone: "amber" };
+  if (limitState(thread)) return { label: "Limit reached", tone: "amber" };
   switch (thread.status) {
     case "starting":
       return { label: "Starting", tone: "neutral" };

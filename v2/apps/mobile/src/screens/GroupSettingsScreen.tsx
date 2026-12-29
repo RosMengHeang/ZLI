@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Alert, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { GROUP_BUDGETS, GROUP_REVIEWS, GROUP_STANDUPS, groupRows, groupWork, money } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
 import { useNavigation } from "../navigation.js";
@@ -19,7 +19,7 @@ type Picking = "notes" | "reviews" | "standup" | "budget";
 export function GroupSettingsScreen({ groupId }: { groupId: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const [picking, setPicking] = useState<Picking>();

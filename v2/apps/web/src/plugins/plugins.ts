@@ -17,7 +17,7 @@ import { runtimeOnWindows } from "../runtime/machine.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { useExternalStore } from "../runtime/useExternalStore.js";
 
-type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
+export type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 type Schema<T> = { safeParse(value: unknown): { success: true; data: T } | { success: false } };
 
 async function request<T>(dispatch: Dispatch, command: Record<string, unknown>, schema: Schema<T>): Promise<T> {
@@ -223,6 +223,10 @@ export function usePlugins(): {
 const EMPTY: PluginContributions = { prompts: [], actions: [] };
 let contributions: PluginContributions = EMPTY;
 const listeners = new Set<() => void>();
+
+export function pluginContributions(): PluginContributions {
+  return contributions;
+}
 
 /** Reads the prompts and actions of enabled plugins again and tells every view that shows them. */
 export async function refreshPluginContributions(dispatch: Dispatch): Promise<void> {

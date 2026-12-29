@@ -319,6 +319,17 @@ export const ThreadAttachmentData = z.object({
 });
 export type ThreadAttachmentData = z.infer<typeof ThreadAttachmentData>;
 
+/** The HTML of a page the agent showed, for a client whose copy of the message came without it. */
+export const ThreadVisualReadCommand = z.object({
+  type: z.literal("thread.visual.read"),
+  threadId: ThreadId,
+  messageId: z.string().min(1).max(200),
+});
+export type ThreadVisualReadCommand = z.infer<typeof ThreadVisualReadCommand>;
+
+export const ThreadVisualData = z.object({ html: z.string() });
+export type ThreadVisualData = z.infer<typeof ThreadVisualData>;
+
 /** The most HTML one show_html call can put in the chat. */
 export const MAX_VISUAL_HTML_CHARS = 512 * 1024;
 

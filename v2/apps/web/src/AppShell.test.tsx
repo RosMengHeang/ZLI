@@ -3,8 +3,12 @@
 import {
   CommandId,
   EnvironmentId,
+  type PhoneRunAction,
+  type PhoneRunAnswer,
+  type PhoneRunGroup,
   ProjectId,
   type RuntimeProjection,
+  ThreadId,
   type UpdateStatus,
   type WhatsNew,
   WorktreeId,
@@ -1896,5 +1900,178 @@ describe("Merged pull request settling", { timeout: 30_000 }, () => {
         resetShippedPullRequestsForTests();
       });
     }
+  });
+});
+
+describe("paired phones' best-of runs", () => {
+  afterEach(() => {
+    delete window.zli;
+  });
+
+  /** The window's side of the phone connection, with what crossed it recorded. */
+  function phoneBridge(current: RuntimeProjection, dispatched: unknown[]) {
+    const base = makeBridge(current, dispatched);
+    const published: PhoneRunGroup[][] = [];
+    let takeRequest: ((action: PhoneRunAction) => PhoneRunAnswer | Promise<PhoneRunAnswer>) | undefined;
+    let takeFollow: ((following: boolean) => void) | undefined;
+    const bridge: ZliBridge = {
+      ...base,
+      phoneRuns: {
+        publish: async (groups) => {
+          published.push(groups);
+        },
+        onFollow: (listener) => {
+          takeFollow = listener;
+          return () => {
+            takeFollow = undefined;
+          };
+        },
+        onRequest: (listener) => {
+          takeRequest = listener;
+          return () => {
+            takeRequest = undefined;
+          };
+        },
+      },
+    };
+    return {
+      bridge,
+      published,
+      ask: (action: PhoneRunAction): Promise<PhoneRunAnswer> => {
+        const taken = takeRequest?.(action);
+        return taken instanceof Promise ? taken : Promise.resolve(taken ?? { error: "The window is not listening." });
+      },
+      follow: () => takeFollow?.(true),
+    };
+  }
+
+  it("starts the runs a phone asked for, without moving the window to them", async () => {
+    const dispatched: unknown[] = [];
+    const chatThreadId = ThreadId.parse("00000000-0000-4000-8000-000000000021");
+    const current: RuntimeProjection = {
+      ...discovered,
+      threads: [
+        {
+          threadId: chatThreadId,
+          sessionId: "00000000-0000-4000-8000-000000000020",
+          worktreeId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          name: "Fix login",
+        } as RuntimeProjection["threads"][number],
+      ],
+    };
+    const { bridge, published, ask, follow } = phoneBridge(current, dispatched);
+    window.zli = bridge;
+    await render(bridge);
+    await act(async () => {
+      follow();
+    });
+    await vi.waitFor(() => expect(published).toEqual([[]]), { timeout: 4_000 });
+
+    const answers: PhoneRunAnswer[] = [];
+    await act(async () => {
+      void ask({
+        action: "start",
+        threadId: chatThreadId,
+        prompt: "Fix the login form three ways",
+        runs: [{ provider: "claude-code" }, { provider: "claude-code" }, { provider: "claude-code" }],
+      }).then((answer) => answers.push(answer));
+    });
+    await vi.waitFor(() => expect(answers).toEqual([{}]), { timeout: 4_000 });
+
+    expect(
+      commands(dispatched)
+        .filter((command) => command.type === "worktree.create")
+        .map((command) => command.branch),
+    ).toEqual(["main-run1", "main-run2", "main-run3"]);
+    // The window stays where it was: nothing was opened or maximized for the phone.
+    expect(JSON.parse(window.localStorage.getItem("zli.workbench.v1") ?? "{}").activeSessionId).toBeUndefined();
+  });
+
+  it("keeps the run a phone chose and deletes the others with their worktrees and branches", async () => {
+    const dispatched: unknown[] = [];
+    const runThreadIds = [1, 2, 3].map((number) => ThreadId.parse(`00000000-0000-4000-8000-00000000003${number}`));
+    const runWorktreeIds = [1, 2, 3].map((number) => WorktreeId.parse(`00000000-0000-4000-8000-00000000004${number}`));
+    const runSessions = [1, 2, 3].map((number) => `00000000-0000-4000-8000-00000000005${number}`);
+    const current: RuntimeProjection = {
+      ...discovered,
+      worktrees: [
+        ...discovered.worktrees,
+        ...runWorktreeIds.map((worktreeId, index) => ({
+          worktreeId,
+          projectId,
+          path: `C:/repo-run-${index + 1}`,
+          branch: `main-run${index + 1}`,
+          status: "ready",
+        })),
+      ] as RuntimeProjection["worktrees"],
+      threads: runThreadIds.map((threadId, index) => ({
+        threadId,
+        sessionId: runSessions[index],
+        worktreeId: runWorktreeIds[index],
+        provider: "claude-code",
+        status: "stopped",
+        capabilities: {},
+        createdAt: "2026-12-02T10:00:00.000Z",
+        updatedAt: "2026-12-02T10:02:00.000Z",
+      })) as RuntimeProjection["threads"],
+      messages: runThreadIds.flatMap((threadId) => [
+        { messageId: `${threadId}-u`, threadId, role: "user", text: "Fix it", createdAt: "2026-12-02T10:00:00.000Z" },
+        {
+          messageId: `${threadId}-a`,
+          threadId,
+          role: "assistant",
+          text: "Done",
+          createdAt: "2026-12-02T10:01:00.000Z",
+        },
+      ]) as RuntimeProjection["messages"],
+    };
+    window.localStorage.setItem(
+      "zli.workbench.v1",
+      JSON.stringify({
+        groups: [
+          {
+            groupId: "phone-runs",
+            sourceSessionId: "00000000-0000-4000-8000-000000000020",
+            label: "main",
+            prompt: "Fix the login form three ways",
+            sessionIds: runSessions,
+            createdAt: "2026-12-02T10:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    const { bridge, published, ask, follow } = phoneBridge(current, dispatched);
+    window.zli = bridge;
+    await render(bridge);
+    await act(async () => {
+      follow();
+    });
+    await vi.waitFor(() => expect(published.length).toBeGreaterThan(0), { timeout: 4_000 });
+    expect(published[0]?.[0]).toMatchObject({ groupId: "phone-runs" });
+    expect(published[0]?.[0]?.runs.map((run) => run.state)).toEqual(["done", "done", "done"]);
+
+    const keptThread = runThreadIds[1];
+    if (!keptThread) throw new Error("The test run threads are missing.");
+    const answers: PhoneRunAnswer[] = [];
+    await act(async () => {
+      void ask({ action: "keep", groupId: "phone-runs", threadId: keptThread }).then((answer) => answers.push(answer));
+    });
+    await vi.waitFor(() => expect(answers).toEqual([{}]), { timeout: 4_000 });
+
+    const sent = commands(dispatched);
+    expect(
+      sent
+        .filter((command) => command.type === "session.delete")
+        .map((command) => command.sessionId)
+        .sort(),
+    ).toEqual([runSessions[0], runSessions[2]].sort());
+    expect(sent.filter((command) => command.type === "worktree.remove")).toEqual([
+      { type: "worktree.remove", worktreeId: runWorktreeIds[0], force: true, deleteBranch: true },
+      { type: "worktree.remove", worktreeId: runWorktreeIds[2], force: true, deleteBranch: true },
+    ]);
+    await vi.waitFor(() => expect(published.at(-1)).toEqual([]), { timeout: 4_000 });
   });
 });

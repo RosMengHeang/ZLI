@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { checksLine, checksSummary, pullRequestState, sortedChecks, timeAgo } from "./pullRequests.js";
+import {
+  checksLine,
+  checksSummary,
+  pullRequestPoints,
+  pullRequestState,
+  sortedChecks,
+  timeAgo,
+} from "./pullRequests.js";
 
 const base = { number: 7, url: "https://github.com/sam/app/pull/7", state: "OPEN" as const, isDraft: false };
 
@@ -21,6 +28,23 @@ describe("pull request views", () => {
     });
     expect(checksLine(checks)).toBe("1 of 2 checks running");
     expect(checksSummary({})).toBeUndefined();
+  });
+
+  it("says what an open pull request waits for, most pressing first", () => {
+    const texts = (more: Partial<Parameters<typeof pullRequestPoints>[0]>) =>
+      pullRequestPoints({ ...base, ...more }).map((point) => point.text);
+    const passed = { name: "lint", state: "passed" as const };
+    const failed = { name: "test", state: "failed" as const };
+    const pending = { name: "e2e", state: "pending" as const };
+    expect(texts({ checks: [passed, pending, failed], reviewDecision: "CHANGES_REQUESTED" })).toEqual([
+      "1 check failed",
+      "Changes requested",
+      "1 check running",
+    ]);
+    expect(texts({ checks: [failed, failed], isDraft: true })).toEqual(["2 checks failed", "Draft"]);
+    expect(texts({ checks: [passed], reviewDecision: "APPROVED" })).toEqual(["Approved", "Checks passed"]);
+    expect(texts({ state: "MERGED", checks: [failed] })).toEqual([]);
+    expect(texts({})).toEqual([]);
   });
 
   it("puts failed checks first, then running ones", () => {
