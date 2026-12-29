@@ -333,7 +333,25 @@ describe("Groups", () => {
     const { commands } = await render(projection({ buddyGroups: [checkout] }), groupPageId("g1"));
     await act(async () => buttonNamed("Group settings").click());
     expect(document.querySelector('[aria-label="What each is doing"]')).toBeNull();
-    expect(document.body.textContent).toContain("Standup");
+    // One plain list. Stop all work is there only while there is work.
+    expect([...document.querySelectorAll(".gset-label")].map((label) => label.textContent)).toEqual([
+      "Group",
+      "Notes",
+      "Reviews",
+      "Standup",
+      "Weekly budget",
+      "Pause",
+    ]);
+    expect(document.body.textContent).not.toContain("Stop all work");
+    await act(async () => document.querySelector<HTMLInputElement>('[role="switch"][aria-label="Pause"]')?.click());
+    expect(commands.at(-1)).toMatchObject({ type: "buddies.group.update", changes: { paused: true } });
+    await act(async () => buttonNamed("Group, 2 buddies · shop").click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Edit group");
+    await act(async () => buttonNamed("Cancel").click());
+    // A menu opens down, under its row, not up over the window's own buttons.
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label^="Reviews"]')?.click());
+    expect(document.querySelector("[data-side]")?.getAttribute("data-side")).toBe("bottom");
+    await act(async () => document.querySelector<HTMLElement>('[role="option"]')?.click());
     await act(async () => buttonNamed("Back").click());
     expect(document.querySelector('[aria-label="What each is doing"]')).not.toBeNull();
     await act(async () => buttonNamed("Group settings").click());

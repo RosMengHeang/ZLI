@@ -38,7 +38,24 @@
 .group-panel-sub { overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .group-panel-head > .btn { flex: 0 0 auto; color: var(--zli-muted); }
 .group-panel-empty { margin: 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 1.45; }
-.group-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* A group's settings: one plain list of rows, what each does under its name, and its value on the right. */
+.gset { display: flex; flex-direction: column; }
+.gset-row { display: flex; width: calc(100% + 16px); min-height: 52px; align-items: center; gap: 12px; margin: 0 -8px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; }
+button.gset-row:hover { background: var(--zli-hover); }
+button.gset-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.gset-text { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 1px; line-height: 1.4; }
+.gset-label { color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
+.gset-hint { color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.gset-hint.is-warn { color: var(--zli-amber-ink); }
+.gset-value { min-width: 0; flex: 0 1000 auto; margin-left: auto; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-sm); text-overflow: ellipsis; white-space: nowrap; }
+.gset-go { flex: 0 0 auto; margin-left: -6px; color: var(--zli-dim); }
+.gset-row > .bset-value { flex: 0 0 auto; max-width: 60%; margin-left: auto; }
+.gset-row > .bset-value:has(.bset-picker) { margin-right: calc(-1 * var(--zli-space-1-5)); }
+.gset-end { display: flex; gap: 4px; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--zli-border); }
+.gset-end > .btn { margin-left: -8px; color: var(--zli-muted); }
+.gset-end > .btn + .btn { margin-left: 0; }
+.gset-end > .gset-delete:hover { color: var(--zli-red-ink); }
 
 .group-doing, .group-panel-section ul { display: flex; flex: 0 0 auto; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .group-doing { gap: 2px; }

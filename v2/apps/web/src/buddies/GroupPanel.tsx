@@ -17,7 +17,7 @@ import { useState } from "react";
 import { useClock } from "../mobile/useClock.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
-import { Button, IconButton } from "../ui/Button.js";
+import { IconButton } from "../ui/Button.js";
 import { buddyStatus, statusMood } from "./BuddiesPane.js";
 import { recentSteps } from "./BuddyChat.js";
 import { groupWork } from "./GroupChat.js";
@@ -185,15 +185,7 @@ export function GroupPanel({
           <h3 className="group-panel-name">Settings</h3>
           {close}
         </header>
-        <GroupSettings projection={projection} group={group} run={run} />
-        <div className="group-panel-actions">
-          <Button size="sm" icon="pencil" onClick={onEdit}>
-            Edit group
-          </Button>
-          <Button size="sm" variant="ghost" icon="trash" onClick={onDelete}>
-            Delete group
-          </Button>
-        </div>
+        <GroupSettings projection={projection} group={group} run={run} onEdit={onEdit} onDelete={onDelete} />
       </>
     );
   const work = groupWork(projection, group.groupId).filter(

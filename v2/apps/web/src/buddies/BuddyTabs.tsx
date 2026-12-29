@@ -167,7 +167,15 @@ export function ValuePicker<T extends string>({
 }) {
   const current = options.find((option) => option.value === value);
   return (
-    <Picker label={label} value={value} options={options} onChange={onChange} repick={repick} className="bset-picker">
+    <Picker
+      label={label}
+      value={value}
+      options={options}
+      onChange={onChange}
+      repick={repick}
+      className="bset-picker"
+      drop
+    >
       <span className="picker-trigger-label">{current?.label ?? value}</span>
     </Picker>
   );
