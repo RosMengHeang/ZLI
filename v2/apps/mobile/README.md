@@ -98,7 +98,7 @@ counts up from there. Settings → About shows the new number once the phone has
 
 `eas update` sends new JavaScript and images to installed builds on that channel. The app looks for an
 update each time it comes to the screen and switches to it the next time it leaves the screen
-(`src/useAppUpdates.ts`). An update only reaches builds with the same native code: a new native module,
+(`src/useAppUpdates.ts`). Settings → About has a button that checks, downloads and restarts at once. An update only reaches builds with the same native code: a new native module,
 a changed plugin or permission in `app.json`, or a new app icon needs a new build, which people
 install over the old one.
 

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppLock } from "../AppLock.js";
 import { demoMode } from "../demo.js";
 import { useConnectionLabel, useLink } from "../LinkContext.js";
+import { updateView } from "../lib/appUpdates.js";
 import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
 import { unpairFromDesktop } from "../lib/pairing.js";
@@ -42,6 +43,7 @@ import {
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { useUpdateStatus } from "../useAppUpdates.js";
 import { useLinkPart } from "../useLinkPart.js";
 import { NotificationPrivacy } from "./NotificationPrivacy.js";
 
@@ -897,7 +899,39 @@ function AboutPage() {
         <Value label="Version" value={version} monospace />
         <Value label="Build" value={demoMode ? "Demo desktop" : "Paired desktop"} />
       </Section>
+      <UpdateSection />
     </>
+  );
+}
+
+function UpdateSection() {
+  const { enabled, state, updateNow } = useUpdateStatus();
+  const { title, detail, button } = updateView(state, enabled);
+  return (
+    <Section
+      footer={
+        enabled
+          ? "New versions also download by themselves and start the next time you leave the app. A few need a new install."
+          : undefined
+      }
+    >
+      <View accessibilityLiveRegion="polite">
+        <Row
+          title={title}
+          subtitle={detail}
+          trailing={
+            button ? (
+              <Button
+                label={button}
+                variant={state === "ready" ? "primary" : "secondary"}
+                busy={state === "checking" || state === "restarting"}
+                onPress={updateNow}
+              />
+            ) : undefined
+          }
+        />
+      </View>
+    </Section>
   );
 }
 
