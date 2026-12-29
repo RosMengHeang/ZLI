@@ -8,6 +8,7 @@ import {
   loginNames,
   matchModels,
   modelSpans,
+  nameSpans,
   revealRoutes,
   withoutRoutes,
 } from "./modelMentions.js";
@@ -123,12 +124,12 @@ describe("model names in messages", () => {
 
   it("hides each route in the message box without moving a letter, and gives every one back", () => {
     const text = "Ask @Claude Opus 5.6 · Claude Code and @Claude Opus 5.6 · Cursor, not @GPT-6.3";
-    const shown = hideRoutes(text, modelSpans(text, catalog));
+    const shown = hideRoutes(text, nameSpans(text, modelSpans(text, catalog), new Set()));
     expect(shown).toHaveLength(text.length);
     expect(shown.replace(/[\ufe00-\ufe0f]/gu, "")).toBe("Ask @Claude Opus 5.6 and @Claude Opus 5.6, not @GPT-6.3");
     expect(shown.indexOf("not")).toBe(text.indexOf("not"));
     expect(revealRoutes(shown)).toBe(text);
-    expect(hideRoutes(revealRoutes(shown), modelSpans(text, catalog))).toBe(shown);
+    expect(hideRoutes(revealRoutes(shown), nameSpans(text, modelSpans(text, catalog), new Set()))).toBe(shown);
     // An emoji's own selector is left alone.
     expect(revealRoutes("ok \u2764\ufe0f")).toBe("ok \u2764\ufe0f");
   });
@@ -183,3 +184,25 @@ function contrast(a: string, b: string): number {
   const [low = 0, high = 0] = [luminance(a), luminance(b)].sort((x, y) => x - y);
   return (high + 0.05) / (low + 0.05);
 }
+
+describe("skills and links in messages", () => {
+  const skills = new Set(["review"]);
+  const names = (text: string) =>
+    nameSpans(text, modelSpans(text, catalog), skills).map((span) => [span.kind, text.slice(span.start, span.end)]);
+
+  it("finds models, known skills, and links in order, and leaves prices, variables, and unknown names as text", () => {
+    expect(names("$review https://a.com/x, with @GPT-6.3 for $5 in $HOME or $reviewer. https://")).toEqual([
+      ["skill", "$review"],
+      ["link", "https://a.com/x"],
+      ["model", "@GPT-6.3"],
+    ]);
+  });
+
+  it("holds a skill and a link at the same length, and gives the words behind them back", () => {
+    const text = "$review https://a.com/x and http://localhost:3000";
+    const shown = hideRoutes(text, nameSpans(text, [], skills));
+    expect(shown).toHaveLength(text.length);
+    expect(shown.replace(/[\ufe00-\ufe0f]/gu, "")).toBe("\uff04review htta.com/x and httlocalhost:3000");
+    expect(revealRoutes(shown)).toBe(text);
+  });
+});

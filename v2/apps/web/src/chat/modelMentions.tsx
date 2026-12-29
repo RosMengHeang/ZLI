@@ -16,17 +16,24 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useLayoutEffect,
+  useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 
 import { accountsFor, savedAccounts, USUAL_LOGIN_LABEL, useAccounts, useSavedAccounts } from "../accounts/accounts.js";
 import { agentStatus, agentUsable } from "../agent/agentStatus.js";
 import { loginOff, type OffList, pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { Icon } from "../ui/Icon.js";
 import { ModelMark, modelMaker } from "../ui/ModelMark.js";
-import { linkedText } from "./LinkedText.js";
+import { shortcutText } from "../ui/shortcuts.js";
+import { skillSpans } from "./composerTriggers.js";
+import { linkedText, linkSpans } from "./LinkedText.js";
+import { hostOf, SiteIcon, useOpenWebLink } from "./Sources.js";
 import "./modelMentions.css";
 
 export {
@@ -123,29 +130,75 @@ export function matchModels(query: string, models: readonly ModelMention[], limi
 /** `text` with its model names but not where they run, for a chat's title. */
 export function withoutRoutes(text: string, providers: readonly ProviderDiscovery[] | undefined): string {
   if (!text.includes(ROUTE_MARK.trim())) return text;
-  return replaceRoutes(text, modelSpans(text, catalogOf(providers), savedAccounts()), () => "");
+  return replaceHidden(text, modelSpans(text, catalogOf(providers), savedAccounts()).map(modelName), () => "");
 }
 
-function replaceRoutes(text: string, spans: readonly MentionSpan[], swap: (route: string) => string): string {
+/** Something the text names that is drawn as an icon and a name: a model, a skill, or a web address. */
+export type NameSpan = { start: number; end: number } & (
+  | { kind: "model"; model: ModelMention; route: string }
+  | { kind: "skill"; name: string }
+  | { kind: "link"; url: string }
+);
+
+const modelName = (span: MentionSpan): NameSpan => ({ kind: "model", ...span });
+const linkNames = (text: string): NameSpan[] => linkSpans(text).map((span) => ({ kind: "link", ...span }));
+
+/** What `text` names, in order. A name inside another, such as a "$name" in an address, is part of that one. */
+export function nameSpans(text: string, models: readonly MentionSpan[], skillNames: ReadonlySet<string>): NameSpan[] {
+  const found: NameSpan[] = [
+    ...linkNames(text),
+    ...models.map(modelName),
+    ...skillSpans(text, skillNames).map((span): NameSpan => ({ kind: "skill", ...span })),
+  ].sort((a, b) => a.start - b.start);
+  let last = 0;
+  return found.filter((span) => {
+    if (span.start < last) return false;
+    last = span.end;
+    return true;
+  });
+}
+
+/** The letters of "https://" that stay in the box. They are as wide as the site's icon, which is drawn over them. */
+const LINK_SLOT = 3;
+const schemeEnd = (span: { start: number; url: string }) => span.start + span.url.indexOf("//") + 2;
+
+/** Stands in the box for the "$" of a skill, which is too narrow to draw an icon over. */
+const WIDE_DOLLAR = "\uff04";
+const WIDE_DOLLARS = /(?<!\S)\uff04(?=[a-zA-Z])/gu;
+
+/** The part of a name the message box holds as something else: where a model runs, the rest of "https://", the "$". */
+function hiddenPart(span: NameSpan): { start: number; end: number } {
+  if (span.kind === "model") return { start: span.end - span.route.length, end: span.end };
+  if (span.kind === "link") return { start: span.start + LINK_SLOT, end: schemeEnd(span) };
+  return { start: span.start, end: span.start + 1 };
+}
+
+function replaceHidden(
+  text: string,
+  spans: readonly NameSpan[],
+  swap: (hidden: string, span: NameSpan) => string,
+): string {
   let shown = "";
   let last = 0;
-  for (const { end, route } of spans) {
-    shown += text.slice(last, end - route.length) + swap(route);
+  for (const span of spans) {
+    const { start, end } = hiddenPart(span);
+    shown += text.slice(last, start) + swap(text.slice(start, end), span);
     last = end;
   }
   return shown + text.slice(last);
 }
 
-/** Every route the message box has hidden in this window. A hidden route is its index here, so undo can restore it. */
+/** Every part the message box has hidden in this window. A hidden part is its index here, so undo can restore it. */
 const hiddenRoutes: string[] = [];
 const HIDDEN_ROUTE = /[\ufe00-\ufe0f]{4,}/gu;
 
 /**
- * The draft as the message box holds it: a route becomes variation selectors, which have no width and which the caret
- * passes as part of the letter before them. The length stays the same, so a position in one is a position in the other.
+ * The draft as the message box holds it: a hidden part becomes variation selectors, which have no width and which the
+ * caret passes as part of the letter before them. The length stays the same, so a position in one is a position in the other.
  */
-export function hideRoutes(draft: string, spans: readonly MentionSpan[]): string {
-  return replaceRoutes(draft, spans, (route) => {
+export function hideRoutes(draft: string, spans: readonly NameSpan[]): string {
+  return replaceHidden(draft, spans, (route, { kind }) => {
+    if (kind === "skill") return WIDE_DOLLAR;
     if (!route) return "";
     let index = hiddenRoutes.indexOf(route);
     if (index === -1) index = hiddenRoutes.push(route) - 1;
@@ -157,11 +210,83 @@ export function hideRoutes(draft: string, spans: readonly MentionSpan[]): string
 
 /** The draft behind the message box's text. */
 export function revealRoutes(shown: string): string {
-  return shown.replace(HIDDEN_ROUTE, (run) => {
-    const index = Array.from(run, (char) => (char.charCodeAt(0) - 0xfe00).toString(16)).join("");
-    const route = hiddenRoutes[Number.parseInt(index, 16)];
-    return route?.length === run.length ? route : "";
-  });
+  return shown
+    .replace(WIDE_DOLLARS, () => "$")
+    .replace(HIDDEN_ROUTE, (run) => {
+      const index = Array.from(run, (char) => (char.charCodeAt(0) - 0xfe00).toString(16)).join("");
+      const route = hiddenRoutes[Number.parseInt(index, 16)];
+      return route?.length === run.length ? route : "";
+    });
+}
+
+/** What the draft names, and the draft as the message box holds it. */
+export function useBoxNames(
+  draft: string,
+  skillNames: ReadonlySet<string>,
+  textareaRef: RefObject<HTMLTextAreaElement | null>,
+): { names: readonly NameSpan[]; shown: string } {
+  const catalog = useModelCatalog();
+  const accounts = useSavedAccounts();
+  const namesIn = useCallback(
+    (text: string) => nameSpans(text, modelSpans(text, catalog, accounts), skillNames),
+    [catalog, accounts, skillNames],
+  );
+  const names = useMemo(() => namesIn(draft), [namesIn, draft]);
+  const shown = hideRoutes(draft, names);
+  const typed = useRef<{ value: string; caret: number }>(undefined);
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const insert = (event: InputEvent) => insertNamesHidden(event, textarea, namesIn);
+    const remember = () => {
+      typed.current = { value: textarea.value, caret: textarea.selectionStart };
+    };
+    textarea.addEventListener("beforeinput", insert);
+    textarea.addEventListener("input", remember);
+    return () => {
+      textarea.removeEventListener("beforeinput", insert);
+      textarea.removeEventListener("input", remember);
+    };
+  }, [textareaRef, namesIn]);
+  // An edit can still make or break an address, such as deleting the last letter of its host. The box then gets a new
+  // value, which sends the caret to the end.
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    const last = typed.current;
+    typed.current = undefined;
+    if (!textarea || !last || last.value === shown || revealRoutes(last.value) !== draft) return;
+    textarea.setSelectionRange(last.caret, last.caret);
+  }, [draft, shown, textareaRef]);
+  return { names, shown };
+}
+
+/**
+ * Typing or pasting an address or a skill puts it in the box with its "https://" or "$" already swapped. Swapping it
+ * afterwards would replace the box's value, which throws away the browser's undo history.
+ */
+function insertNamesHidden(
+  event: InputEvent,
+  textarea: HTMLTextAreaElement,
+  namesIn: (text: string) => readonly NameSpan[],
+): void {
+  if (!event.cancelable || event.isComposing) return;
+  if (event.inputType !== "insertText" && event.inputType !== "insertFromPaste") return;
+  const data = (event.data ?? event.dataTransfer?.getData("text/plain") ?? "").replace(/\r\n?/gu, "\n");
+  if (!data) return;
+  const { selectionStart, selectionEnd, value } = textarea;
+  const next = value.slice(0, selectionStart) + data + value.slice(selectionEnd);
+  const draft = revealRoutes(next);
+  const hidden = hideRoutes(draft, namesIn(draft));
+  if (hidden === next || hidden.length !== next.length) return;
+  const insertEnd = selectionStart + data.length;
+  if (hidden.slice(insertEnd) !== next.slice(insertEnd)) return;
+  let from = 0;
+  while (from < selectionStart && hidden[from] === next[from]) from += 1;
+  // The browser cannot select from between a letter and the selectors on it, only from the letter.
+  while (from > 0 && /[\ufe00-\ufe0f]/u.test(value[from] ?? "")) from -= 1;
+  event.preventDefault();
+  textarea.setSelectionRange(from, selectionEnd);
+  document.execCommand("insertText", false, hidden.slice(from, insertEnd));
 }
 
 /** Copy and Cut take the words of a hidden route, so they still mean something outside this box. */
@@ -180,18 +305,18 @@ export function copyWithRoutes(event: ClipboardEvent<HTMLTextAreaElement>): void
 const routeHint = (route: string) => `Runs on ${route.split(ROUTE_MARK).filter(Boolean).join(", ")}`;
 
 /**
- * Backspace right after a model's name takes the whole name. Selecting it and leaving the key to the browser keeps
- * undo working.
+ * Backspace right after a model's or a skill's name takes the whole name. An address is edited letter by letter, and
+ * only its hidden "https://" goes at once. Selecting it and leaving the key to the browser keeps undo working.
  */
-export function selectNameBeforeCaret(event: KeyboardEvent<HTMLTextAreaElement>, spans: readonly MentionSpan[]): void {
+export function selectNameBeforeCaret(event: KeyboardEvent<HTMLTextAreaElement>, spans: readonly NameSpan[]): void {
   if (event.key !== "Backspace" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const { selectionStart, selectionEnd } = event.currentTarget;
   if (selectionStart !== selectionEnd) return;
-  const named = spans.find((span) => span.end === selectionStart);
-  if (named) event.currentTarget.setSelectionRange(named.start, named.end);
+  const named = spans.find((span) => (span.kind === "link" ? schemeEnd(span) : span.end) === selectionStart);
+  if (named) event.currentTarget.setSelectionRange(named.start, selectionStart);
 }
 
-function withSpans(text: string, spans: readonly MentionSpan[], draw: (span: MentionSpan) => ReactNode): ReactNode[] {
+function withSpans(text: string, spans: readonly NameSpan[], draw: (span: NameSpan) => ReactNode): ReactNode[] {
   const nodes: ReactNode[] = [];
   let last = 0;
   for (const span of spans) {
@@ -205,43 +330,111 @@ function withSpans(text: string, spans: readonly MentionSpan[], draw: (span: Men
 
 const mentionClass = (model: ModelMention) => `model-mention is-${modelMaker(model.id, model.label) ?? "unknown"}`;
 
-/** A sent message's words, with its links, and the models it names as their logo and name. */
-export function MessageText({ text }: { text: string }) {
+/** A sent message's words, with its links, and the models and skills it names as their icon and name. */
+export function MessageText({ text, skills }: { text: string; skills: ReadonlySet<string> }) {
   const catalog = useModelCatalog();
   const accounts = useSavedAccounts();
   let named = 0;
   return linkedText(text).flatMap((node) =>
     typeof node === "string"
-      ? withSpans(node, modelSpans(node, catalog, accounts), ({ model, route }) => {
-          const space = model.label.search(/\s/u);
-          const head = space === -1 ? model.label : model.label.slice(0, space);
+      ? withSpans(node, nameSpans(node, modelSpans(node, catalog, accounts), skills), (span) => {
           named += 1;
+          if (span.kind === "link") return null;
+          if (span.kind === "skill") {
+            return (
+              <SentName
+                key={`name-${named}`}
+                className="model-mention"
+                name={span.name}
+                icon={<Icon name="puzzle" size={14} aria-hidden="true" />}
+                hint={`Asked for the ${span.name} skill`}
+              />
+            );
+          }
+          const { model, route } = span;
           return (
-            <span
-              key={`model-${named}`}
+            <SentName
+              key={`name-${named}`}
               className={mentionClass(model)}
-              data-tooltip={route ? routeHint(route) : undefined}
-              data-tooltip-side="top"
-            >
-              {/* The logo never ends a line without the first word of its name. */}
-              <span className="model-mention-head">
-                <ModelMark id={model.id} label={model.label} agent={model.provider} size={14} />
-                {head}
-              </span>
-              {model.label.slice(head.length)}
-              {route ? <span className="sr-only">{route}</span> : null}
-            </span>
+              name={model.label}
+              icon={<ModelMark id={model.id} label={model.label} agent={model.provider} size={14} />}
+              hint={route ? routeHint(route) : undefined}
+              spoken={route}
+            />
           );
         })
       : [node],
   );
 }
 
+function SentName({
+  className,
+  name,
+  icon,
+  hint,
+  spoken,
+}: {
+  className: string;
+  name: string;
+  icon: ReactNode;
+  hint: string | undefined;
+  spoken?: string | undefined;
+}) {
+  const space = name.search(/\s/u);
+  const head = space === -1 ? name : name.slice(0, space);
+  return (
+    <span className={className} data-tooltip={hint} data-tooltip-side="top">
+      {/* The logo never ends a line without the first word of its name. */}
+      <span className="model-mention-head">
+        {icon}
+        {head}
+      </span>
+      {name.slice(head.length)}
+      {spoken ? <span className="sr-only">{spoken}</span> : null}
+    </span>
+  );
+}
+
+/** Long enough that an address typed by hand is whole before its site's icon is asked for. */
+const SETTLE_MS = 400;
+
+function LinkIcon({ url }: { url: string }) {
+  const host = hostOf(url);
+  const [settled, setSettled] = useState<string>();
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(host), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [host]);
+  return settled === host ? <SiteIcon key={host} host={host} /> : <Icon name="globe" size={12} />;
+}
+
+/** How a name looks in the message box, the characters its icon is drawn over, and what resting on it says. */
+function boxLook(span: NameSpan): { className: string; slot: number; icon: ReactNode; hint?: string | undefined } {
+  switch (span.kind) {
+    case "model":
+      return {
+        className: mentionClass(span.model),
+        slot: 1,
+        icon: <ModelMark id={span.model.id} label={span.model.label} agent={span.model.provider} size={12} />,
+        hint: span.route ? routeHint(span.route) : undefined,
+      };
+    case "skill":
+      return { className: "model-mention is-skill", slot: 1, icon: <Icon name="puzzle" size={12} /> };
+    case "link":
+      return {
+        className: "model-mention is-link",
+        slot: LINK_SLOT,
+        icon: <LinkIcon url={span.url} />,
+        hint: `${span.url}\n${shortcutText("Mod")}+click to open`,
+      };
+  }
+}
+
 /**
  * Draws the message box's text over it, because a text box cannot hold a logo or a second color. The box keeps
- * the real text, caret, and selection, so every character here must be exactly as wide as it is there: the logo
- * takes the place of the "@", and the name is thickened with a stroke instead of a heavier, wider weight. `text` is
- * what the box holds, with routes hidden; resting the pointer on a name tells its route.
+ * the real text, caret, and selection, so every character here must be exactly as wide as it is there: the icon
+ * takes the place of the "@", the wide "$", or the start of "https://", and a name is thickened with a stroke instead of a
+ * heavier, wider weight. `text` is what the box holds, with hidden parts hidden.
  */
 export function MentionLayer({
   text,
@@ -249,10 +442,11 @@ export function MentionLayer({
   textareaRef,
 }: {
   text: string;
-  spans: readonly MentionSpan[];
+  spans: readonly NameSpan[];
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const layerRef = useRef<HTMLDivElement>(null);
+  const openLink = useOpenWebLink();
   // biome-ignore lint/correctness/useExhaustiveDependencies: new text can scroll the box without a scroll event yet.
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
@@ -261,34 +455,52 @@ export function MentionLayer({
     const follow = () => {
       layer.scrollTop = textarea.scrollTop;
     };
-    // The box is on top for the pointer, so it carries the hint for the name drawn under it.
-    const hint = ({ clientX: x, clientY: y }: PointerEvent) => {
-      const under = [...layer.querySelectorAll<HTMLElement>("[data-route]")].find((name) =>
+    // The box is on top for the pointer, so it carries the hint and the click for the name drawn under it.
+    const nameAt = ({ clientX: x, clientY: y }: MouseEvent) =>
+      [...layer.querySelectorAll<HTMLElement>(".model-mention")].find((name) =>
         [...name.getClientRects()].some((at) => x >= at.left && x <= at.right && y >= at.top && y <= at.bottom),
       );
-      textarea.title = under?.dataset.route ?? "";
+    const hint = (event: MouseEvent) => {
+      textarea.title = nameAt(event)?.dataset.hint ?? "";
+    };
+    const click = (event: MouseEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      const url = nameAt(event)?.dataset.url;
+      if (url) openLink(url);
     };
     follow();
     textarea.addEventListener("scroll", follow);
     textarea.addEventListener("pointermove", hint);
+    textarea.addEventListener("click", click);
     return () => {
       textarea.removeEventListener("scroll", follow);
       textarea.removeEventListener("pointermove", hint);
+      textarea.removeEventListener("click", click);
       textarea.title = "";
     };
-  }, [text, textareaRef]);
+  }, [text, textareaRef, openLink]);
+  let drawn = 0;
   return (
     <div className="composer-mentions" ref={layerRef} aria-hidden="true">
-      {withSpans(text, spans, ({ start, end, model, route }) => (
-        <span key={start} className={mentionClass(model)} data-route={route ? routeHint(route) : undefined}>
-          <span className="model-mention-slot">
-            @
-            <ModelMark id={model.id} label={model.label} agent={model.provider} size={12} />
+      {withSpans(text, spans, (span) => {
+        const { className, slot, icon, hint } = boxLook(span);
+        drawn += 1;
+        return (
+          // Counted, not placed, so typing before a name does not draw its icon anew.
+          <span
+            key={`${span.kind}-${drawn}`}
+            className={className}
+            data-hint={hint}
+            data-url={span.kind === "link" ? span.url : undefined}
+          >
+            <span className="model-mention-slot">
+              {text.slice(span.start, span.start + slot)}
+              {icon}
+            </span>
+            {text.slice(span.start + slot, span.end)}
           </span>
-          {model.label}
-          {text.slice(end - route.length, end)}
-        </span>
-      ))}
+        );
+      })}
       {/* A line break at the very end only gets its line once something follows it. */}
       {"\u200b"}
     </div>

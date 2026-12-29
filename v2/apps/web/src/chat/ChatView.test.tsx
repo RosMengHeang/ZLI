@@ -1194,6 +1194,23 @@ describe("ChatView", () => {
     expect(message?.querySelector(".chat-context-text")?.textContent).toBe("```\nFAIL b\n```");
   });
 
+  it("shows a skill in the sentence that names it, and not again as a tag", async () => {
+    const text =
+      'Run $review on $HOME\n\n<zli-context kind="mentions">\nUse the review skill. Use the deploy skill.\n</zli-context>';
+    const { container } = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "idle" }],
+        messages: [{ messageId: "m1", threadId, role: "user", text }] as RuntimeProjection["messages"],
+      }),
+    );
+    const message = container.querySelector(".chat-message-user");
+    expect(message?.querySelector("p")?.textContent).toBe("Run review on $HOME");
+    expect(message?.querySelector("p .model-mention svg")).not.toBeNull();
+    expect([...(message?.querySelectorAll(".chat-context-tag") ?? [])].map((tag) => tag.textContent)).toEqual([
+      "deploy",
+    ]);
+  });
+
   it("folds the steps of earlier turns into one line that opens, and keeps a running turn's steps in view", async () => {
     const { container } = await render(
       projectionWith({

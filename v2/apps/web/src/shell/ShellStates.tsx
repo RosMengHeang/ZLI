@@ -16,10 +16,10 @@ import { accountChoices, otherAgents, ownLogin } from "../chat/agentModels.js";
 import { useComposerMenu } from "../chat/ComposerMenu.js";
 import {
   copyWithRoutes,
-  hideRoutes,
   MentionLayer,
   revealRoutes,
   selectNameBeforeCaret,
+  useBoxNames,
   useModelSpans,
   useOfferedModels,
 } from "../chat/modelMentions.js";
@@ -177,7 +177,6 @@ function StartChat({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const namedModels = useModelSpans(text);
-  const shownText = hideRoutes(text, namedModels);
   const menu = useComposerMenu({
     draft: text,
     setDraft: setText,
@@ -193,6 +192,7 @@ function StartChat({
     prompts: NONE,
     onlyMentions: true,
   });
+  const { names, shown: shownText } = useBoxNames(text, menu.skillNames, textareaRef);
 
   const send = () => {
     const typed = text.trim();
@@ -202,7 +202,7 @@ function StartChat({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu.onKeyDown(event)) return;
-    selectNameBeforeCaret(event, namedModels);
+    selectNameBeforeCaret(event, names);
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     send();
@@ -257,9 +257,7 @@ function StartChat({
             onSelect={menu.trackCaret}
             onKeyDown={onKeyDown}
           />
-          {namedModels.length > 0 ? (
-            <MentionLayer text={shownText} spans={namedModels} textareaRef={textareaRef} />
-          ) : null}
+          {names.length > 0 ? <MentionLayer text={shownText} spans={names} textareaRef={textareaRef} /> : null}
         </div>
         <div className="start-chat-row">
           <div className="start-chat-choices">

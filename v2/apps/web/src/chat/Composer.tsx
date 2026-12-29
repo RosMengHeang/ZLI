@@ -70,13 +70,12 @@ import {
 } from "./drafts.js";
 import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
-import { ComposerLinks } from "./LinkedText.js";
 import {
   copyWithRoutes,
-  hideRoutes,
   MentionLayer,
   revealRoutes,
   selectNameBeforeCaret,
+  useBoxNames,
   useModelSpans,
   useOfferedModels,
 } from "./modelMentions.js";
@@ -432,7 +431,7 @@ export function Composer({
       mounted.current = false;
     };
   }, []);
-  // Teammates, files, skills, "#" items, and cited quotes. They go out with the next message.
+  // Teammates, files, "#" items, and cited quotes. They go out with the next message.
   const [picks, setPicks] = useState<ComposerChip[]>([]);
   const picksRef = useRef(picks);
   picksRef.current = picks;
@@ -987,7 +986,6 @@ export function Composer({
     ...commands.filter((command) => command.source === "agent"),
   ];
   const namedModels = useModelSpans(draft);
-  const shownDraft = hideRoutes(draft, namedModels);
   const offeredModels = useOfferedModels(provider);
   const menu = useComposerMenu({
     draft,
@@ -1019,6 +1017,7 @@ export function Composer({
       </Button>
     ),
   });
+  const { names, shown: shownDraft } = useBoxNames(draft, menu.skillNames, textareaRef);
   // Only an empty box shows it: with a file or a pick waiting, the person has already begun a message.
   const offered =
     suggestion &&
@@ -1327,7 +1326,6 @@ export function Composer({
             </ul>
           ) : null}
           {menu.list}
-          <ComposerLinks text={draft} />
           {picks.length > 0 ? (
             <>
               <ul className="composer-chips" aria-label="Picked for this message">
@@ -1448,7 +1446,7 @@ export function Composer({
                   setPicks((current) => current.slice(0, -1));
                   return;
                 }
-                selectNameBeforeCaret(event, namedModels);
+                selectNameBeforeCaret(event, names);
                 if (
                   bestOf &&
                   event.key === "Enter" &&
@@ -1475,9 +1473,7 @@ export function Composer({
               aria-label={`Message ${displayName}`}
               rows={2}
             />
-            {namedModels.length > 0 ? (
-              <MentionLayer text={shownDraft} spans={namedModels} textareaRef={textareaRef} />
-            ) : null}
+            {names.length > 0 ? <MentionLayer text={shownDraft} spans={names} textareaRef={textareaRef} /> : null}
             {offered ? (
               // Drawn over the box, because a placeholder cannot hold a button. The placeholder stays for screen readers.
               <div className="composer-suggestion">
@@ -1713,8 +1709,6 @@ function chipTitle(chip: ComposerChip): string {
       return `@${chip.option.name}: ${chip.option.detail}`;
     case "file":
       return chip.path;
-    case "skill":
-      return `Use the ${chip.name} skill`;
     case "context":
       return chip.choice.detail ? `${chip.label} · ${chip.choice.detail}` : chip.label;
     case "quote":
@@ -1730,8 +1724,6 @@ function ChipMark({ chip }: { chip: ComposerChip }) {
       return <BuddyAvatar buddy={chip.option.buddy} provider={chip.option.provider} size={16} />;
     case "file":
       return <FileBadge path={chip.path} size="sm" />;
-    case "skill":
-      return <Icon className="composer-chip-icon" name="puzzle" size={12} aria-hidden="true" />;
     case "context":
       return (
         <Icon className="composer-chip-icon" name={CONTEXT_ICONS[chip.choice.kind]} size={12} aria-hidden="true" />

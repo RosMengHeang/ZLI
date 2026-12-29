@@ -609,7 +609,7 @@ describe("chips in the message box", () => {
     expect(revealRoutes(box().value)).toBe("Get @Claude Opus 5.5 · Droid · Work ");
     expect(listbox()).toBeNull();
     const layer = document.querySelector<HTMLElement>(".composer-mentions .model-mention");
-    expect(layer?.dataset.route).toBe("Runs on Droid, Work");
+    expect(layer?.dataset.hint).toBe("Runs on Droid, Work");
     expect(layer?.textContent).not.toContain("Droid");
     const named = "Get @Claude Opus 5.5 · Droid · Work";
     await type(named);

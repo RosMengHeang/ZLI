@@ -142,7 +142,7 @@ function routeItems(model: ModelMention, provider: string | undefined): Item[] {
  * The list that opens from the word at the caret: "@" for files in the worktree, models, teammates, and buddies,
  * "#" for chats, pull requests, the diff and more, "$" for skills, "/" at the start for commands and saved
  * prompts. Focus stays in the text box, which passes its keys here first. With `onChip`, a pick becomes a
- * chip instead of text, except a model, whose name is part of the sentence. A model that several agents or
+ * chip instead of text, except a model or a skill, whose name is part of the sentence. A model that several agents or
  * accounts can run opens a second list to say which; typing on skips it.
  */
 export function useComposerMenu({
@@ -183,7 +183,7 @@ export function useComposerMenu({
   /** Buttons at the end of the footer while "/" is open. */
   promptFooter?: ReactNode;
   promptWarning?: string | undefined;
-  /** Takes a picked teammate, file, skill, or "#" item as a chip. Without it, picks go in as text and "#" is off. */
+  /** Takes a picked teammate, file, or "#" item as a chip. Without it, picks go in as text and "#" is off. */
   onChip?: ((chip: ComposerChip) => void) | undefined;
   /** The chat this box belongs to, left out of "#". */
   currentChat?: string | undefined;
@@ -358,8 +358,6 @@ export function useComposerMenu({
         return personChip(item.option);
       case "file":
         return { kind: "file", key: `file:${item.path}`, label: baseName(item.path), path: item.path };
-      case "skill":
-        return { kind: "skill", key: `skill:${item.skill.name}`, label: item.skill.name, name: item.skill.name };
       case "context":
         return { kind: "context", key: item.key, label: item.choice.label, choice: item.choice };
       default:
