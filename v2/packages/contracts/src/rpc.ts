@@ -53,10 +53,11 @@ import {
   ThreadMessageProjection,
   ThreadProjection,
   ThreadRequestProjection,
+  ThreadSuggestion,
   ThreadVisual,
+  ThreadVisualReadCommand,
   TurnUsage,
   UsageLimitStop,
-  ThreadSuggestion,
 } from "./provider.js";
 import { PullRequestCommand } from "./pullRequest.js";
 import { ReviewProjection } from "./review.js";
@@ -418,6 +419,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     activityId: z.string().min(1).max(200),
   }),
   ThreadAttachmentReadCommand,
+  ThreadVisualReadCommand,
   ...FileCommand.options,
   ...PullRequestCommand.options,
   ...GitChangesCommand.options,

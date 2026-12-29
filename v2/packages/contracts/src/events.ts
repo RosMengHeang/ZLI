@@ -32,9 +32,9 @@ import {
   ThreadProjection,
   ThreadQueuedMessage,
   ThreadRequestProjection,
+  ThreadSuggestion,
   ThreadUsageRecord,
   UsageLimitStop,
-  ThreadSuggestion,
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalActivity, TerminalProjection, TerminalStatus } from "./terminal.js";

@@ -1,4 +1,15 @@
-import { Children, Fragment, isValidElement, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  Children,
+  createContext,
+  Fragment,
+  isValidElement,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -23,7 +34,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Rect } from "react-native-svg";
 
 import type { Tone } from "../lib/views.js";
-import { mono, type Palette, radius, space, TAP, type, usePalette } from "../theme.js";
+import { GUTTER, mono, type Palette, radius, space, TAP, type, usePalette } from "../theme.js";
 import { Icon, type IconName } from "./Icon.js";
 
 /**
@@ -80,6 +91,7 @@ export function Button({
   accessibilityLabel,
   accessibilityHint,
   grow = false,
+  raised = false,
 }: {
   label: string;
   onPress: () => void;
@@ -95,9 +107,13 @@ export function Button({
   accessibilityLabel?: string;
   accessibilityHint?: string;
   grow?: boolean;
+  /** Sits on a `raised` card, whose color would hide a grey button. */
+  raised?: boolean;
 }) {
   const palette = usePalette();
-  const colors = buttonColors(palette, variant);
+  const base = buttonColors(palette, variant);
+  const colors =
+    raised && base.fill === palette.raised ? { ...base, fill: palette.overlay, pressed: palette.well } : base;
   const inactive = disabled || busy;
   return (
     <Tappable
@@ -233,7 +249,7 @@ export function Header({
   if (large) {
     return (
       <View style={[styles.largeHeader, { paddingTop: insets.top + space.md }]}>
-        <View style={styles.headerText}>
+        <View style={[styles.headerText, styles.headerTextLarge]}>
           <Text
             accessibilityRole="header"
             style={[styles.largeTitle, { color: palette.text }]}
@@ -376,20 +392,57 @@ export function Field({
 }
 
 /**
- * A titled island of rows with hairline dividers between them, the way grouped lists read on a
- * phone. `well` sinks it, for a list inside another island.
+ * A titled list straight on the page, its rows apart by hairlines. The rows reach the screen's edges, so it goes in a
+ * column padded by GUTTER.
  */
+/** The search field of a screen: a magnifier, the words, and a way to clear them. */
+export function SearchField({
+  value,
+  onChangeText,
+  label,
+  ...input
+}: TextInputProps & { value: string; onChangeText: (text: string) => void; label: string }) {
+  const palette = usePalette();
+  return (
+    <View style={[styles.search, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+      <Icon name="search" size={18} color={palette.dim} />
+      <TextInput
+        accessibilityLabel={label}
+        value={value}
+        onChangeText={onChangeText}
+        placeholderTextColor={palette.dim}
+        selectionColor={palette.accent}
+        cursorColor={palette.accent}
+        returnKeyType="search"
+        autoCapitalize="none"
+        autoCorrect={false}
+        {...input}
+        style={[styles.searchInput, { color: palette.text }]}
+      />
+      {value ? (
+        <Tappable
+          accessibilityRole="button"
+          accessibilityLabel="Clear search"
+          onPress={() => onChangeText("")}
+          focusRadius={radius.round}
+          style={styles.searchClear}
+        >
+          <Icon name="x" size={16} color={palette.muted} />
+        </Tappable>
+      ) : null}
+    </View>
+  );
+}
+
 export function Section({
   title,
   aside,
   footer,
-  tone = "surface",
   children,
 }: {
   title?: string | undefined;
   aside?: ReactNode;
   footer?: string | undefined;
-  tone?: "surface" | "well";
   children: ReactNode;
 }) {
   const palette = usePalette();
@@ -409,12 +462,7 @@ export function Section({
         </View>
       ) : null}
       {items.length > 0 ? (
-        <View
-          style={[
-            styles.island,
-            { backgroundColor: tone === "well" ? palette.well : palette.surface, borderColor: palette.border },
-          ]}
-        >
+        <View style={styles.bleed}>
           {items.map((child, index) => (
             <Fragment key={isValidElement(child) && child.key !== null ? child.key : index}>
               {index > 0 ? <View style={[styles.divider, { backgroundColor: palette.separator }]} /> : null}
@@ -424,6 +472,22 @@ export function Section({
         </View>
       ) : null}
       {footer ? <Text style={[styles.sectionFooter, { color: palette.muted }]}>{footer}</Text> : null}
+    </View>
+  );
+}
+
+/** Content of its own on the page, such as a chart, with a hairline above unless it is the `first`. */
+export function Block({ first = false, children }: { first?: boolean; children: ReactNode }) {
+  const palette = usePalette();
+  return (
+    <View
+      style={[
+        styles.bleed,
+        styles.block,
+        first ? styles.blockFirst : { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
+      ]}
+    >
+      {children}
     </View>
   );
 }
@@ -581,7 +645,7 @@ export function Segmented<T extends string>({
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={label}
-      style={[styles.segmented, compact ? styles.segmentedCompact : null, { backgroundColor: palette.well }]}
+      style={[styles.segmented, compact ? styles.segmentedCompact : null, { backgroundColor: palette.raised }]}
     >
       {options.map((option) => {
         const selected = option.value === value;
@@ -600,7 +664,7 @@ export function Segmented<T extends string>({
               compact ? styles.segmentCompact : null,
               selected ? styles.segmentSelected : null,
               {
-                backgroundColor: selected ? palette.surface : "transparent",
+                backgroundColor: selected ? palette.thumb : "transparent",
                 borderColor: selected ? palette.border : "transparent",
                 opacity: option.disabled ? 0.45 : 1,
               },
@@ -665,7 +729,7 @@ export function EmptyState({
   );
 }
 
-/** An island with its own content, such as a request card. */
+/** A box for something out of the ordinary, such as a usage limit or a step to do. Lists and pages go without one. */
 export function Card({
   children,
   edge,
@@ -694,67 +758,69 @@ export function Card({
   );
 }
 
-export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    void AccessibilityInfo.isReduceMotionEnabled().then(setReduced);
-    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduced);
-    return () => subscription.remove();
-  }, []);
-  return reduced;
+let reducedMotion = false;
+const motionListeners = new Set<() => void>();
+let motionWatched = false;
+
+/** One system listener for the whole app: every row of a list asks for this. */
+function followMotion(listener: () => void): () => void {
+  motionListeners.add(listener);
+  if (!motionWatched) {
+    motionWatched = true;
+    const set = (reduced: boolean) => {
+      if (reducedMotion === reduced) return;
+      reducedMotion = reduced;
+      for (const notify of motionListeners) notify();
+    };
+    void AccessibilityInfo.isReduceMotionEnabled().then(set);
+    AccessibilityInfo.addEventListener("reduceMotionChanged", set);
+  }
+  return () => motionListeners.delete(listener);
 }
 
-/** Characters past this many end in an ellipsis, since each one is laid out on its own. */
-const SHIMMER_MAX = 44;
-const SHIMMER_BAND = 0.18;
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(followMotion, () => reducedMotion);
+}
+
+/** Whether a screen reader is on, so controls behind a long press can show as buttons instead. */
+export function useScreenReader(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    void AccessibilityInfo.isScreenReaderEnabled().then(setOn);
+    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setOn);
+    return () => subscription.remove();
+  }, []);
+  return on;
+}
 
 /**
- * The desktop's shimmer-text: muted text with a lighter band sweeping across it while work runs. Each
- * character fades on the native thread, because React Native cannot clip a gradient to text without a
- * mask. With reduced motion it is plain muted text.
+ * Words that fade in and out while work runs, in place of the desktop's sweeping band. A band needs every letter to be
+ * its own animated view, which made each new step lay out dozens of them. With reduced motion it is plain muted text.
  */
 export function ShimmerText({ text, style }: { text: string; style?: StyleProp<TextStyle> }) {
   const palette = usePalette();
   const reduced = useReducedMotion();
-  const sweep = useRef(new Animated.Value(0)).current;
+  const glow = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
     if (reduced) return;
-    sweep.setValue(0);
-    const loop = Animated.loop(
-      Animated.timing(sweep, { toValue: 1, duration: 2200, easing: Easing.linear, useNativeDriver: true }),
-    );
+    const fade = (toValue: number) =>
+      Animated.timing(glow, { toValue, duration: 1_100, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
+    const loop = Animated.loop(Animated.sequence([fade(0.6), fade(1)]));
     loop.start();
-    return () => loop.stop();
-  }, [reduced, sweep]);
+    return () => {
+      loop.stop();
+      glow.setValue(1);
+    };
+  }, [reduced, glow]);
 
-  const shown = text.length > SHIMMER_MAX ? `${text.slice(0, SHIMMER_MAX - 1).trimEnd()}…` : text;
-  if (reduced) {
-    return (
-      <Text style={[style, { color: palette.muted }]} numberOfLines={1}>
-        {shown}
-      </Text>
-    );
-  }
-  const chars = Array.from(shown);
-  const span = 1 - 2 * SHIMMER_BAND;
   return (
-    <View style={styles.shimmer} accessible accessibilityRole="text" accessibilityLabel={text}>
-      {chars.map((char, index) => {
-        const at = SHIMMER_BAND + (index / Math.max(1, chars.length - 1)) * span;
-        const opacity = sweep.interpolate({
-          inputRange: [at - SHIMMER_BAND, at, at + SHIMMER_BAND],
-          outputRange: [0.62, 1, 0.62],
-          extrapolate: "clamp",
-        });
-        return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: characters repeat, and their order never changes.
-          <Animated.Text key={index} style={[style, { color: palette.text, opacity }]}>
-            {char}
-          </Animated.Text>
-        );
-      })}
-    </View>
+    <Animated.Text
+      style={[style, styles.shimmer, reduced ? { color: palette.muted } : { color: palette.text, opacity: glow }]}
+      numberOfLines={1}
+    >
+      {text}
+    </Animated.Text>
   );
 }
 
@@ -898,7 +964,7 @@ export function Sheet({
           style={[
             styles.sheet,
             {
-              backgroundColor: palette.surface,
+              backgroundColor: palette.sheet,
               borderColor: palette.border,
               paddingBottom: insets.bottom + space.md,
               opacity: rise,
@@ -1006,17 +1072,31 @@ const SWIPE_ACTION_WIDTH = 76;
 /** Only one row shows its actions at a time, the way phone lists behave. */
 let closeOpenSwipe: (() => void) | undefined;
 
+/** What swipe rows lie on when it is not the page, so they can hide their actions behind the same color. */
+export const RowGround = createContext<string | undefined>(undefined);
+
 /**
  * A list row that slides left to show its actions, as in a phone's mail app. Rows should also open
  * the same actions on a long press, since a swipe is hard to find and to do with a screen reader.
  */
-export function SwipeRow({ actions, children }: { actions: readonly SwipeAction[]; children: ReactNode }) {
+export function SwipeRow({
+  actions,
+  children,
+}: {
+  /** Read once a swipe starts, so a long list does not build buttons nobody sees. None leaves the row still. */
+  actions: (() => readonly SwipeAction[]) | undefined;
+  children: ReactNode;
+}) {
   const palette = usePalette();
+  const ground = useContext(RowGround) ?? palette.canvas;
+  const [swiped, setSwiped] = useState(false);
+  const shown = swiped ? (actions?.() ?? []) : [];
   const reduced = useReducedMotion();
   const x = useRef(new Animated.Value(0)).current;
   const offset = useRef(0);
   const width = useRef(0);
-  width.current = actions.length * SWIPE_ACTION_WIDTH;
+  const latest = useRef(actions);
+  latest.current = actions;
   const [open, setOpen] = useState(false);
   const motion = useRef({ reduced });
   motion.current.reduced = reduced;
@@ -1044,8 +1124,12 @@ export function SwipeRow({ actions, children }: { actions: readonly SwipeAction[
 
   const pan = useRef(
     PanResponder.create({
+      onPanResponderGrant: () => {
+        width.current = (latest.current?.().length ?? 0) * SWIPE_ACTION_WIDTH;
+        setSwiped(true);
+      },
       onMoveShouldSetPanResponderCapture: (_event, gesture) =>
-        Math.abs(gesture.dx) > 10 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+        latest.current !== undefined && Math.abs(gesture.dx) > 10 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_event, gesture) => {
         const next = Math.min(0, Math.max(-width.current - 24, offset.current + gesture.dx));
@@ -1067,7 +1151,7 @@ export function SwipeRow({ actions, children }: { actions: readonly SwipeAction[
         importantForAccessibility={open ? "auto" : "no-hide-descendants"}
         accessibilityElementsHidden={!open}
       >
-        {actions.map((action) => {
+        {shown.map((action) => {
           const danger = action.tone === "danger";
           const ink = danger ? palette.dangerInk : palette.text;
           return (
@@ -1101,7 +1185,7 @@ export function SwipeRow({ actions, children }: { actions: readonly SwipeAction[
           );
         })}
       </View>
-      <Animated.View {...pan.panHandlers} style={{ backgroundColor: palette.surface, transform: [{ translateX: x }] }}>
+      <Animated.View {...pan.panHandlers} style={{ backgroundColor: ground, transform: [{ translateX: x }] }}>
         {children}
         {open ? (
           <Pressable
@@ -1189,7 +1273,7 @@ export const styles = StyleSheet.create({
   },
   buttonLarge: { minHeight: 52, paddingHorizontal: space.xl, borderRadius: 26 },
   buttonLabel: { ...type.body, fontWeight: "600" },
-  shimmer: { flexDirection: "row", flexShrink: 1, minWidth: 0, overflow: "hidden" },
+  shimmer: { flexShrink: 1, minWidth: 0 },
   iconButton: {
     width: TAP,
     height: TAP,
@@ -1212,7 +1296,19 @@ export const styles = StyleSheet.create({
     paddingBottom: space.sm,
   },
   headerLeading: { paddingLeft: space.xs, paddingRight: space.xxs },
+  search: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: TAP,
+    paddingLeft: space.md + 2,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  searchInput: { flex: 1, minWidth: 0, minHeight: TAP, ...type.body, lineHeight: undefined, paddingVertical: 0 },
+  searchClear: { width: TAP, height: TAP, alignItems: "center", justifyContent: "center" },
   headerText: { flex: 1, minHeight: TAP, justifyContent: "center", gap: 1, paddingHorizontal: space.xs },
+  headerTextLarge: { paddingHorizontal: 0 },
   headerTitle: { ...type.headline, fontWeight: "600" },
   largeTitle: { ...type.largeTitle, fontWeight: "700", letterSpacing: -0.4 },
   headerActions: { flexDirection: "row", alignItems: "center", gap: space.sm },
@@ -1230,8 +1326,7 @@ export const styles = StyleSheet.create({
   statusDot: { width: 6, height: 6, borderRadius: 3 },
   // Android pads text above and below by default, which sat the word off center in the pill.
   statusLabel: {
-    fontSize: 12,
-    lineHeight: 15,
+    ...type.caption,
     fontWeight: "600",
     includeFontPadding: false,
     textAlignVertical: "center",
@@ -1248,8 +1343,8 @@ export const styles = StyleSheet.create({
   noticeTitle: { ...type.footnote, fontWeight: "600" },
   noticeAction: { flexDirection: "row", marginTop: space.sm },
   field: { gap: space.xs + 2 },
-  fieldLabel: { ...type.meta, fontWeight: "600", paddingHorizontal: space.xs },
-  fieldNote: { ...type.meta, paddingHorizontal: space.xs },
+  fieldLabel: { ...type.meta, fontWeight: "600" },
+  fieldNote: { ...type.meta },
   input: {
     minHeight: 48,
     paddingHorizontal: space.md + 2,
@@ -1258,19 +1353,20 @@ export const styles = StyleSheet.create({
     borderWidth: 1,
     ...type.body,
   },
-  inputMono: { fontFamily: mono, fontSize: 13, lineHeight: 19 },
-  section: { gap: space.sm },
+  inputMono: { fontFamily: mono, ...type.meta },
+  section: { gap: space.xs },
   sectionHead: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.sm,
     minHeight: 28,
-    paddingHorizontal: space.xs,
   },
-  sectionTitle: { flex: 1, ...type.footnote, fontWeight: "600" },
-  sectionFooter: { ...type.meta, paddingHorizontal: space.xs },
-  island: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  sectionTitle: { flex: 1, ...type.meta, fontWeight: "600" },
+  sectionFooter: { ...type.meta, paddingTop: space.xs },
+  bleed: { marginHorizontal: -GUTTER },
+  block: { paddingHorizontal: GUTTER, paddingVertical: space.lg, gap: space.md },
+  blockFirst: { paddingTop: space.xs },
   divider: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
   row: {
     minHeight: 56,

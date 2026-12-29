@@ -11,6 +11,9 @@ it("only gives old desktops a usable token with detailed consent", () => {
     content: "private",
   });
   expect(registrationFor("ios", token, "detailed")).toEqual({ platform: "ios", token, content: "detailed" });
+  const alerts = { needsYou: true, finished: false, failed: true };
+  expect(registrationFor("ios", token, "private", alerts)).toMatchObject({ privateToken: token, alerts });
+  expect(registrationFor("ios", token, "detailed", alerts)).toMatchObject({ token, alerts });
   const clear = { platform: "ios", token: null, content: "off" };
   expect(registrationFor("ios", token, "off")).toEqual(clear);
   expect(registrationFor("ios", null, "detailed")).toEqual(clear);

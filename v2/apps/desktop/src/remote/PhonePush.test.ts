@@ -62,6 +62,7 @@ function fakeStore(devices: StoredDevice[], enabled = true) {
   const list = devices.map((entry) => ({ ...entry }));
   return {
     enabled,
+    otherMachines: true,
     devices: () => list.map((entry) => ({ ...entry })),
     device: (deviceId: string) => list.find((entry) => entry.deviceId === deviceId),
     setPush: vi.fn(async (deviceId: string, push: DevicePush | undefined) => {
@@ -195,6 +196,88 @@ describe("PhonePush", () => {
       await push.settled();
     }
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("leaves out alerts the phone turned off, also when that happens while they wait to be sent", async () => {
+    const alerts = { needsYou: true, finished: false, failed: true };
+    const store = fakeStore([device("quiet", { ...iphone, alerts }), device("all", pixel)]);
+    const { fetch, calls } = fakeFetch();
+    const push = new PhonePush({ store, attentive: () => new Set(), fetch });
+    push.update(projection());
+    push.update(projection({ status: "idle" }));
+    await push.settled();
+    expect(calls.map((call) => call.messages.map((message) => message.to))).toEqual([[pixel.token]]);
+
+    push.update(projection());
+    push.update(projection({ status: "failed" }));
+    await store.setPush("quiet", { ...iphone, alerts: { ...alerts, failed: false } });
+    await push.settled();
+    expect(calls.slice(1).flatMap((call) => call.messages.map((message) => message.to))).toEqual([pixel.token]);
+  });
+
+  describe("other machines", () => {
+    const alerts = { needsYou: true, finished: true, failed: true };
+    const box = (current?: RuntimeProjection, name = "Load test box", id = "box") => ({
+      id,
+      name,
+      projection: current,
+    });
+
+    it("pushes with the machine's name, to phones that can open its chat", async () => {
+      const store = fakeStore([
+        device("new", { ...iphone, alerts }),
+        device("private", { ...iphone, token: "ExponentPushToken[private]", content: "private", alerts }),
+        device("older", { ...iphone, token: "ExponentPushToken[older]" }),
+        device("watching", { ...iphone, token: "ExponentPushToken[watching]", alerts }),
+      ]);
+      const { fetch, calls } = fakeFetch();
+      const push = new PhonePush({ store, attentive: () => new Set(["watching"]), fetch });
+      push.updateMachines([box(projection())]);
+      push.updateMachines([box(projection({ status: "idle" }))]);
+      await push.settled();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.messages).toEqual([
+        expect.objectContaining({
+          to: iphone.token,
+          subtitle: "Finished",
+          body: "On Load test box · Tests pass. Pushed the fix",
+          data: { threadId, machineId: "box", machineName: "Load test box" },
+        }),
+        expect.objectContaining({
+          to: "ExponentPushToken[private]",
+          title: "ZLI",
+          body: "Open ZLI to see the update.",
+        }),
+      ]);
+      expect(JSON.stringify(calls[0]?.messages[1])).not.toContain("Load test box");
+    });
+
+    it("compares each machine with itself, and starts over when one was gone", async () => {
+      const { fetch } = fakeFetch();
+      const store = fakeStore([device("new", { ...iphone, alerts })]);
+      const push = new PhonePush({ store, attentive: () => new Set(), fetch });
+      push.update(projection());
+      push.updateMachines([box(projection({ status: "idle" })), box(undefined, "Studio", "studio")]);
+      push.updateMachines([box(projection({ status: "idle" })), box(projection(), "Studio", "studio")]);
+      push.updateMachines([box(projection({ status: "idle" }))]);
+      push.updateMachines([
+        box(projection({ status: "idle" })),
+        box(projection({ status: "idle" }), "Studio", "studio"),
+      ]);
+      await push.settled();
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("drops what waits to be sent when the person stops sharing other machines", async () => {
+      const { fetch } = fakeFetch();
+      const store = fakeStore([device("new", { ...iphone, alerts })]);
+      const push = new PhonePush({ store, attentive: () => new Set(), fetch });
+      push.updateMachines([box(projection())]);
+      push.updateMachines([box(projection({ status: "idle" }))]);
+      store.otherMachines = false;
+      await push.settled();
+      expect(fetch).not.toHaveBeenCalled();
+    });
   });
 
   it("forgets a token Expo says is no longer registered", async () => {
