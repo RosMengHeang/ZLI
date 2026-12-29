@@ -786,7 +786,11 @@ export function JobCard({
               {task.round ? ` · round ${task.round}` : ""}
             </p>
           ) : null}
-          {task.status !== "ready" && task.status !== "queued" && !question ? (
+          {/* In a group the status and the job are already there, and the line would only repeat them. */}
+          {task.status !== "ready" &&
+          task.status !== "queued" &&
+          !question &&
+          !(showBuddy && (task.status === "working" || task.status === "closed")) ? (
             <p className="job-card-meta">{taskLine(task)}</p>
           ) : null}
         </>

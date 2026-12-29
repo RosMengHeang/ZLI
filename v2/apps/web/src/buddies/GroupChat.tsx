@@ -262,7 +262,7 @@ export function GroupChat({
                 <Icon name="chevronRight" size={14} className="group-work-go" />
               </button>
             ) : line.kind === "job" ? (
-              <div key={line.key} className="buddy-chat-card">
+              <div key={line.key} className="buddy-chat-card" data-task={line.task.taskId}>
                 {renderJob(line.task)}
               </div>
             ) : (

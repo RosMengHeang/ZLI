@@ -14,7 +14,7 @@ import { relativeTime } from "../sessions/sessions.js";
 
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
-import { IconButton } from "../ui/Button.js";
+import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { Menu, type MenuRequest } from "../ui/Menu.js";
 import { buddyStatus, buddyStyle, statusMood, TeamSettingsDialog } from "./BuddiesPane.js";
@@ -142,11 +142,11 @@ export function BuddyList({
       {/* Paused says so where the team is listed, with the way back one click away. */}
       {paused ? (
         <div className="buddy-list-paused" role="status">
-          <Icon name="pause" size={13} />
-          <span>Paused. Nothing new starts.</span>
-          <button type="button" onClick={() => void run({ type: "buddies.resume" })}>
+          <Icon name="pause" size={14} />
+          <span title="Nothing new starts until you resume">Buddies are paused</span>
+          <Button size="xs" onClick={() => void run({ type: "buddies.resume" })}>
             Resume
-          </button>
+          </Button>
         </div>
       ) : null}
       {team.length > 4 ? (

@@ -19,6 +19,17 @@
 
 .group-view { --buddy: var(--zli-accent); }
 
+/* One frame around a job in the group's chat, and a moment of light when the details point at it. */
+.group-view .buddy-chat-card { padding: 0; background: none; box-shadow: none; }
+.group-view .buddy-chat-card .job-card { gap: 10px; padding: 14px 16px; border-radius: 14px; }
+.group-view .buddy-chat-card.is-shown .job-card { animation: group-card-shown 1.6s ease-out; }
+@keyframes group-card-shown { 0%, 40% { outline: 2px solid var(--zli-accent-line); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 2px; } }
+
+/* The window's own buttons lie over the top right corner on Windows and Linux: the details start under them. */
+.group-view .buddy-view-info-inner { padding-top: calc(14px + min(env(titlebar-area-height, 0px), (100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) * 100)); }
+.group-panel-close.btn { display: none; }
+@container buddy-view (max-width: 700px) { .group-panel-close.btn { display: inline-flex; } }
+
 /* Beside the chat: what each member is doing, then what got done. Text and space only; color is for state. */
 .group-panel-head { display: flex; min-height: 40px; flex: 0 0 auto; align-items: center; gap: 4px; }
 .group-panel-head > .group-mark { margin-right: 8px; }
@@ -32,7 +43,7 @@
 .group-doing, .group-panel-section ul { display: flex; flex: 0 0 auto; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .group-doing { gap: 2px; }
 .group-doing-row { display: flex; width: calc(100% + 16px); align-items: flex-start; gap: 10px; margin: 0 -8px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: default; font: inherit; font-size: var(--zli-text-sm); line-height: 1.4; text-align: left; }
-.group-doing-row:hover, button.group-panel-line:hover { background: var(--zli-hover); }
+.group-doing-row:enabled:hover, button.group-panel-line:hover { background: var(--zli-hover); }
 .group-doing-row:focus-visible, button.group-panel-line:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
 .group-doing-text { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .group-doing-top { display: flex; min-width: 0; align-items: baseline; gap: 6px; }
@@ -45,6 +56,8 @@
 /* A question is read whole, up to three lines. */
 .group-doing-row.is-warn .group-doing-line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; }
 .group-doing-row.is-idle .group-doing-line { color: var(--zli-muted); }
+.group-panel-section .group-doing-row { align-items: center; }
+.group-panel-section .group-doing { margin: 0 0 -4px; }
 
 .group-panel-section { flex: 0 0 auto; padding-top: var(--zli-space-3); border-top: 1px solid var(--zli-border); }
 .group-panel-section h4 { margin: 0 0 4px; color: var(--zli-muted); font-size: var(--zli-text-xs); font-weight: 500; }

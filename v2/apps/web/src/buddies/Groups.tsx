@@ -276,6 +276,25 @@ export function GroupPage({
   }, []);
   const members = groupMembers(projection, group);
   const status = groupStatus(projection, group);
+  const show = (taskId: string | undefined) => {
+    const view = viewRef.current;
+    if (!view) return;
+    // Over the chat, the details would hide what they point at.
+    if (view.clientWidth > 0 && view.clientWidth < NARROW_VIEW) setInfo(false);
+    const card = [...view.querySelectorAll<HTMLElement>("[data-task]")].find((entry) => entry.dataset.task === taskId);
+    const calm =
+      typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior = calm ? "auto" : "smooth";
+    if (!card) {
+      view.querySelector(".buddy-chat-end")?.scrollIntoView({ block: "end", behavior });
+      return;
+    }
+    card.scrollIntoView({ block: "center", behavior });
+    card.classList.remove("is-shown");
+    // Read, so the same card lights up again on a second click.
+    void card.offsetWidth;
+    card.classList.add("is-shown");
+  };
   const remove = async () => {
     setBusy(true);
     const ok = await run({ type: "buddies.group.remove", groupId: group.groupId });
@@ -317,6 +336,7 @@ export function GroupPage({
             members={members}
             run={run}
             onSelect={onSelect}
+            onShow={show}
             onEdit={() => setEditing(true)}
             onDelete={() => setRemoving(true)}
             onClose={() => setInfo(false)}

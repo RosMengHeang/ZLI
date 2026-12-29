@@ -36,6 +36,8 @@ type Doing = {
   aside?: string;
   /** The step it is on. */
   step?: string;
+  /** Where a click goes in the group's chat: the job's card, or the end, where a question waits. */
+  goes?: { taskId?: string };
 };
 
 /**
@@ -50,11 +52,11 @@ function doingNow(projection: RuntimeProjection, groupId: string, buddy: BuddyPr
   const goal = (task: TaskProjection) => (here(task) ? firstSentence(task.goal) : "Other work");
 
   const asked = conversationRequests(projection, { groupId }).find((entry) => entry.buddy.buddyId === buddy.buddyId);
-  if (asked) return { tone: "is-warn", line: requestLine(asked.request), aside: "Needs you" };
+  if (asked) return { tone: "is-warn", line: requestLine(asked.request), aside: "Needs you", goes: {} };
   const waiting = pick(needsYou(projection).filter((task) => task.buddyId === buddy.buddyId));
   if (waiting && here(waiting)) {
     const asks = openQuestion(waiting)?.text ?? waiting.needs?.text;
-    return { tone: "is-warn", line: asks?.trim() || goal(waiting), aside: "Needs you" };
+    return { tone: "is-warn", line: asks?.trim() || goal(waiting), aside: "Needs you", goes: waiting };
   }
 
   const busy = pick(own.filter((task) => task.status === "working" || task.status === "preparing"));
@@ -70,6 +72,7 @@ function doingNow(projection: RuntimeProjection, groupId: string, buddy: BuddyPr
       line: goal(busy),
       ...(busy.startedAt ? { aside: duration(now - Date.parse(busy.startedAt)) } : {}),
       step: busy.tries?.length ? `${step} · try ${tryNumber(busy)} of ${MAX_TRIES}` : step,
+      goes: busy,
     };
   }
 
@@ -78,7 +81,7 @@ function doingNow(projection: RuntimeProjection, groupId: string, buddy: BuddyPr
   if (busy) return { tone: "is-working", line: goal(busy) };
   if (status.tone === "is-working") return { tone: "is-working", line: "Answering in chat" };
   const next = pick(own.filter((task) => task.status === "queued"));
-  if (next) return { tone: "", line: goal(next), aside: "Next" };
+  if (next) return { tone: "", line: goal(next), aside: "Next", ...(here(next) ? { goes: next } : {}) };
   return { tone: "is-idle", line: "Free" };
 }
 
@@ -106,19 +109,19 @@ function proofWord(result: TaskResult | undefined): string | undefined {
   }
 }
 
-type Done = { key: string; title: string; by: string; at: string; page?: string };
+type Done = { key: string; title: string; by: string; at: string; buddy: BuddyProjection | undefined; page?: string };
 
 /** What the group finished since midnight, newest first. A job that waits for the person is not done yet. */
 function doneToday(projection: RuntimeProjection, group: BuddyGroup, now: number): Done[] {
   const midnight = new Date(now).setHours(0, 0, 0, 0);
   const today = (at: string | undefined): at is string => at !== undefined && Date.parse(at) >= midnight;
-  const nameOf = (buddyId: string) =>
-    projection.buddies?.find((buddy) => buddy.buddyId === buddyId)?.name ?? "A former member";
+  const buddyOf = (buddyId: string) => projection.buddies?.find((buddy) => buddy.buddyId === buddyId);
   const jobs = (projection.tasks ?? []).flatMap((task): Done[] => {
     const done = task.status === "closed" || task.status === "shipped" || (task.status === "ready" && task.quiet);
     if (!done || task.undone || !today(task.endedAt) || jobGroup(projection, task) !== group.groupId) return [];
-    const by = [nameOf(task.buddyId), proofWord(task.result)].filter(Boolean).join(" · ");
-    return [{ key: task.taskId, title: firstSentence(task.goal), by, at: task.endedAt }];
+    const buddy = buddyOf(task.buddyId);
+    const by = [buddy?.name ?? "A former member", proofWord(task.result)].filter(Boolean).join(" · ");
+    return [{ key: task.taskId, title: firstSentence(task.goal), by, at: task.endedAt, buddy }];
   });
   const work = groupWork(projection, group.groupId).flatMap((goal): Done[] =>
     goal.status === "done" && today(goal.endedAt)
@@ -128,6 +131,7 @@ function doneToday(projection: RuntimeProjection, group: BuddyGroup, now: number
             title: firstSentence(goal.text),
             by: "The group",
             at: goal.endedAt,
+            buddy: buddyOf(goal.buddyId),
             page: teamPageId(goal.goalId),
           },
         ]
@@ -143,6 +147,7 @@ export function GroupPanel({
   members,
   run,
   onSelect,
+  onShow,
   onEdit,
   onDelete,
   onClose,
@@ -152,6 +157,8 @@ export function GroupPanel({
   members: readonly BuddyProjection[];
   run: Run;
   onSelect(pageId: string): void;
+  /** Shows a job's card in the chat, or without one the chat's end. */
+  onShow(taskId: string | undefined): void;
   onEdit(): void;
   onDelete(): void;
   onClose(): void;
@@ -159,7 +166,8 @@ export function GroupPanel({
   const [settings, setSettings] = useState(false);
   const now = useClock(30_000);
   const project = projection.projects.find((entry) => entry.projectId === group.projectId);
-  const close = <IconButton label="Hide details" icon="x" size="sm" onClick={onClose} />;
+  // Beside the chat, the header over the chat folds it. Over the chat it needs its own way out.
+  const close = <IconButton className="group-panel-close" label="Hide details" icon="x" size="sm" onClick={onClose} />;
   if (settings)
     return (
       <>
@@ -206,7 +214,7 @@ export function GroupPanel({
               lead={buddy.buddyId === group.leadId}
               doing={doingNow(projection, group.groupId, buddy, now)}
               projection={projection}
-              onOpen={() => onSelect(buddy.buddyId)}
+              onShow={onShow}
             />
           ))}
         </ul>
@@ -235,26 +243,29 @@ export function GroupPanel({
       {done.length > 0 ? (
         <section className="group-panel-section" aria-label="Done today">
           <h4>Done today</h4>
-          <ul>
-            {done.map(({ key, title, by, page }) => {
-              const line = (
-                <>
-                  <span title={title}>{title}</span>
-                  <small>{by}</small>
-                </>
-              );
-              return (
-                <li key={key}>
-                  {page ? (
-                    <button type="button" className="group-panel-line" onClick={() => onSelect(page)}>
-                      {line}
-                    </button>
-                  ) : (
-                    <div className="group-panel-line">{line}</div>
-                  )}
-                </li>
-              );
-            })}
+          <ul className="group-doing">
+            {done.map(({ key, title, by, buddy, page }) => (
+              <li key={key}>
+                <button
+                  type="button"
+                  className="group-doing-row is-done"
+                  title={title}
+                  onClick={() => (page ? onSelect(page) : onShow(key))}
+                >
+                  {buddy ? (
+                    <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={28} />
+                  ) : null}
+                  <span className="group-doing-text">
+                    <span className="group-doing-line" data-part="line">
+                      {title}
+                    </span>
+                    <span className="group-doing-step" data-part="step">
+                      {by}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
           </ul>
         </section>
       ) : null}
@@ -262,27 +273,27 @@ export function GroupPanel({
   );
 }
 
-/** One member. A click opens its own chat. */
+/** One member. A click shows its job in the chat beside this. */
 function DoingRow({
   buddy,
   lead,
   doing,
   projection,
-  onOpen,
+  onShow,
 }: {
   buddy: BuddyProjection;
   lead: boolean;
   doing: Doing;
   projection: RuntimeProjection;
-  onOpen(): void;
+  onShow(taskId: string | undefined): void;
 }) {
   return (
     <li>
       <button
         type="button"
         className={`group-doing-row ${doing.tone}`}
-        title={`Open ${buddy.name}'s chat`}
-        onClick={onOpen}
+        disabled={!doing.goes}
+        onClick={() => onShow(doing.goes?.taskId)}
       >
         <BuddyAvatar
           buddy={buddy.color}

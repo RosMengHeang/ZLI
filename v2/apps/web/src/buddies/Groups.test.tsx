@@ -288,10 +288,26 @@ describe("Groups", () => {
       ["Buddy b5", "Other work"],
       ["Buddy b6", "Free"],
     ]);
-    await act(async () => rows[1]?.click());
-    expect(onSelect).toHaveBeenLastCalledWith("b3");
-    const done = [...document.querySelectorAll('[aria-label="Done today"] li')].map((entry) => entry.textContent);
-    expect(done).toEqual(["Prices from 3 shopsBuddy b4 · 1 file", "Add the contact pageBuilder · checked"]);
+    // A click goes to the job's card here, never off to the buddy's own chat. With no job here there is nothing to open.
+    const shown: (string | null)[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this.getAttribute("data-task"));
+    };
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    });
+    shown.length = 0;
+    for (const row of rows) await act(async () => row.click());
+    expect(shown).toEqual(["Fix the cart total", "Test the checkout", "Compare three payment providers"]);
+    expect(rows.map((row) => row.disabled)).toEqual([false, false, false, true, true]);
+    const done = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Done today"] button')];
+    expect(done.map(parts)).toEqual([
+      ["Prices from 3 shops", "Buddy b4 · 1 file"],
+      ["Add the contact page", "Builder · checked"],
+    ]);
+    await act(async () => done[0]?.click());
+    expect(shown.at(-1)).toBe("Prices from 3 shops");
+    expect(onSelect).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("secret-step");
     // The chat itself has no row of names over it.
     expect(document.querySelector('[role="log"]')?.textContent).not.toContain("Free");
