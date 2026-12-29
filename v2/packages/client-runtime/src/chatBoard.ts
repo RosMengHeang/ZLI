@@ -7,6 +7,7 @@ import {
   type ReportItem,
   type RuntimeProjection,
   redactSecrets,
+  stoppedSince,
   type ThreadProjection,
   type ThreadRequestProjection,
   WATCH,
@@ -83,9 +84,10 @@ export function chatBoard(state: RuntimeProjection, now: number): BoardRow[] {
       const since = turn && !turn.completedAt ? { since: turn.startedAt } : {};
       return { group: "working", line: steps.get(threadId) ?? "Working", ...since };
     }
-    if (managed?.waiting && managed.step === managedStep(managed, turn))
+    if (managed?.waiting && managed.step === managedStep(managed, threadId, turn))
       return { group: "needs", line: managed.waiting };
-    if (thread.stopRequested || thread.status === "stopped") return { group: "done", line: "Stopped" };
+    if (managed ? stoppedSince(managed, thread, turn) : thread.stopRequested || thread.status === "stopped")
+      return { group: "done", line: "Stopped" };
     if (thread.failedAt || thread.status === "failed")
       return { group: "failed", line: thread.errorMessage ?? "Failed" };
     if (managed)
@@ -154,7 +156,7 @@ export function chatsWaiting(state: Asking): number {
     const thread = state.threads.findLast((entry) => mutedAs(entry) === managed.chat);
     if (!thread || !["idle", "failed", "stopped"].includes(thread.status)) continue;
     const turn = state.turns?.findLast((entry) => entry.threadId === thread.threadId);
-    if (managed.step === managedStep(managed, turn)) waiting.add(thread.threadId);
+    if (managed.step === managedStep(managed, thread.threadId, turn)) waiting.add(thread.threadId);
   }
   return waiting.size;
 }

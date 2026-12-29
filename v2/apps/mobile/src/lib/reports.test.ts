@@ -70,12 +70,14 @@ describe("reportRows", () => {
 
   it("asks before a message goes to another project, once", () => {
     const waiting = item({ kind: "follow", pass: { to: "t2", text: "The endpoint is /v2/users." } });
-    expect(reportRows(state(), message(waiting))[0]?.choices).toEqual(["Send it", "Don't send"]);
+    const [row] = reportRows(state(), message(waiting));
+    expect(row).toMatchObject({ choices: ["Send it", "Don't send"], message: "The endpoint is /v2/users." });
     const pass = { type: "buddy.report.pass", messageId: "m", itemId: "i1" };
     expect(answerCommand(state(), "m", waiting, "Send it")).toEqual({ ...pass, send: true });
     expect(answerCommand(state(), "m", waiting, "Don't send")).toEqual({ ...pass, send: false });
     const sent = { ...waiting, settled: "You sent it" };
-    expect(reportRows(state(), message(sent))[0]?.choices).toEqual([]);
+    expect(reportRows(state(), message(sent))[0]).toMatchObject({ choices: [], settled: "You sent it" });
+    expect(reportRows(state(), message(sent))[0]).not.toHaveProperty("message");
     expect(answerCommand(state(), "m", sent, "Send it")).toBeUndefined();
   });
 });

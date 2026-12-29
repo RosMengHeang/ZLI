@@ -19,6 +19,8 @@ export type ReportRow = {
   /** The chat still exists. */
   canOpen: boolean;
   settled?: string;
+  /** All of the message that waits for the person's yes. */
+  message?: string;
   /** The Primary just got this chat and still has it. */
   takeBack?: true;
 };
@@ -37,6 +39,7 @@ export function reportRows(projection: RuntimeProjection, message: BuddyMessage)
     choices: waitsToSend(item) ? [SEND, "Don't send"] : openQuestion(projection, item) ? (item.choices ?? []) : [],
     canOpen: threads.has(item.threadId),
     ...(item.settled ? { settled: item.settled } : {}),
+    ...(waitsToSend(item) && item.pass ? { message: item.pass.text } : {}),
     ...(has(item) ? { takeBack: true as const } : {}),
   }));
 }

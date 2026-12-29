@@ -205,6 +205,7 @@
 .buddy-report-chat:hover { text-decoration: underline; }
 .buddy-report-chat:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 2px; border-radius: var(--zli-radius-sm); }
 .buddy-report-settled, .buddy-report-more { color: var(--zli-muted); font-size: var(--zli-text-sm); }
+.buddy-report-message { max-height: 240px; margin: var(--zli-space-1-5) 0 0; padding: var(--zli-space-2) var(--zli-space-3); overflow: auto; border-radius: var(--zli-radius-sm); background: var(--zli-raised); font: inherit; overflow-wrap: anywhere; white-space: pre-wrap; }
 .buddy-report-more { padding: 8px 0; border-top: 1px solid var(--zli-border); }
 .buddy-report-choices { display: flex; min-width: 0; flex-wrap: wrap; gap: var(--zli-space-1-5); margin: var(--zli-space-1-5) 0 0; padding: 0; border: 0; }
 

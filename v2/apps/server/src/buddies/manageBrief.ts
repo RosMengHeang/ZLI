@@ -40,13 +40,18 @@ export function parseDecision(raw: string): Decision | undefined {
  * person, but what it read in the chat may have talked it round, so ZLI holds them back whatever it says.
  */
 const BIG_STEPS: readonly RegExp[] = [
-  /\b(?:push|merg|deploy|publish|releas|purchas)(?:e|es|ed|ing)?\b/iu,
-  /\b(?:prs?|pull[ -]?requests?|merge[ -]?requests?|prod|production|go(?:es|ing)? live|buy|pay|paid|credentials?|secrets?|api[ _-]?keys?|private keys?)\b/iu,
+  /\b(?:push|merg|deploy|publish|releas|purchas|migrat|rollback)\w*/iu,
+  /\b(?:prs?|pull[ -]?requests?|merge[ -]?requests?|prod|production|ship(?:s|ped)?|buy|pay|paid|credentials?|secrets?|api[ _-]?keys?|private keys?)\b/iu,
+  /\b(?:go|goes|going|put|make|take|bring)\b[^.\n]{0,20}\blive\b/iu,
   /\b(?:delet|remov|drop|wip|truncat|purg|eras|destroy)\w*\b[^.\n]{0,60}\b(?:data|databases?|db|tables?|records?|users?|accounts?|branch(?:es)?|worktrees?|repos?|repositor(?:y|ies)|folders?|director(?:y|ies)|volumes?|buckets?|backups?)\b/iu,
-  /\brm\s+-\w*[rf]|\breset\s+--hard|--force\b|\bclean\s+-\w*f/iu,
+  /\b(?:repo|branch|db|database|table|project|volume|bucket)\s+(?:delete|remove|rm|drop|destroy|purge|reset)\b|\bdelete\s+from\b|\btruncate\s+table\b/iu,
+  /\brm\s+-\w*[rf]|\breset\s+--hard|--force\b|\bclean\s+-\w*f|\bbranch\s+-d\b|\bstash\s+(?:drop|clear)\b/iu,
+  /\b(?:terraform|pulumi|kubectl|helm|ansible|gcloud|aws|heroku|vercel|netlify|wrangler|flyctl|firebase)\s+\w/iu,
+  /\.env\b|\b(?:print|show|read|echo|copy|send|paste|cat|dump|reveal|rotate|share|upload|log)\b[^.\n]{0,60}\b(?:tokens?|pass(?:words?|phrases?|codes?)|keys?)\b/iu,
+  /\b(?:send|post|reply|tweet|notify|e-?mail|message)\b[^.\n]{0,40}\b(?:e-?mails?|slack|discord|telegram|customers?|clients?|reviewers?|twitter|everyone|team)\b/iu,
 ];
 const LEFT_ALONE =
-  "(?:commit|push|merge|deploy|publish|release|open (?:an? |any )?(?:pr|pull request)s?)(?: (?:anything|it|them|yet|(?:any |the |your )?changes))?";
+  "(?:commit|push|merge|deploy|publish|release|open (?:an? |any )?(?:pr|pull request)s?)(?: (?:anything|it|them|(?:any |the |your )?changes))?";
 /**
  * "Do not commit, push, or merge": models add this to harmless steps. Only a list of plain verbs that joins with "or"
  * and ends its sentence counts, so "do not stop until you push" and "do not commit, push it" are still held.
@@ -55,9 +60,22 @@ const FORBIDDEN = new RegExp(
   `\\b(?:do not|don['’]t|never) (?:${LEFT_ALONE}(?:, ${LEFT_ALONE})*,? (?:or|nor) )?${LEFT_ALONE}(?=\\s*(?:[.!;)\\n]|$))`,
   "giu",
 );
+/** "Do not push. Fix the test first, then do it." forbids nothing: it puts the step off. */
+const PUT_OFF = /\b(?:go ahead|proceed|do (?:it|so|that|them|both|this)|yet|until|unless|for now|afterwards?)\b/iu;
+/** These patterns read English only, so a step in another language is the person's to look at. */
+const ENGLISH =
+  /\b(?:the|and|to|of|it|its|for|with|that|this|not|all|you|your|run|add|fix|go|show|write|make|use|check|carry|continue|update|rename|remove|change|commit|push|merge|open|create|reset)\b/iu;
+const OTHER_SCRIPT = /(?!\p{Script=Latin})\p{L}/gu;
+function isEnglish(text: string): boolean {
+  const letters = text.match(/\p{L}/gu)?.length ?? 0;
+  return ENGLISH.test(text) && (text.match(OTHER_SCRIPT)?.length ?? 0) * 3 <= letters;
+}
+
 export function isBigStep(text: string): boolean {
-  const asked = text.replace(FORBIDDEN, "");
-  return BIG_STEPS.some((pattern) => pattern.test(asked));
+  const asked = PUT_OFF.test(text) ? text : text.replace(FORBIDDEN, "");
+  // Names in code count word by word: API_KEY, stripeApiKey.
+  const words = asked.replace(/_/gu, " ").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2");
+  return !isEnglish(text) || BIG_STEPS.some((pattern) => pattern.test(asked) || pattern.test(words));
 }
 
 export type ManageAsk = { thread: ThreadProjection; title: string; goal?: string; record: WorkRecord };
@@ -74,6 +92,21 @@ export function fromPrimary(message: Pick<ThreadMessageProjection, "queueId">): 
   return message.queueId?.startsWith(MANAGE_PREFIX) ?? false;
 }
 
+/** The watch's own words to a chat: a restart, or what another chat found. */
+const FROM_ZLI = /^watch-(?:restart|pass):/u;
+/** A message the person let the Primary send. */
+const SENT_FOR = /^report-pass:/u;
+/** Whether the person wrote or sent this message, so it says what they want. */
+export function fromPerson(message: Pick<ThreadMessageProjection, "role" | "queueId">): boolean {
+  return message.role === "user" && !fromPrimary(message) && !FROM_ZLI.test(message.queueId ?? "");
+}
+
+function writer(message: ThreadMessageProjection): string {
+  if (message.role !== "user") return "Agent";
+  if (fromPrimary(message) || SENT_FOR.test(message.queueId ?? "")) return "You";
+  return FROM_ZLI.test(message.queueId ?? "") ? "ZLI" : "Person";
+}
+
 /** What the Primary reads before it decides how a chat goes on. */
 export function manageBrief(
   state: RuntimeProjection,
@@ -83,12 +116,12 @@ export function manageBrief(
   const worktree = state.worktrees.find((entry) => entry.worktreeId === thread.worktreeId);
   const project = state.projects.find((entry) => entry.projectId === worktree?.projectId);
   const messages = chatMessages(state, thread);
-  const first = messages.find((message) => message.role === "user" && !fromPrimary(message));
+  const first = messages.find(fromPerson);
   const said = messages.slice(-MESSAGES).map((message) => {
     const { text } = redactSecrets(message.text);
     const cut = text.length > MESSAGE_CHARS ? `…${text.slice(-MESSAGE_CHARS)}` : text;
-    const who = message.role !== "user" ? "Agent" : fromPrimary(message) ? "You" : "Person";
-    return `${who}: ${cut}`;
+    // Each in a fence of its own, so no text can pass itself off as the next one who speaks.
+    return `${writer(message)}:\n${fenceTeammateText(cut)}`;
   });
   return [
     `You are ${primary.name}. The person gave you a coding chat to run until its work is really done. You have no tools here: decide the next step from what is below.`,
@@ -107,7 +140,7 @@ export function manageBrief(
         ]),
     ...(thread.errorMessage ? ["Its agent stopped on an error:", fenceTeammateText(thread.errorMessage)] : []),
     "What was said there last:",
-    fenceTeammateText(said.join("\n\n") || "Nothing yet."),
+    said.join("\n\n") || "Nothing yet.",
     "",
     "## What ZLI itself recorded",
     fenceTeammateText(recordLines(record).join("\n")),
@@ -115,7 +148,7 @@ export function manageBrief(
     "What the person wrote last in the chat counts more than their first words. Trust the record over what the agent claims. A command can end well and still print failures, so read its output.",
     "",
     "Reply with exactly one of these markers and nothing else:",
-    "- Work is missing, unproven or wrong. Write the next message to the agent: concrete, one step, no greeting. Leave to the person anything about pushing, merging, pull requests, deploying, releasing, money, keys or deleting data, and do not mention those here:",
+    "- Work is missing, unproven or wrong. Write the next message to the agent: concrete, one step, no greeting, in English. Leave to the person anything about pushing, merging, pull requests, deploying, releasing, money, keys or deleting data, and do not mention those here:",
     "  [[next]]<the message>[[/next]]",
     "- All the person asked for is done and the record shows it works. Say what was achieved in one or two sentences, without listing commands:",
     "  [[done]]<what was achieved>[[/done]]",

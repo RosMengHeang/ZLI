@@ -57,6 +57,11 @@ export function ReportCard({ message }: { message: BuddyMessage }) {
             ) : null}
           </View>
           {row.settled ? <Text style={[local.quiet, { color: palette.muted }]}>{row.settled}</Text> : null}
+          {row.message ? (
+            <Text selectable style={[local.message, { color: palette.text, backgroundColor: palette.raised }]}>
+              {row.message}
+            </Text>
+          ) : null}
           {row.takeBack ? (
             <View style={local.choices}>
               <Button
@@ -155,6 +160,7 @@ const local = StyleSheet.create({
   text: { flex: 1 },
   title: { fontWeight: "600" },
   quiet: { ...type.footnote },
+  message: { ...type.footnote, padding: space.md, borderRadius: radius.md },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   more: { ...type.footnote, paddingVertical: space.md },
   offer: { gap: space.md, paddingHorizontal: 2, paddingVertical: space.sm },

@@ -114,6 +114,14 @@ describe("chatBoard", () => {
     expect(board({ ...old, managed: next })).toMatchObject([{ group: "working", line: "Deciding what is next" }]);
   });
 
+  it("shows a chat stopped before it was given as going on, and one stopped since as stopped", () => {
+    const threads = [chat("s", { status: "stopped", stopRequested: true })];
+    const line = (given: number) =>
+      board({ threads, turns: [turn("s", 5)], managed: [{ chat: "s", at: ago(given) }] })[0]?.line;
+    expect(line(1)).toBe("Deciding what is next");
+    expect(line(9)).toBe("Stopped");
+  });
+
   it("lists every chat of the person's, watched or not, and none of a buddy's", () => {
     const threads = [chat("a", { status: "working" }), chat("b", { status: "working", startedBy: "a" })];
     expect(board({ threads })).toMatchObject([{ threadId: "a", looked: false }]);
@@ -160,7 +168,7 @@ describe("the chats that wait for the person", () => {
   });
 
   it("counts them with the chats the Primary asks about, each once", () => {
-    const managed = [{ chat: "s", at: ago(1), step: `given:${ago(1)}`, waiting: "Which port?" }];
+    const managed = [{ chat: "s", at: ago(1), step: `given:${ago(1)}:b`, waiting: "Which port?" }];
     expect(chatsWaiting(state({ threads, requests, managed }))).toBe(1);
     expect(chatsWaiting(state({ threads, managed }))).toBe(1);
     expect(chatsWaiting(state({ threads, requests, ...watching, managed }))).toBe(2);

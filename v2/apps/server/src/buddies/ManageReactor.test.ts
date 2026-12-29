@@ -77,6 +77,8 @@ async function setup(...replies: (string | undefined)[]) {
     permissionMode: "supervised",
     shareWorktree: true,
     name: "Login fix",
+    // The app starts every chat under a session, which its later agents keep.
+    sessionId: LOGIN,
   });
   await send(engine, { type: "thread.provider-session", threadId: LOGIN, providerSessionId: "s" });
   // What goes out to the agent is written down as the provider does it.
@@ -239,7 +241,7 @@ describe("ManageReactor", () => {
     expect(await told(engine)).toEqual([]);
     const item = (await lines(engine)).at(-1);
     expect(item).toMatchObject({
-      text: 'needs your yes. Send this to it? "Push the branch."',
+      text: "needs your yes before I send it a message.",
       pass: { to: LOGIN, text: say("Push the branch.") },
     });
     const { buddyMessages = [] } = await engine.projection();
@@ -252,11 +254,90 @@ describe("ManageReactor", () => {
     expect((await texts(engine)).at(-1)).toBe("needs you: Anything else?");
   });
 
+  it("leaves the chat with the person when they do not send the message, and says how it goes on", async () => {
+    const { engine, reactor } = await setup("[[next]]Push the branch.[[/next]]");
+    await work(engine, "1");
+    await give(engine);
+    await reactor.tick();
+    const { buddyMessages = [] } = await engine.projection();
+    const last = buddyMessages.at(-1);
+    const itemId = last?.report?.items[0]?.itemId;
+    await send(engine, { type: "buddy.report.pass", messageId: last?.messageId, itemId, send: false });
+    expect(await managed(engine)).toMatchObject([
+      { step: "turn:1", waiting: "You didn't send its next step. Write in the chat to go on, or take it back." },
+    ]);
+    expect(await told(engine)).toEqual([]);
+  });
+
+  it("runs a chat the person had stopped before they gave it", async () => {
+    const { engine, reactor } = await setup("[[next]]Carry on with the login.[[/next]]");
+    await status(engine, "working");
+    await send(engine, { type: "thread.stop", threadId: LOGIN });
+    await status(engine, "stopped");
+    later(5);
+    await give(engine, "Finish it");
+    await reactor.tick();
+    expect(await told(engine)).toEqual([say("Carry on with the login.")]);
+  });
+
+  it("brings the conversation along when the chat moved to another model, and reads each move once", async () => {
+    const { engine, reactor, briefs } = await setup("[[ask]]Which port?[[/ask]]", "[[next]]Use port 80.[[/next]]");
+    const first = { messageId: stableId("first"), threadId: LOGIN, role: "user", text: "Fix the login on port 8080" };
+    await send(engine, { type: "thread.message", message: first });
+    await work(engine, "1");
+    await give(engine);
+    const { threads } = await engine.projection();
+    const { worktreeId } = threads[0] as { worktreeId: string };
+    const move = async (from: string, name: string) => {
+      later(5);
+      const threadId = stableId(name);
+      const start = { type: "thread.start", threadId, worktreeId, cwd: tmpdir(), provider: "claude-code" };
+      await send(engine, {
+        ...start,
+        permissionMode: "supervised",
+        shareWorktree: true,
+        sessionId: LOGIN,
+        continues: from,
+      });
+      await send(engine, { type: "thread.provider-session", threadId, providerSessionId: name });
+      await send(engine, { type: "thread.status", threadId, status: "idle" });
+      return threadId;
+    };
+    const second = await move(LOGIN, "second");
+    await reactor.tick();
+    await reactor.tick();
+    expect(briefs).toHaveLength(1);
+    const third = await move(second, "third");
+    const seen: { threadId?: string; context?: string | undefined }[] = [];
+    cleanup.push(
+      engine.subscribe(({ event }) => {
+        if (event.type === "thread.send.requested") seen.push(event);
+      }),
+    );
+    await reactor.tick();
+    await reactor.tick();
+    expect(briefs).toHaveLength(2);
+    expect(seen).toMatchObject([{ threadId: third, context: expect.stringContaining("Fix the login on port 8080") }]);
+  });
+
+  it("does not read a step again and again when it cannot be noted", async () => {
+    const { engine, reactor, briefs } = await setup("[[ask]]Which port?[[/ask]]");
+    await work(engine, "1");
+    await give(engine);
+    const dispatch = engine.dispatchPromise.bind(engine);
+    vi.spyOn(engine, "dispatchPromise").mockImplementation((request) =>
+      request.command.type === "buddies.manage.step" ? Promise.reject(new Error("no")) : dispatch(request),
+    );
+    await reactor.tick();
+    await reactor.tick();
+    expect(briefs).toHaveLength(1);
+  });
+
   it("asks after 8 messages without the person, and starts counting again when they write", async () => {
     let step = 0;
     const decide = async () => {
       step += 1;
-      return `[[next]]Step ${step}.[[/next]]`;
+      return `[[next]]Write test ${step}.[[/next]]`;
     };
     const { engine, options } = await setup();
     const reactor = manage(engine, { ...options, decide });
@@ -270,7 +351,7 @@ describe("ManageReactor", () => {
     await send(engine, { type: "thread.queue", threadId: LOGIN, queueId: "mine", text: "Go on" });
     await work(engine, "10");
     await reactor.tick();
-    expect((await told(engine)).at(-1)).toBe(say("Step 9."));
+    expect((await told(engine)).at(-1)).toBe(say("Write test 9."));
   });
 
   it("asks when it would say the same again", async () => {

@@ -1091,7 +1091,15 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       const item = report?.items.find((entry) => entry.itemId === itemId);
       if (!item?.pass || item.settled) throw new DomainError("report_settled", "That message is not waiting any more.");
       const settle = (settled: string) => ({ type: "buddy.report.settled" as const, messageId, itemId, settled });
-      if (!command.send) return [settle("Not sent")];
+      if (!command.send) {
+        // The Primary held its own next step for this yes. Without it the chat waits for the person's words.
+        const held = projection.managed?.find(({ waiting }) => waiting?.toLowerCase() === item.text.toLowerCase());
+        const chat = projection.threads.find((entry) => entry.threadId === item.threadId);
+        const { step } = held && chat && mutedAs(chat) === held.chat ? held : {};
+        if (!held || !step) return [settle("Not sent")];
+        const waiting = "You didn't send its next step. Write in the chat to go on, or take it back.";
+        return [settle("Not sent"), { type: "buddies.manage.stepped" as const, chat: held.chat, step, waiting }];
+      }
       const to = conversationHeadThread(projection.threads, item.pass.to);
       if (!to) throw new DomainError("thread_missing", "That chat no longer exists.");
       const { threadId } = to;

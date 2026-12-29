@@ -1,6 +1,7 @@
 import {
   type CheckRun,
   checkRuns,
+  isCheckCommand,
   oneLine,
   redactSecrets,
   type ThreadActivityProjection,
@@ -18,6 +19,19 @@ export type WorkRecord = {
   proof: "none-needed" | "missing" | "failed" | "passed";
 };
 
+/** Commands that only look at or move files, also when a test's name is in them. */
+const NO_CHECK =
+  /^(?:cd|cat|type|less|more|head|tail|grep|rg|find|ls|dir|tree|wc|diff|echo|printf|rm|mv|cp|mkdir|touch|chmod|sed|awk|git|gh|code|get-content|select-string|get-childitem|remove-item|copy-item|move-item|new-item)\b/iu;
+const SHELL =
+  /^(?:\S*[\\/])?(?:ba|z|da)?sh(?:\.exe)?\s+-\w+\s+["']?|^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?\s+(?:-\w+\s+)+["']?/iu;
+function runsCheck(command: string): boolean {
+  return command
+    .trim()
+    .replace(SHELL, "")
+    .split(/&&|\|\||[;|\n]/u)
+    .some((part) => !NO_CHECK.test(part.trim()) && isCheckCommand(part));
+}
+
 const MAX_CHECKS = 8;
 const LINE_CHARS = 300;
 const OUTPUT_CHARS = 600;
@@ -29,15 +43,18 @@ export function workRecord(
 ): WorkRecord {
   const ordered = [...steps].sort((left, right) => (left.startedAt ?? "").localeCompare(right.startedAt ?? ""));
   const edits = ordered.filter((step) => step.kind === "file-edit" && step.status !== "failed");
-  // Agents change files by command too, which only the saved turns show. Those do not say when in the turn it was.
+  // Agents change files by command too, which only the saved turns show. Those only say in which turn it was.
   const saved = checkpoints.flatMap((checkpoint) => checkpoint.files.map((file) => file.path));
   const files = [...new Set(saved.length > 0 ? saved : edits.flatMap((step) => step.files ?? []))];
   const last = ordered.findLastIndex((step) => edits.includes(step));
-  const since = ordered.slice(last + 1);
+  const changed = checkpoints.findLast((checkpoint) => checkpoint.files.length > 0)?.turnId;
+  const turn = changed === undefined ? -1 : ordered.findIndex((step) => step.turnId === changed);
+  const since = ordered
+    .slice(Math.max(last + 1, turn))
+    .filter((step) => step.kind === "command" && runsCheck(step.command ?? step.title));
   const checks = checkRuns(since, MAX_CHECKS).map((check) => {
     const run = since.findLast(
       (step) =>
-        step.kind === "command" &&
         !step.background &&
         step.status !== "running" &&
         oneLine((step.command ?? step.title).trim(), LINE_CHARS) === check.command,

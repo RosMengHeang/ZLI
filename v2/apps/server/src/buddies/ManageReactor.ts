@@ -1,4 +1,4 @@
-import { conversationThreads } from "@zli-v2/client-runtime";
+import { conversationThreads, handoffTranscript } from "@zli-v2/client-runtime";
 import {
   type BuddyProjection,
   CommandId,
@@ -13,6 +13,7 @@ import {
   type RuntimeProjection,
   redactSecrets,
   reportText,
+  stoppedSince,
   type ThreadActivityProjection,
   type ThreadProjection,
 } from "@zli-v2/contracts";
@@ -22,6 +23,7 @@ import type { Engine } from "../orchestration/Engine.js";
 import {
   chatMessages,
   type Decision,
+  fromPerson,
   fromPrimary,
   isBigStep,
   MANAGE_PREFIX,
@@ -46,6 +48,8 @@ export type ManageReactorOptions = {
   onError?: (error: unknown) => void;
 };
 
+/** Room for the conversation when a chat moved to another agent. */
+const CONTEXT_CHARS = 40_000;
 const CHECK = "Run the tests or checks for this change and show the result.";
 /** Saving that takes longer than this is stuck, and no reason to leave the chat standing. */
 const SAVE_LIMIT_MS = 60_000;
@@ -65,6 +69,8 @@ export class ManageReactor {
   private readonly busy = new Map<string, Promise<void>>();
   /** The day each chat was told to wait for tomorrow. */
   private readonly limited = new Map<string, string>();
+  /** The step of each chat that could not be noted. Reading it again would only cost more. */
+  private readonly stuck = new Map<string, string>();
 
   constructor(
     private readonly engine: Engine,
@@ -113,7 +119,7 @@ export class ManageReactor {
     if (!primary || state.buddySettings?.paused) return;
     await this.greet(state, primary, managed, thread);
     const turn = this.due(state, managed);
-    if (!turn || this.limited.get(managed.chat) === today()) return;
+    if (!turn || this.limited.get(managed.chat) === today() || this.stuck.get(idOf(managed)) === turn.step) return;
 
     const problem = classifyRunError(thread.errorMessage);
     if (problem) {
@@ -160,7 +166,7 @@ export class ManageReactor {
     const thread = managed && headOf(state, managed);
     if (!managed || !thread || !ownChat(thread)) return undefined;
     const { threadId, status } = thread;
-    if (LIVE.has(status) || thread.stopRequested || thread.usageLimit) return undefined;
+    if (LIVE.has(status) || thread.usageLimit) return undefined;
     // It failed since: the watch restarts it once, and tells the person when that does not help.
     if (thread.failedAt && Date.parse(thread.failedAt) > Date.parse(at)) return undefined;
     if (state.queuedMessages?.some((message) => message.threadId === threadId)) return undefined;
@@ -170,11 +176,12 @@ export class ManageReactor {
       return undefined;
     const last = state.turns?.findLast((entry) => entry.threadId === threadId);
     if (last && !last.completedAt) return undefined;
+    if (stoppedSince(managed, thread, last)) return undefined;
     const ended = Date.parse(last?.completedAt ?? "");
     if (this.options.saving?.(threadId) && Date.now() - ended < SAVE_LIMIT_MS) return undefined;
-    const step = managedStep(managed, last);
+    const step = managedStep(managed, threadId, last);
     if (step === managed.step) return undefined;
-    const heard = chatMessages(state, thread).findLast((message) => message.role === "user" && !fromPrimary(message));
+    const heard = chatMessages(state, thread).findLast(fromPerson);
     return { managed, thread, step, heard: heard?.messageId };
   }
 
@@ -231,13 +238,17 @@ export class ManageReactor {
     if (ownMessages(state, turn).some((message) => same(message.text, signed(primary, text))))
       return this.wait(state, primary, turn, `goes in circles. I would tell it again: "${plain(text)}"`);
     if (isBigStep(text))
-      return this.wait(state, primary, turn, `needs your yes. Send this to it? "${plain(text)}"`, {
+      return this.wait(state, primary, turn, "needs your yes before I send it a message.", {
         pass: { to: thread.threadId, text: signed(primary, text) },
       });
     const { threadId } = thread;
     const queueId = `${MANAGE_PREFIX}${stableId(`${idOf(turn.managed)}:${turn.step}`)}`;
     // Noted after it is sent. A crash in between sends it again under the same id, which ZLI takes only once.
-    const sent = await this.dispatch({ type: "thread.queue", threadId, queueId, text: signed(primary, text) }, queueId);
+    const context = soFar(state, thread);
+    const sent = await this.dispatch(
+      { type: "thread.queue", threadId, queueId, text: signed(primary, text), ...(context ? { context } : {}) },
+      queueId,
+    );
     if (!sent) return this.wait(state, primary, turn, "needs you: I couldn't reach it. Open it to start it again.");
     await this.note(turn);
   }
@@ -286,7 +297,7 @@ export class ManageReactor {
   }
 
   private async note({ managed, step }: Turn, waiting?: string): Promise<void> {
-    await this.dispatch(
+    const noted = await this.dispatch(
       {
         type: "buddies.manage.step",
         chat: managed.chat,
@@ -295,6 +306,7 @@ export class ManageReactor {
       },
       `manage-step:${idOf(managed)}:${step}`,
     );
+    if (!noted) this.stuck.set(idOf(managed), step);
   }
 
   /** One line in the Primary's chat. It rings like a follow-up: the person asked to hear how this chat ends. */
@@ -359,10 +371,23 @@ function primaryOf(state: RuntimeProjection): BuddyProjection | undefined {
 /** What the Primary sent the chat in this hand-over since the person last wrote there. */
 function ownMessages(state: RuntimeProjection, { managed, thread }: Turn) {
   const messages = chatMessages(state, thread);
-  const heard = messages.findLastIndex((message) => message.role === "user" && !fromPrimary(message));
+  const heard = messages.findLastIndex(fromPerson);
   return messages
     .slice(heard + 1)
     .filter((message) => fromPrimary(message) && Date.parse(message.createdAt ?? managed.at) >= Date.parse(managed.at));
+}
+
+/** The conversation for an agent that took the chat over and has heard nothing yet, as the person's message brings it. */
+function soFar(state: RuntimeProjection, thread: ThreadProjection): string | undefined {
+  const messages = chatMessages(state, thread);
+  if (messages.some((message) => message.threadId === thread.threadId && message.role === "user")) return undefined;
+  const { text, included } = handoffTranscript(messages, "Earlier agent", CONTEXT_CHARS);
+  if (included === 0) return undefined;
+  return [
+    "You are taking over this chat from another agent. The conversation so far is below, oldest first. Files may have changed since, so check them before you rely on it. Then see to the new message, which follows.",
+    `<earlier-conversation>\n${text}\n</earlier-conversation>`,
+    "The new message:",
+  ].join("\n\n");
 }
 
 function signed(primary: BuddyProjection, text: string): string {

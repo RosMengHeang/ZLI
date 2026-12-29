@@ -142,7 +142,7 @@ describe("ReportCard", () => {
   it("sends a message to another project only on a click, and offers it once", async () => {
     const waiting = item({ kind: "follow", pass: { to: "t2", text: "The endpoint is /v2/users." } });
     const { run, shown } = card([waiting]);
-    await shown;
+    expect((await shown).textContent).toContain("The endpoint is /v2/users.");
     await click("Send it");
     await click("Don't send");
     const pass = { type: "buddy.report.pass", messageId: "m1", itemId: "i1" };

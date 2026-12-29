@@ -119,6 +119,10 @@ function ReportRow({
         </div>
       ) : null}
       {item.pass && !item.settled ? (
+        // All of it: the end of a long message may be the part that needs the yes.
+        <pre className="buddy-report-message">{item.pass.text}</pre>
+      ) : null}
+      {item.pass && !item.settled ? (
         <fieldset className="buddy-report-choices" disabled={busy}>
           <legend className="sr-only">
             {item.pass.to === item.threadId ? `Send this to ${title}` : `Pass on what ${title} found`}

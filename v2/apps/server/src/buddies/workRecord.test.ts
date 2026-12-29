@@ -70,6 +70,32 @@ describe("workRecord", () => {
     expect(workRecord([run("pnpm test"), run("node codemod.js")], [saved(["a.ts"])]).proof).toBe("passed");
   });
 
+  it("does not count a check from a turn before the last one that changed files", () => {
+    const steps = [
+      step("file-edit", { files: ["a.ts"], turnId: "1" }),
+      run("pnpm test", { turnId: "1" }),
+      run("sed -i s/a/b/ b.ts", { turnId: "2" }),
+    ];
+    const second = { ...saved(["b.ts"]), turnId: "2" };
+    expect(workRecord(steps, [saved(["a.ts"]), second]).proof).toBe("missing");
+    expect(workRecord([...steps, run("pnpm test", { turnId: "2" })], [saved(["a.ts"]), second]).proof).toBe("passed");
+  });
+
+  it("takes reading a test, or making a build folder, for no check", () => {
+    for (const command of [
+      "cat src/login.test.ts",
+      "grep -rn login tests/",
+      "cd app && ls test",
+      "mkdir build",
+      "git checkout test",
+      "bash -lc 'cat src/login.test.ts'",
+    ])
+      expect(workRecord([edit("a.ts"), run(command)], []).proof, command).toBe("missing");
+    expect(workRecord([edit("a.ts"), run("grep x tests/", { status: "failed" })], []).proof).toBe("missing");
+    for (const command of ["cd app && pnpm test", "bash -lc 'pnpm test | tail -5'", "git status; pnpm lint"])
+      expect(workRecord([edit("a.ts"), run(command)], []).proof, command).toBe("passed");
+  });
+
   it("says the proof in a few words", () => {
     const record = workRecord([edit("a.ts", "b.ts"), run("pnpm test"), run("pnpm lint")], [saved(["a.ts", "b.ts"])]);
     expect(proofLine(record)).toBe("pnpm test and pnpm lint passed, 2 files changed.");
