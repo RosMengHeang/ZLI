@@ -22,8 +22,8 @@ import {
   BrowserWaitForNetworkIdleInput,
   FreePortsInput,
   LOCAL_MACHINE_ID,
-  MoveArrival,
   MobileTestInput,
+  MoveArrival,
   type OpenInApp,
   OpenInRequest,
   RpcRequest,
@@ -41,6 +41,7 @@ import {
   ipcMain,
   nativeTheme,
   net,
+  powerSaveBlocker,
   protocol,
   safeStorage,
   screen,
@@ -78,6 +79,7 @@ import { freePorts, type PreviewViewLike, RunPreviews, type RunPreviewsHost } fr
 import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
+import { KeepAwake } from "./keepAwake.js";
 import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
 import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
@@ -97,8 +99,8 @@ import { RemoteMachine } from "./machines/RemoteMachine.js";
 import { MachinePreviewPages } from "./machines/sandbox/MachinePreviewPages.js";
 import { RemotePreviews } from "./machines/sandbox/RemotePreviews.js";
 import { SandboxKeeper } from "./machines/sandbox/SandboxKeeper.js";
-import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
 import { SandboxSetupStore } from "./machines/sandbox/SandboxSetupStore.js";
+import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
 import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
@@ -249,6 +251,7 @@ let mobileTestOps: Record<string, MobileDevTestOp> = {};
 let popOuts: PopOutWindows | undefined;
 let mainWindow: BrowserWindow | undefined;
 let tray: TrayController | undefined;
+const keepAwake = new KeepAwake(powerSaveBlocker);
 let notifier: AgentNotifier | undefined;
 let mobileAccess: { stop(): Promise<void> } | undefined;
 let peerHost: PeerHostManager | undefined;
@@ -725,7 +728,11 @@ async function main(): Promise<void> {
   setTimeout(() => {
     if (quitController.exiting) return;
     tray?.update(runtime?.projection());
-    runtimeFeed.subscribe((projection) => tray?.update(projection));
+    keepAwake.update(runtime?.projection());
+    runtimeFeed.subscribe((projection) => {
+      tray?.update(projection);
+      keepAwake.update(projection);
+    });
     // Packaged macOS builds take the dock icon from the bundle. A development launch shows Electron's until here.
     const dockIcon = process.platform === "darwin" && !app.isPackaged ? appIcon("icon.png") : undefined;
     if (dockIcon) app.dock?.setIcon(dockIcon);
@@ -1630,6 +1637,7 @@ if (firstInstance) {
 
 app.on("will-quit", () => {
   tray?.destroy();
+  keepAwake.dispose();
   browserControl?.stop();
 });
 
