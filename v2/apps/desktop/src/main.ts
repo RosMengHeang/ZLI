@@ -1373,7 +1373,7 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
   });
   ipcMain.handle("zli:browser:create", async (_event, input: unknown) => {
     if (!browserManager) throw new Error("Browser is not ready.");
-    return browserManager.create(input);
+    return browserManager.create(input, { untilLoaded: false });
   });
   ipcMain.handle("zli:browser:close", (_event, input: unknown) =>
     browserManager?.close(BrowserTabIdInput.parse(input).browserTabId),

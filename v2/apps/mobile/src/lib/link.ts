@@ -97,6 +97,8 @@ export type LinkSnapshot = {
   /** Features the connected desktop advertised in gateway.ready. */
   readonly capabilities: {
     readonly browser: boolean;
+    /** The desktop waits for this phone to say it read each browser frame. */
+    readonly browserPacing: boolean;
     readonly previewTunnel: boolean;
     /** It starts and keeps best-of runs for a phone. */
     readonly runs: boolean;
@@ -199,7 +201,15 @@ export class RemoteLink {
       generation: 0,
       pairing: options.pairing,
       route: undefined,
-      capabilities: { browser: false, previewTunnel: false, runs: false, scratch: false, files: false, prompts: false },
+      capabilities: {
+        browser: false,
+        browserPacing: false,
+        previewTunnel: false,
+        runs: false,
+        scratch: false,
+        files: false,
+        prompts: false,
+      },
     };
   }
 
@@ -740,6 +750,7 @@ export class RemoteLink {
       route,
       capabilities: {
         browser: machineId === undefined && session.ready.browser === true,
+        browserPacing: machineId === undefined && session.ready.browserPacing === true,
         previewTunnel: machineId === undefined && session.ready.previewTunnel === true,
         runs: machineId === undefined && session.ready.runs === true,
         scratch: machineId === undefined && session.ready.scratch === true,

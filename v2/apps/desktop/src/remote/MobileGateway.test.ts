@@ -9,6 +9,7 @@ import type {
   PhoneRunAction,
   PhoneRunGroup,
 } from "@zli-v2/contracts";
+import { BrowserTabId } from "@zli-v2/contracts";
 import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import {
   type CreateWebSocket,
@@ -28,6 +29,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ClientOptions, type RawData, WebSocketServer, WebSocket as WsSocket } from "ws";
 import { DeviceManager } from "../mobile/DeviceManager.js";
 import { FakeDriver } from "../mobile/FakeDriver.js";
+import { BrowserStreamHost } from "./BrowserStreamHost.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import {
   MobileGateway,
@@ -762,6 +764,50 @@ describe("MobileGateway", () => {
     expect((await hello).type).toBe("hello");
     expect(closedEarly).toBe(false);
     expect(received.filter((message) => (message as { type: string }).type.startsWith("gateway."))).toEqual([]);
+    session.transport.close();
+  });
+
+  it("sends a paced phone its next browser frame only once it says it read the last ones", async () => {
+    const browserTabId = BrowserTabId.parse("11111111-1111-4111-8111-111111111111");
+    let paint: ((data: string) => void) | undefined;
+    const browser = new BrowserStreamHost(() => ({
+      list: () => [],
+      subscribe: () => () => undefined,
+      create: () => Promise.reject(new Error("not used")),
+      close: () => undefined,
+      navigate: () => Promise.reject(new Error("not used")),
+      back: () => undefined,
+      forward: () => undefined,
+      reload: () => undefined,
+      stop: () => undefined,
+      cdpFor: () => ({
+        send: async () => ({}),
+        onMessage: (listener) => {
+          paint = (data) => listener("Page.screencastFrame", { data, sessionId: 1 });
+          return () => undefined;
+        },
+      }),
+    }));
+    await restartGateway({ browser });
+    const { session } = await pairPhone();
+    expect(session.ready).toMatchObject({ browser: true, browserPacing: true });
+    const seen: string[] = [];
+    session.transport.onControl?.((message) => {
+      if (message.type === "gateway.browser.frame") seen.push(message.data);
+    });
+    session.transport.send({ type: "gateway.browser.subscribe", browserTabId, paced: true });
+    await until(() => paint !== undefined);
+    paint?.("one");
+    await until(() => seen.length === 1);
+    paint?.("two");
+    await until(() => seen.length === 2);
+    paint?.("three");
+    paint?.("four");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(seen).toEqual(["one", "two"]);
+    session.transport.send({ type: "gateway.browser.received", browserTabId });
+    await until(() => seen.length === 3);
+    expect(seen).toEqual(["one", "two", "four"]);
     session.transport.close();
   });
 

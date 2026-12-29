@@ -87,6 +87,11 @@ export type BrowserManagerOptions = {
   readonly parking?: TabParkingOptions;
 };
 
+const historyOf = (contents: BrowserWebContentsLike) => ({
+  canGoBack: contents.canGoBack(),
+  canGoForward: contents.canGoForward(),
+});
+
 type ProjectionPatch = { [Key in keyof BrowserTabProjectionValue]?: BrowserTabProjectionValue[Key] | undefined };
 
 type ManagedTab = {
@@ -157,7 +162,8 @@ export class BrowserManager {
     await this.#parking?.wake(browserTabId, this.#require(browserTabId));
   }
 
-  async create(input: unknown): Promise<BrowserTabProjectionValue> {
+  /** With `untilLoaded: false` the tab comes back while its page still loads, so it can be shown right away. */
+  async create(input: unknown, options: { untilLoaded?: boolean } = {}): Promise<BrowserTabProjectionValue> {
     const parsed = BrowserTabCreateInput.parse(input);
     assertBrowserUrl(parsed.url);
     const browserTabId = parsed.browserTabId ?? BrowserTabId.parse(randomUUID());
@@ -208,12 +214,26 @@ export class BrowserManager {
     }
     // A failed page load (for example a dev server that is not running yet) must not orphan the
     // view: the tab stays registered and reports the failure through its projection.
-    await this.#load(browserTabId, tab, parsed.url);
+    const loaded = this.#firstLoad(browserTabId, tab, parsed.url);
+    if (options.untilLoaded === false) {
+      this.#publish(tab.projection);
+      loaded.catch((cause: unknown) => {
+        if (this.#tabs.get(browserTabId) !== tab) return;
+        const reason = cause instanceof Error ? cause.message : "the page could not be opened";
+        this.#replace(browserTabId, { status: "crashed", loadError: describeLoadFailure(reason, parsed.url) });
+      });
+      return tab.projection;
+    }
+    await loaded;
+    return tab.projection;
+  }
+
+  async #firstLoad(browserTabId: string, tab: ManagedTab, url: string): Promise<void> {
+    await this.#load(browserTabId, tab, url);
     // CDP domain enables hang on a view that has no renderer yet, so automation starts after the
     // first load; later navigations are then recorded from their first request.
     if (this.#tabs.get(browserTabId) === tab) await this.#startAutomation(tab);
     if (this.#tabs.get(browserTabId) === tab) this.#publish(tab.projection);
-    return tab.projection;
   }
 
   list(worktreeId?: string): BrowserTabProjectionValue[] {
@@ -477,6 +497,7 @@ export class BrowserManager {
         status: "idle",
         url: safeCurrentUrl(contents, tab.projection.url),
         title: safeTitle(contents, tab.projection.title),
+        ...historyOf(contents),
       });
     });
     contents.on("page-title-updated", (_event, title) => {
@@ -495,7 +516,11 @@ export class BrowserManager {
       // Another site brings its own icon; until it names one, the tab shows none.
       const sameSite = tab.faviconOrigin !== undefined && originOf(url) === tab.faviconOrigin;
       if (!sameSite) tab.faviconOrigin = undefined;
-      this.#replace(browserTabId, { url, ...(sameSite ? {} : { favicon: undefined }) });
+      this.#replace(browserTabId, { url, ...historyOf(contents), ...(sameSite ? {} : { favicon: undefined }) });
+    });
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+      if (isMainFrame !== true || typeof url !== "string" || !isAllowedBrowserNavigation(url)) return;
+      this.#replace(browserTabId, { url, ...historyOf(contents) });
     });
     contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
       if (isMainFrame !== true || code === ABORTED_ERROR_CODE) return;

@@ -19,6 +19,7 @@ import {
 } from "./MobileDriver.js";
 import {
   encodeInjectKeycode,
+  encodeInjectScroll,
   encodeInjectText,
   encodeInjectTouch,
   encodeRotateDevice,
@@ -368,6 +369,9 @@ export class DeviceManager {
         case "touch":
           await this.#stillsRelease(device, driver, stream, input);
           return;
+        case "scroll":
+          // The panel only sends wheel notches while scrcpy is live; one that lands as it closes has no target.
+          return;
         case "text":
           await driver.type(device, input.text);
           return;
@@ -709,6 +713,16 @@ export function scrcpyMessagesFor(input: MobilePanelInput, frame: { width: numbe
         }),
       ];
     }
+    case "scroll":
+      return [
+        encodeInjectScroll({
+          position: { x: input.x, y: input.y, width: frame.width, height: frame.height },
+          // Android counts up as positive, the opposite of a web page's wheel.
+          hscroll: input.dx,
+          vscroll: -input.dy,
+          buttons: 0,
+        }),
+      ];
     case "text":
       return [encodeInjectText(input.text)];
     case "button": {

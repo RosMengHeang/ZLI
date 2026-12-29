@@ -30,11 +30,10 @@ type ViewerSubscription = {
 type ActiveScreencast = {
   readonly cdp: CdpClientLike;
   readonly viewers: Map<number, ViewerSubscription>;
-  readonly unsubscribeCdp: () => void;
+  unsubscribeCdp: () => void;
   seq: number;
   width: number;
   height: number;
-  lastFrameAt: number;
 };
 
 const DEFAULT_PROFILE_ID = "00000000-0000-4000-8000-000000000000";
@@ -43,21 +42,40 @@ const DEFAULT_HEIGHT = 1400;
 const DEFAULT_QUALITY = 70;
 const MIN_FRAME_INTERVAL_MS = 45;
 
+/** One frame being shown and one on its way: enough to keep the picture moving without a queue building up. */
+const MAX_FRAMES_ON_THE_WAY = 2;
+
 /**
- * Sends frames as fast as one phone takes them. While its connection is behind only the newest frame is kept, and it
- * goes out once there is room, so the phone ends on what the page looks like even when nothing repaints after it.
+ * Sends frames as fast as one phone takes them. While it is behind only the newest frame is kept, and it goes out once
+ * there is room, so the phone ends on what the page looks like even when nothing repaints after it.
+ *
+ * A phone reads its socket long before it has decrypted and drawn what came in, so an empty socket here does not mean
+ * the phone has kept up. A paced phone says when it has read a frame, and only that makes room for the next.
  */
 class FrameSender {
   #newest: BrowserFrame | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
+  #sentAt = Number.NEGATIVE_INFINITY;
+  #onTheWay = 0;
 
   constructor(
     private readonly send: BrowserViewerSink,
     private readonly congested: () => boolean,
+    private readonly paced: boolean,
   ) {}
+
+  /** True once this phone was given any frame, so an older still picture must not replace it. */
+  get started(): boolean {
+    return this.#newest !== undefined || this.#sentAt !== Number.NEGATIVE_INFINITY;
+  }
 
   push(frame: BrowserFrame): void {
     this.#newest = frame;
+    if (!this.#retry) this.#flush();
+  }
+
+  received(): void {
+    this.#onTheWay = Math.max(0, this.#onTheWay - 1);
     if (!this.#retry) this.#flush();
   }
 
@@ -70,12 +88,17 @@ class FrameSender {
   #flush(): void {
     this.#retry = undefined;
     if (!this.#newest) return;
-    if (this.congested()) {
-      this.#retry = setTimeout(() => this.#flush(), MIN_FRAME_INTERVAL_MS);
+    // The phone's next answer flushes again, so this needs no timer.
+    if (this.paced && this.#onTheWay >= MAX_FRAMES_ON_THE_WAY) return;
+    const wait = this.congested() ? MIN_FRAME_INTERVAL_MS : this.#sentAt + MIN_FRAME_INTERVAL_MS - Date.now();
+    if (wait > 0) {
+      this.#retry = setTimeout(() => this.#flush(), wait);
       return;
     }
     const frame = this.#newest;
     this.#newest = undefined;
+    this.#sentAt = Date.now();
+    this.#onTheWay += 1;
     this.send(frame);
   }
 }
@@ -204,11 +227,15 @@ export class BrowserStreamHost {
         subscribedTabs.add(browserTabId);
         await this.#attachViewer(browserTabId, cdp, {
           id: viewerId,
-          frames: new FrameSender(send, congested),
+          frames: new FrameSender(send, congested, opts?.paced ?? false),
           maxWidth: opts?.maxWidth ?? DEFAULT_WIDTH,
           maxHeight: opts?.maxHeight ?? DEFAULT_HEIGHT,
           quality: opts?.quality ?? DEFAULT_QUALITY,
         });
+      },
+
+      received: (browserTabId) => {
+        this.#casts.get(browserTabId)?.viewers.get(viewerId)?.frames.received();
       },
 
       unsubscribe: (browserTabId) => {
@@ -255,9 +282,8 @@ export class BrowserStreamHost {
         seq: 0,
         width: viewer.maxWidth,
         height: viewer.maxHeight,
-        lastFrameAt: 0,
       };
-      const unsubscribeCdp = cdp.onMessage((method, params) => {
+      created.unsubscribeCdp = cdp.onMessage((method, params) => {
         if (method !== "Page.screencastFrame") return;
         const payload = params as {
           data?: string;
@@ -268,9 +294,6 @@ export class BrowserStreamHost {
           void cdp.send("Page.screencastFrameAck", { sessionId: payload.sessionId }).catch(() => undefined);
         }
         if (typeof payload.data !== "string" || payload.data.length === 0) return;
-        const now = Date.now();
-        if (now - created.lastFrameAt < MIN_FRAME_INTERVAL_MS) return;
-        created.lastFrameAt = now;
         const width = Math.max(1, Math.round(payload.metadata?.deviceWidth ?? created.width));
         const height = Math.max(1, Math.round(payload.metadata?.deviceHeight ?? created.height));
         created.width = width;
@@ -288,7 +311,7 @@ export class BrowserStreamHost {
           });
         }
       });
-      cast = { ...created, unsubscribeCdp };
+      cast = created;
       this.#casts.set(browserTabId, cast);
       await cdp.send("Page.enable").catch(() => undefined);
       await cdp
@@ -309,7 +332,7 @@ export class BrowserStreamHost {
     void captureInitialFrame(cdp, viewer.quality)
       .then((still) => {
         const current = this.#casts.get(browserTabId);
-        if (!still || current?.viewers.get(viewer.id) !== viewer) return;
+        if (!still || current?.viewers.get(viewer.id) !== viewer || viewer.frames.started) return;
         const seq = ++current.seq;
         viewer.frames.push({
           type: "gateway.browser.frame",
@@ -348,8 +371,10 @@ export type BrowserStreamSession = {
   nav(browserTabId: BrowserTabId, action: "back" | "forward" | "reload" | "stop"): Promise<void>;
   subscribe(
     browserTabId: BrowserTabId,
-    opts?: { maxWidth?: number; maxHeight?: number; quality?: number },
+    opts?: { maxWidth?: number; maxHeight?: number; quality?: number; paced?: boolean },
   ): Promise<void>;
+  /** A paced phone read one frame. */
+  received(browserTabId: BrowserTabId): void;
   unsubscribe(browserTabId: BrowserTabId): void;
   input(browserTabId: BrowserTabId, event: BrowserInputEvent): Promise<void>;
   dispose(): void;

@@ -1,5 +1,5 @@
 import { browserViewportForPreset } from "@zli-v2/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { BrowserAutomation } from "./BrowserAutomation.js";
 import {
@@ -298,6 +298,55 @@ describe("BrowserManager", () => {
     manager.close(tab.browserTabId);
     expect(removed).toEqual([views[0]]);
     expect(manager.list(worktreeId)).toHaveLength(0);
+  });
+
+  it("hands back a tab at once when asked not to wait for its page", async () => {
+    const published: string[] = [];
+    let finish: (() => void) | undefined;
+    const manager = new BrowserManager(
+      {
+        create: () => {
+          const view = createFakeView("about:blank");
+          view.webContents.loadURL = () =>
+            new Promise<void>((resolve) => {
+              finish = resolve;
+            });
+          return view;
+        },
+      },
+      { addChildView: () => undefined, removeChildView: () => undefined },
+      { onProjection: (tab) => published.push(tab.status) },
+    );
+
+    const tab = await manager.create({ worktreeId, profileId, url: "http://127.0.0.1:5173/" }, { untilLoaded: false });
+
+    expect(tab.status).toBe("loading");
+    expect(published).toEqual(["loading"]);
+    await manager.activate(tab.browserTabId);
+    finish?.();
+    await vi.waitFor(() => expect(published.length).toBeGreaterThan(1));
+  });
+
+  it("reports in-page navigation and whether there is a page to go back or forward to", async () => {
+    const view = createFakeView("http://127.0.0.1:5173/");
+    const manager = new BrowserManager(
+      { create: () => view },
+      { addChildView: () => undefined, removeChildView: () => undefined },
+    );
+    const tab = await manager.create({ worktreeId, profileId, url: "http://127.0.0.1:5173/" });
+    view.emit("did-navigate", {}, "http://127.0.0.1:5173/");
+    expect(manager.list(worktreeId)[0]).toMatchObject({ canGoBack: false, canGoForward: false });
+
+    view.webContents.canGoBack = () => true;
+    view.emit("did-navigate-in-page", {}, "http://127.0.0.1:5173/settings", true);
+    expect(manager.list(worktreeId)[0]).toMatchObject({
+      browserTabId: tab.browserTabId,
+      url: "http://127.0.0.1:5173/settings",
+      canGoBack: true,
+      canGoForward: false,
+    });
+    view.emit("did-navigate-in-page", {}, "http://127.0.0.1:5173/frame", false);
+    expect(manager.list(worktreeId)[0]?.url).toBe("http://127.0.0.1:5173/settings");
   });
 
   it("ignores superseded loads and clears a load error once navigation succeeds", async () => {

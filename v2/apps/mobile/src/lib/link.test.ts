@@ -927,6 +927,7 @@ describe("RemoteLink machines", () => {
     expect(pushRegistration).not.toHaveBeenCalled();
     expect(link.getSnapshot().capabilities).toEqual({
       browser: false,
+      browserPacing: false,
       previewTunnel: false,
       runs: false,
       scratch: false,

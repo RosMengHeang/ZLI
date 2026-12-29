@@ -594,6 +594,18 @@ describe("device manager", () => {
       ).toEqual([encodeInjectKeycode(KeyAction.down, keycode), encodeInjectKeycode(KeyAction.up, keycode)]);
   });
 
+  it("encodes a wheel notch with Android's direction", () => {
+    const [message] = scrcpyMessagesFor(
+      { deviceId: pixel.deviceId, type: "scroll", x: 10, y: 20, dx: 0, dy: 8 },
+      { width: 720, height: 1600 },
+    );
+    expect(message?.readUInt8(0)).toBe(3);
+    expect(message?.readInt32BE(1)).toBe(10);
+    expect(message?.readInt32BE(5)).toBe(20);
+    expect(message?.readInt16BE(13)).toBe(0);
+    expect(message?.readInt16BE(15)).toBe(-0x4000);
+  });
+
   it("encodes a touch in the stream's frame size", () => {
     const [message] = scrcpyMessagesFor(
       { deviceId: pixel.deviceId, type: "touch", action: "down", x: 10, y: 20 },

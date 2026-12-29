@@ -346,7 +346,11 @@ export const ClientControl = z.discriminatedUnion("type", [
     maxWidth: z.number().int().min(200).max(1920).optional(),
     maxHeight: z.number().int().min(200).max(1920).optional(),
     quality: z.number().int().min(20).max(95).optional(),
+    /** The phone answers every frame with gateway.browser.received, so the desktop sends no faster than it can show them. */
+    paced: z.boolean().optional(),
   }),
+  /** The phone has read one frame of a paced stream. Only sent to a desktop whose gateway.ready says browserPacing. */
+  z.object({ type: z.literal("gateway.browser.received"), browserTabId: BrowserTabId }),
   /** Stops streaming frames for a desktop browser tab. */
   z.object({ type: z.literal("gateway.browser.unsubscribe"), browserTabId: BrowserTabId }),
   /** Forwards a pointer, scroll, or keyboard event to a desktop browser tab. */
@@ -446,6 +450,8 @@ export const ServerControl = z.discriminatedUnion("type", [
     devices: z.boolean().optional(),
     /** The gateway supports gateway.browser.* tab listing, control, and CDP screencast streaming. */
     browser: z.boolean().optional(),
+    /** The gateway takes gateway.browser.received. Without it a phone must not send one: older desktops hang up. */
+    browserPacing: z.boolean().optional(),
     /** The gateway supports gateway.tunnel.* and loopback preview tunneling is enabled on this host. */
     previewTunnel: z.boolean().optional(),
     /**

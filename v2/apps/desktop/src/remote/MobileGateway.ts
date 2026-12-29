@@ -788,6 +788,7 @@ export class MobileGateway {
                 slim: true,
                 ...(options.devices?.() ? { devices: true } : {}),
                 browser: options.browser !== undefined,
+                browserPacing: options.browser !== undefined,
                 previewTunnel: options.store.previewTunnel,
                 relay: options.relayRoute?.() ?? null,
               };
@@ -960,7 +961,11 @@ export class MobileGateway {
               ...(control.data.maxWidth !== undefined ? { maxWidth: control.data.maxWidth } : {}),
               ...(control.data.maxHeight !== undefined ? { maxHeight: control.data.maxHeight } : {}),
               ...(control.data.quality !== undefined ? { quality: control.data.quality } : {}),
+              ...(control.data.paced ? { paced: true } : {}),
             });
+            return;
+          case "gateway.browser.received":
+            browserSession?.received(control.data.browserTabId);
             return;
           case "gateway.browser.unsubscribe":
             browserSession?.unsubscribe(control.data.browserTabId);

@@ -82,8 +82,12 @@ describe("BrowserStreamHost", () => {
       metadata: { deviceWidth: 800, deviceHeight: 600 },
     });
 
-    expect(messagesA.some((m) => m.type === "gateway.browser.frame" && m.data === "LIVE_FRAME_1")).toBe(true);
-    expect(messagesB.some((m) => m.type === "gateway.browser.frame" && m.data === "LIVE_FRAME_1")).toBe(true);
+    const showsLive = (messages: ServerControl[]) =>
+      messages.some((m) => m.type === "gateway.browser.frame" && m.data === "LIVE_FRAME_1");
+    await vi.waitFor(() => {
+      expect(showsLive(messagesA)).toBe(true);
+      expect(showsLive(messagesB)).toBe(true);
+    });
     expect(fakeCdp.sent.some((c) => c.method === "Page.screencastFrameAck")).toBe(true);
 
     viewerA.dispose();
@@ -136,6 +140,88 @@ describe("BrowserStreamHost", () => {
       expect(slow).toEqual(["one", "four"]);
       fastViewer.dispose();
       expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends the last frame of a burst, which nothing repaints after", async () => {
+    vi.useFakeTimers();
+    try {
+      const fakeCdp = makeFakeCdp();
+      const host = new BrowserStreamHost(() => makeBackend(sampleTab, fakeCdp.cdp));
+      const seen: Array<{ data: string; seq: number }> = [];
+      const viewer = host.createSession((message) => {
+        if (message.type === "gateway.browser.frame") seen.push({ data: message.data, seq: message.seq });
+      });
+      await viewer.subscribe(tabId);
+      await vi.advanceTimersByTimeAsync(50);
+      for (const data of ["one", "two", "three"]) {
+        fakeCdp.emit("Page.screencastFrame", { data, sessionId: 1 });
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(seen.map((frame) => frame.data)).toEqual(["STILL_JPEG_BASE64", "one", "three"]);
+      const order = seen.map((frame) => frame.seq);
+      expect(order).toEqual([...new Set(order)].sort((left, right) => left - right));
+      viewer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** Ten seconds of a moving page on a phone that needs 100 ms a frame: how old the picture is, and what waits. */
+  async function watchOnSlowPhone(paced: boolean) {
+    const fakeCdp = makeFakeCdp();
+    const host = new BrowserStreamHost(() => makeBackend(sampleTab, fakeCdp.cdp));
+    const waiting: string[] = [];
+    let reading = false;
+    let shown = "";
+    let oldest = 0;
+    let shownCount = 0;
+    const read = () => {
+      const data = waiting[0];
+      if (reading || data === undefined) return;
+      reading = true;
+      setTimeout(() => {
+        waiting.shift();
+        reading = false;
+        shown = data;
+        shownCount += 1;
+        if (data !== "STILL_JPEG_BASE64") oldest = Math.max(oldest, Date.now() - Number(data));
+        if (paced) viewer.received(tabId);
+        read();
+      }, 100);
+    };
+    const viewer = host.createSession((message) => {
+      if (message.type !== "gateway.browser.frame") return;
+      waiting.push(message.data);
+      read();
+    });
+    await viewer.subscribe(tabId, { paced });
+    let last = "";
+    for (let elapsed = 0; elapsed < 10_000; elapsed += 16) {
+      last = String(Date.now());
+      fakeCdp.emit("Page.screencastFrame", { data: last, sessionId: 1 });
+      await vi.advanceTimersByTimeAsync(16);
+    }
+    const stillWaiting = waiting.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    viewer.dispose();
+    return { oldest, stillWaiting, shownCount, endsOnLast: shown === last };
+  }
+
+  it("keeps a slow phone on the newest picture when it says what it has read", async () => {
+    vi.useFakeTimers();
+    try {
+      const unpaced = await watchOnSlowPhone(false);
+      const paced = await watchOnSlowPhone(true);
+      expect(paced.stillWaiting).toBeLessThanOrEqual(2);
+      expect(paced.oldest).toBeLessThanOrEqual(250);
+      expect(paced.shownCount).toBeGreaterThan(95);
+      expect(paced.endsOnLast).toBe(true);
+      expect(unpaced.oldest).toBeGreaterThan(paced.oldest * 10);
+      expect(unpaced.endsOnLast).toBe(true);
     } finally {
       vi.useRealTimers();
     }

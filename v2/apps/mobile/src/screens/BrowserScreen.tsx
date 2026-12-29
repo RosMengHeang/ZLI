@@ -69,6 +69,7 @@ export function BrowserScreen({
 
   const online = snapshot.state.kind === "online";
   const browserSupported = snapshot.capabilities.browser;
+  const paced = snapshot.capabilities.browserPacing;
   const tunnelSupported = snapshot.capabilities.previewTunnel;
 
   const activeTab = useMemo(() => tabs.find((t) => t.browserTabId === selectedTabId) ?? tabs[0], [tabs, selectedTabId]);
@@ -90,6 +91,8 @@ export function BrowserScreen({
         return;
       }
       if (message.type === "gateway.browser.frame") {
+        // Said for every frame, also one from a tab just left, or the desktop would wait for it.
+        if (paced) link.sendControl({ type: "gateway.browser.received", browserTabId: message.browserTabId });
         if (message.browserTabId === selectedRef.current) {
           setError(undefined);
           setFrame({ data: message.data, width: message.width, height: message.height });
@@ -103,7 +106,7 @@ export function BrowserScreen({
       }
     });
     return unsub;
-  }, [link]);
+  }, [link, paced]);
 
   // Request tab list whenever we connect (or reconnect).
   useEffect(() => {
@@ -131,6 +134,7 @@ export function BrowserScreen({
       maxWidth: Math.min(1280, Math.max(360, Math.round(stageRef.current.width * 2))),
       maxHeight: Math.min(1920, Math.max(480, Math.round(stageRef.current.height * 2))),
       quality: 70,
+      paced: true,
     });
     return () => {
       link.sendControl({ type: "gateway.browser.unsubscribe", browserTabId: tabId });
@@ -169,8 +173,9 @@ export function BrowserScreen({
           if (!tabId) return;
           const dy = gesture.dy - lastDragY.current;
           if (Math.abs(gesture.dy) > 8 || Math.abs(gesture.dx) > 8) movedDuringTouch.current = true;
-          lastDragY.current = gesture.dy;
+          // Small steps add up until they are worth sending, so a slow drag scrolls too.
           if (Math.abs(dy) < 2) return;
+          lastDragY.current = gesture.dy;
           const pt = toRemotePoint(evt.nativeEvent.locationX, evt.nativeEvent.locationY);
           if (!pt) return;
           link.sendControl({
