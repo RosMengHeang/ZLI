@@ -432,6 +432,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
           status: command.status,
           ...(command.needs ? { needs: command.needs } : {}),
           ...(command.nudged ? { nudged: true as const } : {}),
+          ...(command.fresh ? { fresh: true as const } : {}),
         },
       ];
     }

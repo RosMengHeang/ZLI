@@ -66,10 +66,9 @@ export function checkedMove(task: Job, decision: Decision | undefined, record: W
   const { kind, text } = decision ?? { kind: "done" as const, text: task.finished?.summary ?? "Finished." };
   if (kind === "ask") return { kind, text: text.slice(0, 2_000) };
   if (kind === "next") return sendOn(task, text);
+  // Some checks cannot pass here, so one still failing after the order does not hold the job. Its result says so.
   const order = home ? undefined : checkOrder(record);
   if (order && !given(task, order) && !worn(task)) return { kind: "next", text: order };
-  const failed = home ? undefined : failedCheck(record);
-  if (failed) return { kind: "stuck", text: `Its last check still fails: ${short(failed)}` };
   return { kind, text };
 }
 

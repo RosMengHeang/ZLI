@@ -1084,6 +1084,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     status: TaskStatus,
     needs: TaskProjection.shape.needs,
     nudged: z.literal(true).optional(),
+    /** The person went on with it in its own chat, so its tries start again. */
+    fresh: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("task.question.ask"),
@@ -1301,6 +1303,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
     status: TaskStatus,
     needs: TaskProjection.shape.needs,
     nudged: z.literal(true).optional(),
+    fresh: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("task.question.asked"),
@@ -2018,6 +2021,12 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
         if (event.needs) next.needs = event.needs;
         else delete next.needs;
         if (event.nudged) next.nudged = true;
+        if (event.fresh) {
+          delete next.finished;
+          delete next.nudged;
+          delete next.tries;
+          next.questions = task.questions.map((question) => ({ answer: "Answered in its chat.", ...question }));
+        }
         if (ended(event.status)) next.endedAt = at;
         return next;
       });

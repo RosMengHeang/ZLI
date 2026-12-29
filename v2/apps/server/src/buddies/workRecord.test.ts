@@ -96,6 +96,82 @@ describe("workRecord", () => {
       expect(workRecord([edit("a.ts"), run(command)], []).proof, command).toBe("passed");
   });
 
+  it("takes a command that only names a check for no check", () => {
+    for (const command of [
+      "pnpm add -D vitest",
+      "npm install --save-dev jest",
+      "pip install pytest",
+      "npx playwright install",
+      "npx tsc --version",
+      "pnpm test --help",
+      "which vitest",
+      "curl http://localhost:3000/test",
+      "taskkill /IM vitest.exe",
+      "pkill -f vitest",
+      "test -f dist/main.js",
+      "[ -f tests/a.ts ]",
+      'node -e "test()"',
+      'echo "done && pnpm test"',
+      "cat > run.sh <<'EOF'\npnpm test\nEOF",
+      "pnpm --filter test-app start",
+    ])
+      expect(workRecord([edit("a.ts"), run(command)], []).proof, command).toBe("missing");
+  });
+
+  it("knows a check by the program or script that runs", () => {
+    for (const command of [
+      "npm test",
+      "npm run test:unit -- --run",
+      "pnpm --filter web test",
+      "pnpm -r build",
+      "pnpm -w test",
+      "yarn workspace web test",
+      "deno task test",
+      "corepack pnpm test",
+      "npx prettier --check .",
+      "cargo fmt --check",
+      "cmake --build out",
+      "bazel test //...",
+      "yarn lint",
+      "npx vitest run a.test.ts",
+      "pnpm exec tsc -b",
+      "CI=1 npx --yes biome check .",
+      "python -m pytest -v",
+      "uv run pytest",
+      "node --test",
+      "node scripts/check.mjs",
+      "./scripts/run-tests.sh",
+      "./gradlew clean build",
+      "cargo test",
+      "cargo clippy",
+      "go test ./...",
+      "make test",
+      "dotnet build",
+      "bundle exec rspec",
+      "timeout 60 pnpm test",
+      ".\\node_modules\\.bin\\vitest.cmd run",
+      '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "pnpm test"',
+      "cmd /c npm test",
+      "pnpm test 2>&1",
+    ])
+      expect(workRecord([edit("a.ts"), run(command)], []).proof, command).toBe("passed");
+  });
+
+  it("does not take a check left running with & for one that passed", () => {
+    const proof = (detail: string) => workRecord([edit("a.ts"), run("pnpm test & sleep 1", { detail })], []).proof;
+    expect(proof("")).toBe("missing");
+    expect(proof("12 passed")).toBe("passed");
+    expect(workRecord([edit("a.ts"), run("pnpm test &", { detail: "" })], []).proof).toBe("missing");
+  });
+
+  it("hides a secret in the command of a check", () => {
+    const { checks } = workRecord([edit("a.ts"), run("API_KEY=hunter2hunter2 pnpm test")], []);
+    expect(checks).toHaveLength(1);
+    expect(JSON.stringify(checks)).not.toContain("hunter2");
+    const failed = run("DB_PASSWORD=hunter2hunter2 pnpm test", { status: "failed", detail: "password=hunter2hunter2" });
+    expect(JSON.stringify(workRecord([edit("a.ts"), failed], []).checks)).not.toContain("hunter2");
+  });
+
   it("goes by what a check printed when the shell reports on another command", () => {
     const proof = (command: string, detail: string) => workRecord([edit("a.ts"), run(command, { detail })], []).proof;
     const hidden = "cat package.json; node --test 2>&1 | tail -20; echo done; grep -c help CONTACT.md";

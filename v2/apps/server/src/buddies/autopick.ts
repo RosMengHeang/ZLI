@@ -32,9 +32,10 @@ const KIND_WORDS: ReadonlyArray<[JobKind, RegExp]> = [
 
 /** A goal that asks for a review first of all. "Open a pull request for review" ends a job that changes files. */
 const REVIEW =
-  /^\W*((please|can you|could you)\s+)?((do|give|run)\s.*\breview|review|look over|check (the|my) (pr|diff|change))/iu;
+  /^\W*((please|can you|could you)\s+)?((do|give|run)\s+((?!(then|and|for|to|before|after)\b)[\w'’-]+\s+){0,5}review\b(?!\s+(page|screen|form|section|button|list|component)\b)|review|look over|check (the|my) (pr|diff|change))/iu;
 /** A review that changes files as well cannot run read-only. */
-const CHANGES = /\b(fix|add|update|remove|implement|refactor|rename)\b/iu;
+const CHANGES =
+  /\b(fix|add|update|remove|implement|refactor|rename)\b|[,.;:!]\s*(make|write|improve|change|create|commit)\b|\b(and|then|to)\s+(also\s+)?(make|write|improve|change|create|commit)\b/iu;
 
 const RISKY =
   /\b(auth|login|password|token|secret|payment|billing|migration|schema|database|security|ci config|deploy)\b/iu;

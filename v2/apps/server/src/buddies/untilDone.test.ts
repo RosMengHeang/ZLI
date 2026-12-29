@@ -94,10 +94,9 @@ describe("checkedMove", () => {
     expect(checkedMove(job(), done, EDITED, false)).toEqual(next(CHECK_ORDER));
     expect(checkedMove({ ...finished(), tries: tries(CHECK_ORDER) }, done, EDITED, false)).toEqual(done);
     const order = "The last check failed: pnpm test. Fix that and run it again.";
-    expect(checkedMove({ ...finished(), tries: tries(order) }, done, FAILED, false)).toEqual({
-      kind: "stuck",
-      text: "Its last check still fails: pnpm test",
-    });
+    expect(checkedMove(finished(), done, FAILED, false)).toEqual(next(order));
+    // It had its chance, and some checks cannot pass here. The result says that it still fails.
+    expect(checkedMove({ ...finished(), tries: tries(order) }, done, FAILED, false)).toEqual(done);
   });
 
   it("stops after 8 tries and when it would repeat itself", () => {

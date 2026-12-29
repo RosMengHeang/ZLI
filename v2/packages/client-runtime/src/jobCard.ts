@@ -59,8 +59,10 @@ export function proofLine(result: TaskResult): string | undefined {
     case "shown":
       if (result.files > 0) return `Shown: ${counted(result.files, "file")}`;
       return `Shown: ${result.screenshots.length > 0 ? counted(result.screenshots.length, "screenshot") : "a link"}`;
-    case "unchecked":
-      return "Finished, not checked";
+    case "unchecked": {
+      const failed = result.ran?.findLast((entry) => !entry.passed);
+      return failed ? `Finished, but ${firstSentence(failed.command, 80)} fails` : "Finished, not checked";
+    }
     default:
       return undefined;
   }

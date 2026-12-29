@@ -1,12 +1,13 @@
 import {
   type CheckRun,
   checkRuns,
-  isCheckCommand,
   oneLine,
   redactSecrets,
   type ThreadActivityProjection,
   type ThreadCheckpoint,
 } from "@zli-v2/contracts";
+
+import { checkPassed, runsCheck, shortCommand } from "./checkCommand.js";
 
 /** What ZLI itself saw a chat do, for telling whether its work is really done. */
 export type WorkRecord = {
@@ -18,38 +19,6 @@ export type WorkRecord = {
   /** Whether a check passed after the last edit. A chat that changed nothing needs none. */
   proof: "none-needed" | "missing" | "failed" | "passed";
 };
-
-/** Commands that only look at or move files, also when a test's name is in them. */
-const NO_CHECK =
-  /^(?:cd|cat|type|less|more|head|tail|grep|rg|find|ls|dir|tree|wc|diff|echo|printf|rm|mv|cp|mkdir|touch|chmod|sed|awk|git|gh|code|get-content|select-string|get-childitem|remove-item|copy-item|move-item|new-item)\b/iu;
-const SHELL =
-  /^(?:\S*[\\/])?(?:ba|z|da)?sh(?:\.exe)?\s+-\w+\s+["']?|^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?\s+(?:-\w+\s+)+["']?/iu;
-function runsCheck(command: string): boolean {
-  return command
-    .trim()
-    .replace(SHELL, "")
-    .split(/&&|\|\||[;|\n]/u)
-    .some((part) => !NO_CHECK.test(part.trim()) && isCheckCommand(part));
-}
-
-const PRINTED_FAILURE =
-  /\b[1-9]\d*\s+(?:failed|failing|failures?)\b|\bfail(?:ed|ures?|s)?:?\s+[1-9]\d*\b|\bfound [1-9]\d* errors?\b|\b[1-9]\d* problems?\b|^\s*(?:not ok|FAIL|FAILED)\b|\berror TS\d+|\bELIFECYCLE\b|npm ERR!/imu;
-const PRINTED_PASS = /\b[1-9]\d*\s+(?:passed|passing)\b|\bpass(?:ed)?:?\s+[1-9]\d*\b|^\s*ok\b/imu;
-
-/**
- * Whether a run the shell called a success really shows its check passed. In "pnpm test | tail; echo done" the shell
- * only says how the last command went, so there what the check printed decides, and undefined means it cannot be told.
- */
-function checkPassed(command: string, printed: string): boolean | undefined {
-  // Only what is joined with && to the last command has its failure reported.
-  const parts = command
-    .trim()
-    .replace(SHELL, "")
-    .split(/\|\||[;|\n]/u);
-  const reported = runsCheck(parts.pop() ?? "");
-  if (parts.some(runsCheck) && PRINTED_FAILURE.test(printed)) return false;
-  return reported || PRINTED_PASS.test(printed) || undefined;
-}
 
 const MAX_CHECKS = 8;
 const LINE_CHARS = 300;
@@ -81,7 +50,14 @@ export function workRecord(
     const passed = check.passed && checkPassed(run?.command ?? run?.title ?? "", run?.detail ?? "");
     if (passed === undefined) return [];
     const output = redactSecrets(run?.detail ?? "").text.trim();
-    return [{ ...check, passed, ...(output ? { output: output.slice(-OUTPUT_CHARS) } : {}) }];
+    return [
+      {
+        command: redactSecrets(check.command).text,
+        passed,
+        ...(check.detail ? { detail: redactSecrets(check.detail).text } : {}),
+        ...(output ? { output: output.slice(-OUTPUT_CHARS) } : {}),
+      },
+    ];
   });
   const proof =
     files.length === 0 && edits.length === 0
@@ -93,13 +69,6 @@ export function workRecord(
           : "failed";
   const sum = (key: "additions" | "deletions") => checkpoints.reduce((total, entry) => total + entry[key], 0);
   return { files, added: sum("additions"), removed: sum("deletions"), checks, proof };
-}
-
-/** The check itself, without the folder it ran in, what ran around it, or what caught its output. */
-export function shortCommand(command: string): string {
-  const line = command.replace(/^cd (?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*/u, "");
-  const own = line.split(/[;\n]/u).findLast(runsCheck)?.trim() ?? line;
-  return own.split(/\s+(?:\d?>|\|(?!\|))/u)[0]?.trim() || command;
 }
 
 /** "pnpm test passed, 4 files changed." Empty when there is nothing to show. */

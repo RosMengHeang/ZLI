@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Database } from "../db/Database.js";
 import { parkableThreads } from "../db/StepParking.js";
 import { Engine } from "../orchestration/Engine.js";
+import { CONTINUE_PROMPT } from "../providers/ProviderReactor.js";
 import { budgetReserved, stableId, TaskReactor, type TaskReactorOptions } from "./TaskReactor.js";
 
 const environment: EnvironmentDescriptor = {
@@ -1450,12 +1451,184 @@ describe("a job that runs until it is done", () => {
   });
 
   it("needs the person when nobody knows when the limit resets, or it did not go on after", async () => {
-    for (const resetsAt of [undefined, inHours(-1)]) {
-      const { engine, turn, job, chat } = await start([]);
+    for (const resetsAt of [undefined, inHours(1)]) {
+      let ahead = 0;
+      const { engine, turn, job, chat } = await start([], { now: () => new Date(Date.now() + ahead) });
       await turn("1", [], undefined, false);
+      await send(engine, {
+        type: "thread.provider-session",
+        threadId: chat(),
+        providerSessionId: "s",
+      } as RuntimeCommand);
+      // An hour past the reset, in a ZLI that was open all along.
+      ahead = resetsAt ? 2 * 3_600_000 : 0;
       await send(engine, { type: "thread.status", threadId: chat(), ...limited(resetsAt) } as RuntimeCommand);
       expect(await job()).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
     }
+  });
+
+  it("gives a chat time to go on when its limit reset while ZLI was closed", async () => {
+    const { engine, reactor, turn, job, chat } = await start([]);
+    await turn("1", [], undefined, false);
+    await send(engine, { type: "thread.provider-session", threadId: chat(), providerSessionId: "s" } as RuntimeCommand);
+    const until = inHours(3);
+    await send(engine, { type: "thread.status", threadId: chat(), ...limited(until) } as RuntimeCommand);
+    expect(await job()).toMatchObject({ waitsUntil: until });
+    reactor.stop();
+    let ahead = 5 * 3_600_000;
+    const again = new TaskReactor(engine, {
+      providers: async () => [],
+      now: () => new Date(Date.now() + ahead),
+      decide: async () => undefined,
+    });
+    cleanup.push(() => again.stop());
+    const later = async () => {
+      await send(engine, { type: "buddies.jobs.set", keepAwake: ahead % 2 === 0 });
+      await again.waitForIdle();
+      return (await engine.projection()).tasks?.find((entry) => entry.taskId === "t1");
+    };
+    expect(await later()).toMatchObject({ status: "working" });
+    ahead += 11 * 60_000 + 1;
+    expect(await later()).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
+  });
+
+  /** ZLI starts again: every chat loses its live agent and is marked stopped, though nobody stopped it. */
+  const restart = async (engine: Engine, threadId: string) => {
+    await send(engine, { type: "thread.provider-session", threadId, providerSessionId: "s" } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "stopped" } as RuntimeCommand);
+  };
+
+  it("goes on when ZLI closed while the job was between two turns", async () => {
+    const { engine, turn, job, chat } = await start(["[[next]]Add a test.[[/next]]"]);
+    await send(engine, { type: "buddies.pause" });
+    await turn("1");
+    await restart(engine, chat());
+    expect(await job()).toMatchObject({ status: "working" });
+    await send(engine, { type: "buddies.resume" });
+    expect(await job()).toMatchObject({ status: "working", tries: [{ note: "Add a test." }] });
+  });
+
+  it("goes on when ZLI closed in the first turn, before its agent said a word", async () => {
+    const { engine, job, chat, asked } = await start(["[[next]]Start with the form.[[/next]]"]);
+    await job();
+    const threadId = (await job())?.threadId as string;
+    for (const { queueId } of (await engine.projection()).queuedMessages ?? [])
+      await send(engine, { type: "thread.queue.remove", threadId, queueId } as RuntimeCommand);
+    await send(engine, {
+      type: "thread.message",
+      message: { messageId: "brief", threadId, role: "user", text: "Fix the login", queueId: "buddy:t1:brief:x" },
+    } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "working", providerTurnId: "1" } as RuntimeCommand);
+    await restart(engine, chat() || threadId);
+    expect(await job()).toMatchObject({ status: "working", tries: [{ note: "Start with the form." }] });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("wakes a stopped chat for a message that was already on its way", async () => {
+    const { engine, turn, job, chat, seen } = await start(["[[next]]Add a test.[[/next]]"]);
+    await send(engine, { type: "buddies.pause" });
+    await turn("1");
+    await send(engine, { type: "thread.status", threadId: chat(), status: "working" } as RuntimeCommand);
+    await send(engine, {
+      type: "thread.queue",
+      threadId: chat(),
+      queueId: "buddy:t1:go:x",
+      text: "Go on",
+    } as RuntimeCommand);
+    await restart(engine, chat());
+    expect(await job()).toMatchObject({ status: "working" });
+    expect(seen).toContain("thread.resume.requested");
+  });
+
+  it("stays stopped when the person stopped its chat", async () => {
+    const { engine, turn, job, chat } = await start(["[[next]]Add a test.[[/next]]"]);
+    await turn("1", [], undefined, false);
+    await send(engine, { type: "thread.stop", threadId: chat() } as RuntimeCommand);
+    await restart(engine, chat());
+    expect(await job()).toMatchObject({ status: "stopped" });
+  });
+
+  it("goes on when the person writes in the chat of a job that waits for them", async () => {
+    const write = async (engine: Engine, threadId: string, queueId: string, text = "Use 8080.") => {
+      // A person never writes in the very millisecond the job stopped.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await send(engine, {
+        type: "thread.message",
+        message: { messageId: `said-${queueId}`, threadId, role: "user", text, queueId },
+      } as RuntimeCommand);
+      await send(engine, {
+        type: "thread.status",
+        threadId,
+        status: "working",
+        providerTurnId: queueId,
+      } as RuntimeCommand);
+    };
+    const asks = await start(["[[ask]]Which port?[[/ask]]", "[[done]]Done.[[/done]]"]);
+    expect(await asks.turn("1")).toMatchObject({ status: "needs_you", needs: { kind: "question" } });
+    // A teammate's report starts a turn too, and answers nothing.
+    await write(asks.engine, asks.chat(), "buddy:t1:report:x");
+    expect(await asks.job()).toMatchObject({ status: "needs_you" });
+    // ZLI picks up a turn it was closed in with words of its own.
+    await write(asks.engine, asks.chat(), "resumed", CONTINUE_PROMPT);
+    expect(await asks.job()).toMatchObject({ status: "needs_you" });
+    await write(asks.engine, asks.chat(), "typed");
+    const freed = await asks.job();
+    expect(freed).toMatchObject({ status: "working" });
+    expect(freed?.questions.every((question) => question.answer)).toBe(true);
+
+    const stuck = await start(["[[next]]Add a test.[[/next]]", "[[next]]Add a test.[[/next]]"]);
+    await stuck.turn("1");
+    expect(await stuck.turn("2")).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
+    await write(stuck.engine, stuck.chat(), "typed");
+    expect(await stuck.job()).toMatchObject({ status: "working" });
+    expect(await stuck.job()).not.toHaveProperty("tries");
+  });
+
+  it("ends with a check that cannot pass once the reader takes the work as done", async () => {
+    const { turn } = await start(["[[done]]Fixed. That test failed before too.[[/done]]"]);
+    await turn("1", [EDIT, check(false)], "Fixed it.");
+    expect(await turn("2", [check(false)], "Fixed. The test was broken before.")).toMatchObject({
+      status: "ready",
+      result: { proof: "unchecked", ran: [{ command: "pnpm test", passed: false }] },
+    });
+  });
+
+  it("waits for a teammate's part that has not started, and lets it start beside the job", async () => {
+    const { engine, projectId, turn, settle, asked } = await start(["[[done]]Done.[[/done]]"]);
+    await send(engine, { type: "buddy.update", buddyId: "b2", changes: { maxActiveJobs: 1 } } as RuntimeCommand);
+    const assign = (taskId: string, buddyId: string, extra: object = {}) =>
+      send(engine, {
+        type: "task.assign",
+        task: { taskId, buddyId, projectId, kind: "job", goal: taskId, origin: { kind: "primary" }, ...extra },
+      } as RuntimeCommand);
+    await assign("busy", "b2");
+    await settle();
+    await assign("part", "b2", { parentTaskId: "t1" });
+    const status = async (taskId: string) => (await settle()).tasks?.find((entry) => entry.taskId === taskId)?.status;
+    expect(await status("part")).toBe("queued");
+    expect(await turn("1")).toMatchObject({ status: "working" });
+    expect(asked).toEqual([]);
+  });
+
+  it("lets a part start when only jobs that wait for a part fill its buddy's places", async () => {
+    const { engine, projectId, turn, settle } = await start(["[[done]]Done.[[/done]]"]);
+    await send(engine, { type: "buddy.update", buddyId: "b1", changes: { maxActiveJobs: 1 } } as RuntimeCommand);
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "part",
+        buddyId: "b1",
+        projectId,
+        kind: "job",
+        goal: "Write the docs",
+        origin: { kind: "primary" },
+        parentTaskId: "t1",
+      },
+    } as RuntimeCommand);
+    const status = async () => (await settle()).tasks?.find((entry) => entry.taskId === "part")?.status;
+    expect(await status()).toBe("queued");
+    await turn("1");
+    expect(await status()).toBe("preparing");
   });
 
   it("stops at the job budget, and gives it as much again on Keep going", async () => {

@@ -50,6 +50,8 @@ describe("jobCard", () => {
     expect(detail({ proof: "shown", screenshots: ["a.png", "b.png"] })).toBe("Shown: 2 screenshots");
     expect(detail({ proof: "shown" })).toBe("Shown: a link");
     expect(detail({ proof: "unchecked" })).toBe("Finished, not checked");
+    const failed = [{ command: "pnpm test", passed: false }];
+    expect(detail({ proof: "unchecked", ran: failed })).toBe("Finished, but pnpm test fails");
     // Finished before ZLI kept proof, so there is nothing to say about it.
     expect(detail({})).toBeUndefined();
   });
