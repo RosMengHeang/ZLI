@@ -193,7 +193,7 @@ export class CloudMachineManager {
     if (asleep) sandbox = await this.#wake(client, apiKey, cloud.remoteId, sandbox);
 
     let next: RemoteMachineConfig = { ...config, cloud: { ...cloud, state: sandbox.state } };
-    const needsAccess = asleep || options.renew === true || !this.#accessIsValid(config);
+    const needsAccess = asleep || options.renew === true || !this.#accessIsValid(config) || hasMoved(config, sandbox);
     if (needsAccess) {
       const access = await this.#issueAccess(client, apiKey, cloud.remoteId, config.host, cloud.accessId);
       next = {
@@ -358,7 +358,9 @@ export class CloudMachineManager {
     if (access.certificate) await this.options.zliSsh.writeCertificate(host, access.certificate);
     if (access.usernameIsSecret) await this.options.zliSsh.writeLoginName(host, access.username);
     if (access.knownHostsLine) {
-      await this.options.zliSsh.addKnownHostsLine(this.options.zliKnownHostsPath, access.knownHostsLine);
+      await this.options.zliSsh.addKnownHostsLine(this.options.zliKnownHostsPath, access.knownHostsLine, {
+        replace: access.hostKeyReplaces,
+      });
     }
     if (!access.tunnel) return access;
     const at = { hostName: "127.0.0.1", port: await this.#tunnels.open(host, access.tunnel) };
@@ -557,6 +559,13 @@ function directTarget(provider: CloudProviderId, access: CloudSshAccess): SshDir
     hostName: access.host,
     port: access.port,
   });
+}
+
+/** True when the provider now runs the sandbox at another address than the saved one, as after a resume elsewhere. */
+function hasMoved({ direct }: RemoteMachineConfig, { sshHost, sshPort }: CloudSandboxInfo): boolean {
+  return Boolean(
+    direct && sshHost && (direct.hostName !== sshHost || (sshPort !== undefined && direct.port !== sshPort)),
+  );
 }
 
 export function cloudHostAlias(provider: CloudProviderId, remoteId: string): SshHostAlias {

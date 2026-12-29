@@ -28,4 +28,17 @@ describe("ssh transport", () => {
     expect(received).toEqual(messages);
     expect(child.killed).toBe(true);
   });
+
+  it("reports a link that ends while a message is being written as closed, and not as a crash", async () => {
+    const child = fakeChild();
+    const opened = openSshTransport({ spawn: () => child, onEnd: () => undefined });
+    child.output.write(PREFACE);
+    const { transport } = await opened;
+    const closed = new Promise<void>((resolve) => transport.onClose(resolve));
+    transport.send({ text: "half of a package" });
+    child.input.destroy(new Error("write EOF"));
+    await new Promise((resolve) => setImmediate(resolve));
+    child.exit(255);
+    await closed;
+  });
 });

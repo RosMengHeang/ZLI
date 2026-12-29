@@ -41,13 +41,10 @@ type BoatSandboxRaw = {
   state?: string;
   status?: string;
   type?: string;
-  vcpus?: number;
-  memoryGb?: number;
-  diskGb?: number;
-  sshEndpoint?: string;
-  sshHost?: string;
-  sshPort?: number;
-  sshUser?: string;
+  vcpu?: number;
+  memoryGB?: number;
+  ip?: string | null;
+  sshEndpoint?: string | null;
   createdAt?: string;
 };
 
@@ -81,16 +78,8 @@ export class BoatProvider implements CloudProviderClient {
   }
 
   async getUsage(apiKey: string): Promise<CloudProviderUsage> {
-    const [limits, sandboxes] = await Promise.all([
-      this.#request<{ plan?: string; concurrentSandboxes?: number; maxConcurrent?: number }>(apiKey, "GET", "/limits"),
-      this.listSandboxes(apiKey),
-    ]);
-    const limit = positiveInt(limits.concurrentSandboxes ?? limits.maxConcurrent);
-    return {
-      machines: sandboxes.length,
-      ...(limit ? { limit } : {}),
-      ...(typeof limits.plan === "string" && limits.plan ? { planName: limits.plan } : {}),
-    };
+    // No limit here: Boat's counts only running sandboxes, and reading it needs a key with account access.
+    return { machines: (await this.listSandboxes(apiKey)).length };
   }
 
   async listSandboxes(apiKey: string): Promise<CloudSandboxInfo[]> {
@@ -214,7 +203,7 @@ export class BoatProvider implements CloudProviderClient {
       host,
       port,
       username,
-      ...(knownHostsLine ? { knownHostsLine } : {}),
+      ...(knownHostsLine ? { knownHostsLine, hostKeyReplaces: true } : {}),
       ...(callerWarning ? { callerWarning } : {}),
     };
   }
@@ -296,7 +285,8 @@ export class BoatProvider implements CloudProviderClient {
 
 function mapBoatSandbox(raw: BoatSandboxRaw): CloudSandboxInfo | undefined {
   if (!raw.id) return undefined;
-  const parsedEndpoint = parseEndpoint(raw.sshEndpoint);
+  const endpoint = parseEndpoint(raw.sshEndpoint ?? undefined);
+  const host = endpoint?.host ?? raw.ip;
   return {
     provider: "boat",
     remoteId: raw.id,
@@ -304,16 +294,11 @@ function mapBoatSandbox(raw: BoatSandboxRaw): CloudSandboxInfo | undefined {
     state: normalizeBoatState(raw.state ?? raw.status),
     ...(raw.type ? { templateId: raw.type } : {}),
     specs: {
-      ...(positiveInt(raw.vcpus) ? { vcpus: positiveInt(raw.vcpus) } : {}),
-      ...(typeof raw.memoryGb === "number" && raw.memoryGb > 0 ? { memGiB: raw.memoryGb } : {}),
-      ...(positiveInt(raw.diskGb) ? { diskGiB: positiveInt(raw.diskGb) } : {}),
+      ...(positiveInt(raw.vcpu) ? { vcpus: positiveInt(raw.vcpu) } : {}),
+      ...(typeof raw.memoryGB === "number" && raw.memoryGB > 0 ? { memGiB: raw.memoryGB } : {}),
     },
     autoPauseMinutes: 60,
-    ...((raw.sshHost ?? parsedEndpoint?.host) ? { sshHost: raw.sshHost ?? parsedEndpoint?.host } : {}),
-    ...((positiveInt(raw.sshPort) ?? parsedEndpoint?.port)
-      ? { sshPort: positiveInt(raw.sshPort) ?? parsedEndpoint?.port }
-      : {}),
-    ...((raw.sshUser ?? parsedEndpoint?.user) ? { sshUser: raw.sshUser ?? parsedEndpoint?.user } : {}),
+    ...(host ? { sshHost: host, sshPort: endpoint?.port ?? 22 } : {}),
     ...(raw.createdAt ? { createdAt: raw.createdAt } : {}),
   };
 }
@@ -356,6 +341,7 @@ function normalizeBoatState(value: string | undefined): CloudMachineState {
       return "deleting";
     case "error":
     case "failed":
+    case "cancelled":
       return "error";
     default:
       return "unknown";

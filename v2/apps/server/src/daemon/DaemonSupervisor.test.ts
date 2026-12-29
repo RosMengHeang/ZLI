@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createConnection, createServer, type Server } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,6 +15,7 @@ async function makeDaemon(
   protocolVersion = 1,
   daemonVersion = "test-daemon",
   pid = process.pid,
+  onShutdown?: (socket: Socket) => void,
 ): Promise<DaemonEndpoint> {
   const server = createServer((socket) => {
     let input = "";
@@ -23,6 +24,8 @@ async function makeDaemon(
       const newline = input.indexOf("\n");
       if (newline < 0) return;
       const request = JSON.parse(input.slice(0, newline)) as { type: string; token?: string; protocolVersion?: number };
+      input = input.slice(newline + 1);
+      if (request.type === "shutdown" && onShutdown) return onShutdown(socket);
       if (request.type === "hello" && request.token === token && request.protocolVersion === protocolVersion) {
         socket.write(`${JSON.stringify({ type: "hello", protocolVersion })}\n`);
       } else {
@@ -223,5 +226,53 @@ describe("DaemonSupervisor", () => {
     await expect(supervisor.ensure()).resolves.toMatchObject({ daemonVersion: "test-daemon/2" });
     expect(stopped).toEqual([]);
     expect(stale.pid).toBe(4242);
+  });
+
+  describe("shutdown", () => {
+    const fixture = async (onShutdown: (socket: Socket) => void) => {
+      const directory = await mkdtemp(join(tmpdir(), "zli-daemon-test-"));
+      directories.push(directory);
+      const endpointPath = join(directory, "daemon.json");
+      const endpoint = await makeDaemon(endpointPath, "token", 1, "test-daemon", 4242, onShutdown);
+      const stopped: number[] = [];
+      const supervisor = new DaemonSupervisor({ endpointPath, stopProcess: (pid) => stopped.push(pid) });
+      return { supervisor, stopped, endpoint, endpointPath };
+    };
+
+    it("lets a daemon that agrees end by itself", async () => {
+      const { supervisor, stopped } = await fixture((socket) => {
+        socket.write(`${JSON.stringify({ type: "result", accepted: true })}\n`);
+        setTimeout(() => socket.end(), 20);
+      });
+      await supervisor.shutdown();
+      expect(stopped).toEqual([]);
+    });
+
+    it("stops the process of a daemon that refuses, never answers, or agrees and stays", async () => {
+      const refuses = await fixture((socket) => {
+        socket.write(`${JSON.stringify({ type: "error", message: "unsupported-request" })}\n`);
+      });
+      await refuses.supervisor.shutdown();
+      expect(refuses.stopped).toEqual([4242]);
+
+      const silent = await fixture(() => undefined);
+      await silent.supervisor.shutdown(50);
+      expect(silent.stopped).toEqual([4242]);
+
+      const stays = await fixture((socket) => {
+        socket.write(`${JSON.stringify({ type: "result", accepted: true })}\n`);
+      });
+      await stays.supervisor.shutdown(50);
+      expect(stays.stopped).toEqual([4242]);
+    });
+
+    it("stops nothing when the saved token is not the daemon's, or none was started", async () => {
+      const { supervisor, stopped, endpoint, endpointPath } = await fixture(() => undefined);
+      await writeFile(endpointPath, JSON.stringify({ ...endpoint, token: "stale" }));
+      await supervisor.shutdown(50);
+      await rm(endpointPath);
+      await supervisor.shutdown(50);
+      expect(stopped).toEqual([]);
+    });
   });
 });
