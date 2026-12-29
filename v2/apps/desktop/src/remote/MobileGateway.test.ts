@@ -5,6 +5,7 @@ import { ChatSwitches } from "@zli-v2/client-runtime";
 import type {
   ChatSwitchAction,
   ChatSwitchAnswer,
+  MobileProposal,
   MobileStreamEvent,
   PhoneRunAction,
   PhoneRunGroup,
@@ -353,7 +354,7 @@ describe("MobileGateway", () => {
   }
 
   it.each(["lan", "relay"])(
-    "limits %s device access to approved virtual devices and releases control on disconnect",
+    "limits %s device access to virtual devices and releases control on disconnect",
     async (route) => {
       const deviceId = "ios:test";
       const ios = new FakeDriver("ios", [
@@ -370,11 +371,9 @@ describe("MobileGateway", () => {
         events: { stream: (event) => publish?.(event) },
         sleep: () => new Promise(() => {}),
       });
-      const approve = vi.fn(async () => false);
       await restartGateway({
         devices: () => ({
           manager,
-          approve,
           subscribe: (listener) => {
             publish = listener;
             return () => {
@@ -398,11 +397,6 @@ describe("MobileGateway", () => {
         send({ op: "list" });
         return { viewer, send };
       };
-      const denied = await open();
-      await until(() => events[0]?.kind === "error");
-      denied.viewer.transport.close();
-      approve.mockResolvedValue(true);
-      events.length = 0;
       const { viewer, send } = await open();
       await until(() => events[0]?.kind === "list");
       expect(events[0]).toMatchObject({ devices: [{ deviceId }] });
@@ -1705,6 +1699,67 @@ describe("MobileGateway", () => {
     session.transport.close();
     await until(() => following.includes(false));
     expect(runRelay.following()).toBe(false);
+  });
+
+  it("shows a phone what agents ask to run, and runs only what the person picks", async () => {
+    const proposal = (id: number, patch: Partial<MobileProposal> = {}): MobileProposal => ({
+      proposalId: `70000000-0000-4000-8000-00000000000${id}`,
+      worktreeId,
+      source: "agent",
+      sourceLabel: "Proposed by the agent in fix",
+      title: "Install expo-camera",
+      reason: "",
+      action: { kind: "command", program: "npx", args: ["expo", "install", "expo-camera"], cwd: "." },
+      state: "pending",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      ...patch,
+    });
+    const mine = proposal(1);
+    const suggested = proposal(2, { source: "zli" });
+    let held = [mine, suggested];
+    const ran: string[] = [];
+    const settle = (id: string, state: MobileProposal["state"]) => {
+      held = held.map((entry) => (entry.proposalId === id ? { ...entry, state } : entry));
+      gateway.publishProposals();
+      return held.find((entry) => entry.proposalId === id) as MobileProposal;
+    };
+    await restartGateway({
+      proposals: () => ({
+        list: () => held,
+        accept: async (id) => {
+          ran.push(id);
+          return settle(id, "started");
+        },
+        dismiss: (id) => settle(id, "dismissed"),
+      }),
+    });
+    const { session } = await pairPhone();
+    expect(session.ready.proposals).toBe(true);
+    const updates: ServerUpdate[] = [];
+    session.transport.onUpdate?.((update) => updates.push(update));
+    const lists = () => updates.flatMap((update) => (update.type === "gateway.proposals" ? [update.proposals] : []));
+    const answered = (requestId: string) =>
+      updates.flatMap((update) =>
+        update.type === "gateway.proposal.answered" && update.requestId === requestId ? [update.answer] : [],
+      )[0];
+    const answer = async (requestId: string, { proposalId }: MobileProposal) => {
+      session.transport.send({ type: "gateway.proposal.answer", requestId, proposalId, answer: "run" });
+      await until(() => answered(requestId) !== undefined);
+      return answered(requestId);
+    };
+
+    // Nothing goes to a phone that has not asked: an older app would drop the connection.
+    gateway.publishProposals();
+    session.transport.send({ type: "gateway.proposals.follow" });
+    await until(() => lists().length === 1);
+    expect(lists()).toEqual([[mine]]);
+
+    expect(await answer("a", suggested)).toEqual({ error: "This was already answered." });
+    expect(ran).toEqual([]);
+    expect(await answer("b", mine)).toMatchObject({ proposal: { state: "started" } });
+    expect(await answer("c", mine)).toHaveProperty("error");
+    expect(ran).toEqual([mine.proposalId]);
+    expect(lists().at(-1)).toEqual([]);
   });
 
   it("keeps a document from the phone, and answers with the saved prompts", async () => {

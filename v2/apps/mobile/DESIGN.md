@@ -259,6 +259,10 @@ The details behind the screens, moved here from the desktop guide.
   is ink, never red. It opens the Context sheet, where Compact now is the one
   primary button. From the share the desktop calls low, a strip above the text
   says so in one sentence, with Compact and a way to dismiss it.
+- A command or file change an agent asks for is a card on the `attention`
+  ground, at the top of Chats and above the message box of the chats in that
+  worktree. It shows the whole command, and Run opens the terminal it runs in.
+  It hides while the person types.
 - A Read only chat that ended on a reply asks "Go ahead with this plan?" on the
   `attention` ground, says what approving does to its permissions, and offers
   Approve plan and Change plan. The question goes away once the person types.

@@ -7,6 +7,7 @@ import {
   useLink,
   useLinkStatus,
   useMachines,
+  useProposals,
   useQuietProjection,
   useQuietSnapshot,
   useRunGroups,
@@ -36,6 +37,7 @@ import { ConnectionBanner } from "./ConnectionBanner.js";
 import { ArrangeFolders, FolderMenu } from "./Folders.js";
 import { useListActions } from "./ListActions.js";
 import { MachineRow } from "./MachineRow.js";
+import { ProposalCard } from "./ProposalCard.js";
 import { RunsRow } from "./RunRows.js";
 import { useMinuteClock } from "./UsageLimitNotice.js";
 
@@ -71,6 +73,7 @@ export function HomeScreen() {
     [projection, folders, prefs.doneThreads, pullRequestStates, prefs.pinnedProjects, prefs.projectOrder],
   );
   const machines = useMachines();
+  const proposals = useProposals();
   const items = useMemo(() => {
     if (!projection) return [];
     return folders
@@ -155,9 +158,22 @@ export function HomeScreen() {
     }
   };
 
-  const errorNotice = error ? (
-    <Notice tone="error" message={error} action={{ label: "Dismiss", onPress: () => setError(undefined) }} />
-  ) : null;
+  const notices =
+    error || proposals.length > 0 ? (
+      <View style={local.notices}>
+        {error ? (
+          <Notice tone="error" message={error} action={{ label: "Dismiss", onPress: () => setError(undefined) }} />
+        ) : null}
+        {proposals.map((proposal) => (
+          <ProposalCard
+            key={proposal.proposalId}
+            proposal={proposal}
+            branch={projection?.worktrees.find(({ worktreeId }) => worktreeId === proposal.worktreeId)?.branch}
+            online={online}
+          />
+        ))}
+      </View>
+    ) : undefined;
   const padding = { paddingBottom: insets.bottom + space.xxl };
 
   return (
@@ -220,7 +236,7 @@ export function HomeScreen() {
           extraData={[online, now, prefs.compactList, palette, prefs.doneThreads, manyProjects]}
           contentContainerStyle={padding}
           initialNumToRender={12}
-          ListHeaderComponent={errorNotice ? <View style={local.padded}>{errorNotice}</View> : undefined}
+          ListHeaderComponent={notices}
           ListEmptyComponent={
             hasProjects ? (
               <EmptyState
@@ -448,6 +464,7 @@ function FolderHead({
 const local = StyleSheet.create({
   screen: { flex: 1 },
   padded: { paddingHorizontal: GUTTER },
+  notices: { paddingHorizontal: GUTTER / 2, paddingBottom: space.sm, gap: space.sm },
   // The box stands half a gutter in, and its rows reach back out, so their words line up with the rows below it.
   box: { marginHorizontal: GUTTER / 2, overflow: "hidden" },
   boxHead: {

@@ -1,4 +1,4 @@
-import { EnvironmentId, type PhoneRunGroup, ProjectId, type RpcResponse } from "@zli-v2/contracts";
+import { EnvironmentId, type MobileProposal, type PhoneRunGroup, ProjectId, type RpcResponse } from "@zli-v2/contracts";
 import {
   failureMessage,
   generateKeyPair,
@@ -762,6 +762,52 @@ describe("the light feed", () => {
     await link.settled();
   });
 
+  it("shows what agents ask to run, sends the answer, and forgets the list on an older desktop", async () => {
+    const { session, desktop } = fakeSession({ proposals: true });
+    const older = fakeSession();
+    const sessions = [session, older.session];
+    const link = makeLink(async () => sessions.shift() ?? older.session);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(controls(desktop.sent)).toEqual([{ type: "gateway.proposals.follow" }]);
+    const proposal: MobileProposal = {
+      proposalId: "70000000-0000-4000-8000-000000000001",
+      worktreeId: "w",
+      source: "agent",
+      sourceLabel: "Proposed by the agent in fix",
+      title: "Install expo-camera",
+      reason: "",
+      action: { kind: "command", program: "npx", args: ["expo", "install", "expo-camera"], cwd: "." },
+      state: "pending",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    desktop.update({ type: "gateway.proposals", proposals: [proposal] });
+    expect(link.getSnapshot().proposals).toEqual([proposal]);
+
+    const answered = link.answerProposal(proposal.proposalId, "run");
+    const sent = controls(desktop.sent).at(-1) as { requestId: string };
+    expect(sent).toEqual({
+      type: "gateway.proposal.answer",
+      requestId: sent.requestId,
+      proposalId: proposal.proposalId,
+      answer: "run",
+    });
+    const answer = { proposal: { ...proposal, state: "started" as const } };
+    desktop.update({ type: "gateway.proposal.answered", requestId: sent.requestId, answer });
+    await expect(answered).resolves.toEqual(answer);
+
+    link.pause();
+    await link.settled();
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(link.getSnapshot().proposals).toEqual([]);
+    await expect(link.answerProposal(proposal.proposalId, "run")).resolves.toMatchObject({
+      error: expect.stringContaining("Update ZLI"),
+    });
+    link.pause();
+    await link.settled();
+  });
+
   it("refuses runs and the no-project folder on an older desktop, and a dropped connection ends the wait", async () => {
     const older = fakeSession();
     const link = makeLink(async () => older.session);
@@ -932,6 +978,7 @@ describe("RemoteLink machines", () => {
       runs: false,
       scratch: false,
       files: false,
+      proposals: false,
       prompts: false,
     });
     expect(link.getMachines()).toBeUndefined();

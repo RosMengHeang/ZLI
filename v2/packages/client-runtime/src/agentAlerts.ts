@@ -1,5 +1,6 @@
 import {
   buddyTurns,
+  type MobileProposal,
   messageGroups,
   type ProviderDiscovery,
   type RuntimeProjection,
@@ -228,6 +229,39 @@ export function agentAlerts(previous: RuntimeProjection | undefined, next: Runti
     if (alert) alerts.push(alert);
   }
   return alerts;
+}
+
+export function proposalAlertKey(proposalId: string): string {
+  return `proposal:${proposalId}`;
+}
+
+/**
+ * Commands and file changes agents newly ask for. A tap opens a chat in the worktree it is for, where the card is. The
+ * command itself is left out: the app shows it in full, and a notification could cut off the part that matters.
+ */
+export function proposalAlerts(
+  previous: readonly MobileProposal[],
+  next: readonly MobileProposal[],
+  projection: RuntimeProjection,
+): AgentAlert[] {
+  const known = new Set(previous.map((proposal) => proposal.proposalId));
+  return next.flatMap((proposal) => {
+    if (proposal.source !== "agent" || proposal.state !== "pending" || known.has(proposal.proposalId)) return [];
+    const chats = projection.threads.filter((thread) => thread.worktreeId === proposal.worktreeId);
+    const thread = chats.findLast((chat) => chat.status === "working") ?? chats.at(-1);
+    if (!thread) return [];
+    return [
+      {
+        key: proposalAlertKey(proposal.proposalId),
+        kind: "approval" as const,
+        threadId: thread.threadId,
+        title: agentTitle(thread, projection.providers),
+        ...buddyPlace(projection, thread),
+        state: proposal.action.kind === "command" ? "Asks to run a command" : "Asks to change a file",
+        body: oneLine(proposal.title),
+      },
+    ];
+  });
 }
 
 /** Requests answered since the previous projection, on this phone or elsewhere, so their alerts can go. */

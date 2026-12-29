@@ -9,6 +9,8 @@ import {
   EnvironmentId,
   MobileDevice,
   MobilePanelInput,
+  MobileProposal,
+  MobileProposalIdInput,
   PhoneRunAnswer,
   PhoneRunGroup,
   ScratchAnswer,
@@ -229,6 +231,16 @@ export const SavedFileAnswer = z.union([
 ]);
 export type SavedFileAnswer = z.infer<typeof SavedFileAnswer>;
 
+/** The most proposals a phone is sent; an agent may only have a few waiting anyway. */
+export const MAX_PHONE_PROPOSALS = 100;
+
+/** How a proposal stands after the person answered it from the phone, or why the answer was not used. */
+export const ProposalAnswer = z.union([
+  z.object({ proposal: MobileProposal }),
+  z.object({ error: z.string().min(1).max(2_000) }),
+]);
+export type ProposalAnswer = z.infer<typeof ProposalAnswer>;
+
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.pair"), deviceName: DeviceName }),
@@ -285,6 +297,15 @@ export const ClientControl = z.discriminatedUnion("type", [
     requestId: z.string().min(1).max(200),
     name: z.string().min(1).max(255),
     dataBase64: z.string().min(1).max(MAX_PHONE_FILE_CHARS),
+  }),
+  /** The phone shows what agents ask to run, so the desktop keeps it posted from now on. Answered with gateway.proposals. */
+  z.object({ type: z.literal("gateway.proposals.follow") }),
+  /** Runs or dismisses a proposal. It names only the proposal, so what runs is what the desktop holds. */
+  z.object({
+    type: z.literal("gateway.proposal.answer"),
+    requestId: z.string().min(1).max(200),
+    proposalId: MobileProposalIdInput.shape.proposalId,
+    answer: z.enum(["run", "dismiss"]),
   }),
   /** The phone lists chats on the desktop's other machines. Answered with gateway.machines, now and when they change. */
   z.object({ type: z.literal("gateway.machines.follow") }),
@@ -449,6 +470,8 @@ export const ServerControl = z.discriminatedUnion("type", [
     scratch: z.boolean().optional(),
     /** The gateway takes gateway.file.save. Older desktops close the connection on it. */
     files: z.boolean().optional(),
+    /** The gateway takes gateway.proposals.follow and gateway.proposal.answer. Older desktops close the connection on them. */
+    proposals: z.boolean().optional(),
     /** gateway.switch takes the `prompts` action. Older desktops close the connection on it. */
     prompts: z.boolean().optional(),
     /** The gateway takes gateway.machines.follow and gateway.machine.open. Left out while the person has it off. */
@@ -544,6 +567,13 @@ export const ServerUpdate = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("gateway.scratch"), requestId: z.string().min(1).max(200), answer: ScratchAnswer }),
   z.object({ type: z.literal("gateway.file.saved"), requestId: z.string().min(1).max(200), answer: SavedFileAnswer }),
+  /** Every command or file change agents wait on. */
+  z.object({ type: z.literal("gateway.proposals"), proposals: z.array(MobileProposal).max(MAX_PHONE_PROPOSALS) }),
+  z.object({
+    type: z.literal("gateway.proposal.answered"),
+    requestId: z.string().min(1).max(200),
+    answer: ProposalAnswer,
+  }),
   z.object({ type: z.literal("gateway.machines"), machines: z.array(PhoneMachine).max(MAX_PHONE_MACHINES) }),
   /** Why the connection to another machine is about to close, sent sealed because a close carries only a code. */
   z.object({ type: z.literal("gateway.machine.closed"), message: z.string().min(1).max(300) }),

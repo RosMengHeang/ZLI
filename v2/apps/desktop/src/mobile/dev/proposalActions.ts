@@ -11,7 +11,7 @@ import type { MobileDevFeature, MobileDevHost } from "./host.js";
 import { ProposalError, proposalDigest } from "./ProposalStore.js";
 
 const AGENT_REPLY =
-  "ZLI shows this command to the person in the Mobile panel with Run in terminal and Dismiss. Nothing runs until they choose Run. Do not run it yourself; carry on with other work, or tell the person what the command is for.";
+  "ZLI shows this command to the person in the Mobile panel and on their paired phone, with Run and Dismiss. Nothing runs until they choose Run. Do not run it yourself; carry on with other work, or tell the person what the command is for.";
 
 /** Proposals: the mobile_propose agent action, the card's IPC channels, and the e2e operations that create them. */
 export function createProposalFeature(host: MobileDevHost): MobileDevFeature {

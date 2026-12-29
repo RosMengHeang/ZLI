@@ -1,4 +1,10 @@
-import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent, savedPermission } from "@zli-v2/contracts";
+import {
+  BUDDY_TOOL_NAMES,
+  isPanelTool,
+  runsWithoutAsking,
+  type SavedAcpAgent,
+  savedPermission,
+} from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
@@ -269,7 +275,7 @@ export function createDynamicAcpAdapter(
       return resolveBareCommand(agent.command, { ...process.env, ...agent.env });
     },
     authHint: `Check that ${agent.name} is installed and signed in, then try again.`,
-    approveTool: isBuddyToolCall,
+    approveTool: runsWithoutAsking,
     ...(agent.env ? { extraEnv: agent.env } : {}),
     ...(options.privateDir ? { privateDir: options.privateDir } : {}),
     ...(options.browserTool ? { browserTool: options.browserTool } : {}),
@@ -397,7 +403,8 @@ export function createProviderRegistry(
       createClient: async ({ account }) =>
         CodexAppServerClient.connect({
           command: await resolveCodexCommand(),
-          approveTool: (server, tool) => server === AGENT_MCP_SERVER && BUDDY_TOOL_NAMES.has(tool),
+          approveTool: (server, tool, readOnly) =>
+            (server === AGENT_MCP_SERVER && BUDDY_TOOL_NAMES.has(tool)) || (!readOnly && isPanelTool(server, tool)),
           ...browserEnv(undefined, account),
         }),
       threadConfig: async (input) => {
@@ -416,7 +423,7 @@ export function createProviderRegistry(
         const servers = await fileServers(worktreeId, input.cwd, callerThreadId);
         return ClaudeCodeClient.start({
           ...input,
-          approveTool: isBuddyToolCall,
+          approveTool: runsWithoutAsking,
           command: await resolveClaudeCommand(),
           ...(await chatEnv(worktreeId, account, servers.env)),
           ...(await claudeMcpConfig(worktreeId, servers.specs)),
@@ -462,7 +469,7 @@ export function createProviderRegistry(
         await worktreeMcpFile("droid", input.cwd, servers.specs);
         return DroidClient.start({
           ...input,
-          approveTool: isBuddyToolCall,
+          approveTool: runsWithoutAsking,
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
           command: await resolveDroidCommand(),
           ...(await chatEnv(worktreeId, account, servers.env)),
@@ -474,7 +481,7 @@ export function createProviderRegistry(
         new AcpProviderAdapter({
           ...config,
           resolveCommand: () => resolveAcpCommand(config.provider),
-          approveTool: isBuddyToolCall,
+          approveTool: runsWithoutAsking,
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
           ...(browserTool ? { browserTool } : {}),
           ...(options.mcpServers ? { mcpServers: addedServers } : {}),

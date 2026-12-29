@@ -7,6 +7,7 @@ import {
 } from "@zli-v2/contracts";
 import {
   AcpClient,
+  type AcpClientOptions,
   AcpProviderError,
   type AcpProviderEvent,
   type AcpSessionModes,
@@ -51,7 +52,7 @@ export type AcpProviderConfig = {
   /** Shown when the agent reports that it needs a login. */
   authHint: string;
   /** ZLI's own tools, which run without asking the person. */
-  approveTool?: (name: string) => boolean;
+  approveTool?: AcpClientOptions["approveTool"];
   /** ZLI's data folder: permission requests for ZLI's own files there are refused. */
   privateDir?: string;
   /** Offered to every session as an MCP server, with its shell shim on PATH. */

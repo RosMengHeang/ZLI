@@ -5,14 +5,13 @@ import type { DeviceManager } from "../mobile/DeviceManager.js";
 
 export type PhoneDeviceHost = {
   manager: DeviceManager;
-  approve: (name: string, phoneId: string) => Promise<boolean>;
   subscribe: (receive: (event: MobileStreamEvent) => void) => () => void;
   jpeg: (png: Buffer) => string;
 };
 
+/** Emulators and simulators on a paired phone. Pairing is the person's yes, so nothing asks at the computer again. */
 export class PhoneDevices {
   readonly #viewer = `phone:${randomUUID()}`;
-  #allowed = false;
   #closed = false;
   #watching: string | undefined;
   #unsubscribe: (() => void) | undefined;
@@ -27,7 +26,6 @@ export class PhoneDevices {
   constructor(
     private readonly host: PhoneDeviceHost,
     private readonly name: string,
-    private readonly phoneId: string,
     private readonly send: (event: DeviceEvent) => void,
     private readonly congested: () => boolean,
   ) {}
@@ -91,16 +89,6 @@ export class PhoneDevices {
 
   async #handle(request: DeviceRequest) {
     const { manager } = this.host;
-    if (!this.#allowed) {
-      if (request.op !== "list") throw new Error("Request device access first.");
-      this.#allowed = await this.host.approve(this.name, this.phoneId);
-      if (this.#closed) return;
-      if (!this.#allowed) {
-        this.close();
-        this.send({ kind: "error", message: "Desktop declined access. Close Devices and try again." });
-        return;
-      }
-    }
     if (request.op === "list") return this.#list(await manager.list());
     if (request.op === "stop") return this.#stop();
     if (request.op === "input") {

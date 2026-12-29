@@ -3,6 +3,7 @@ import {
   type ChatSwitchAction,
   type ChatSwitchAnswer,
   type ChatSwitchSummary,
+  type MobileProposal,
   type PhoneRunAction,
   type PhoneRunAnswer,
   type PhoneRunGroup,
@@ -21,6 +22,7 @@ import {
   keyPairFromSecret,
   openRemoteSession,
   type PhoneMachine,
+  type ProposalAnswer,
   type RandomBytes,
   type RemoteCloseInfo,
   RemoteConnectError,
@@ -72,6 +74,9 @@ const LAN_PROBE_MS = 60_000;
  */
 const KEEPALIVE_MS = 25_000;
 
+const PROPOSAL_TIMEOUT_MS = 15_000;
+const NO_PROPOSALS: readonly MobileProposal[] = [];
+
 export type LinkState =
   | { kind: "connecting"; attempt: number }
   /** `host` is the LAN address that answered; a relay connection has none. */
@@ -89,6 +94,8 @@ export type LinkSnapshot = {
   readonly switches: readonly ChatSwitchSummary[] | undefined;
   /** Best-of runs. Undefined when the desktop is too old to show them to a phone. */
   readonly runs: readonly PhoneRunGroup[] | undefined;
+  /** What agents ask to run on the computer, oldest first. Empty when the desktop is too old to say. */
+  readonly proposals: readonly MobileProposal[];
   /** Goes up with every new connection, so screens know to attach terminals again. */
   readonly generation: number;
   readonly pairing: StoredPairing;
@@ -106,6 +113,8 @@ export type LinkSnapshot = {
     readonly scratch: boolean;
     /** It keeps documents sent from a phone. */
     readonly files: boolean;
+    /** It lets a phone answer what agents ask to run. */
+    readonly proposals: boolean;
     /** It lists its saved prompts. */
     readonly prompts: boolean;
   };
@@ -134,6 +143,8 @@ export type LinkOptions = {
   /** How often to send a keepalive over the relay. Tests shorten it. */
   keepaliveMs?: number;
 };
+
+type AskAnswer = PhoneRunAnswer | ScratchAnswer | SavedFileAnswer | ProposalAnswer;
 
 type Online = {
   kind: "online";
@@ -168,7 +179,7 @@ export class RemoteLink {
   #switching: RemoteTransport | undefined;
   readonly #answers = new Map<string, (answer: ChatSwitchAnswer) => void>();
   /** Requests about runs, documents and the no-project folder that wait for the desktop's answer. */
-  readonly #asks = new Map<string, (answer: PhoneRunAnswer | ScratchAnswer | SavedFileAnswer) => void>();
+  readonly #asks = new Map<string, (answer: AskAnswer) => void>();
   #away = false;
   /** The current connection, when its desktop sends the light feed. */
   #slim: RemoteTransport | undefined;
@@ -198,6 +209,7 @@ export class RemoteLink {
       projection: undefined,
       switches: undefined,
       runs: undefined,
+      proposals: NO_PROPOSALS,
       generation: 0,
       pairing: options.pairing,
       route: undefined,
@@ -208,6 +220,7 @@ export class RemoteLink {
         runs: false,
         scratch: false,
         files: false,
+        proposals: false,
         prompts: false,
       },
     };
@@ -373,6 +386,16 @@ export class RemoteLink {
     }));
   }
 
+  /** Runs or dismisses what an agent asked for. What runs is what the computer holds under this id. */
+  answerProposal(proposalId: string, answer: "run" | "dismiss"): Promise<ProposalAnswer> {
+    return this.#ask<ProposalAnswer>(this.#snapshot.capabilities.proposals, PROPOSAL_TIMEOUT_MS, (requestId) => ({
+      type: "gateway.proposal.answer",
+      requestId,
+      proposalId,
+      answer,
+    }));
+  }
+
   /** The project for chats that belong to none of the person's projects. The desktop adds it when it is missing. */
   ensureScratch(): Promise<ScratchAnswer> {
     return this.#ask<ScratchAnswer>(this.#snapshot.capabilities.scratch, SCRATCH_TIMEOUT_MS, (requestId) => ({
@@ -381,7 +404,7 @@ export class RemoteLink {
     }));
   }
 
-  #ask<Answer extends PhoneRunAnswer | ScratchAnswer | SavedFileAnswer>(
+  #ask<Answer extends AskAnswer>(
     supported: boolean,
     timeoutMs: number,
     message: (requestId: string) => ClientControl,
@@ -393,7 +416,7 @@ export class RemoteLink {
     if (!supported) return Promise.resolve({ error: "Update ZLI on the desktop to do this from the phone." });
     return new Promise((resolve) => {
       const requestId = this.#options.newId();
-      const finish = (answer: PhoneRunAnswer | ScratchAnswer | SavedFileAnswer) => {
+      const finish = (answer: AskAnswer) => {
         clearTimeout(timer);
         this.#asks.delete(requestId);
         // The desktop answers each kind of request with its own kind of answer.
@@ -755,6 +778,7 @@ export class RemoteLink {
         runs: machineId === undefined && session.ready.runs === true,
         scratch: machineId === undefined && session.ready.scratch === true,
         files: machineId === undefined && session.ready.files === true,
+        proposals: machineId === undefined && session.ready.proposals === true,
         prompts: machineId === undefined && session.ready.prompts === true,
       },
     });
@@ -768,9 +792,11 @@ export class RemoteLink {
       else if (
         update.type === "gateway.runs.answer" ||
         update.type === "gateway.scratch" ||
-        update.type === "gateway.file.saved"
+        update.type === "gateway.file.saved" ||
+        update.type === "gateway.proposal.answered"
       )
         this.#asks.get(update.requestId)?.(update.answer);
+      else if (update.type === "gateway.proposals") this.#update({ proposals: update.proposals });
       else if (update.type === "gateway.machines") this.#showMachines(update.machines);
     });
     if (session.ready.switches && machineId === undefined) {
@@ -780,6 +806,9 @@ export class RemoteLink {
     if (session.ready.runs && machineId === undefined)
       this.#sendControl(session.transport, { type: "gateway.runs.follow" });
     else if (this.#snapshot.runs) this.#update({ runs: undefined });
+    if (session.ready.proposals && machineId === undefined)
+      this.#sendControl(session.transport, { type: "gateway.proposals.follow" });
+    else if (this.#snapshot.proposals.length > 0) this.#update({ proposals: NO_PROPOSALS });
     if (session.ready.machines && machineId === undefined)
       this.#sendControl(session.transport, { type: "gateway.machines.follow" });
     else this.#showMachines(undefined);

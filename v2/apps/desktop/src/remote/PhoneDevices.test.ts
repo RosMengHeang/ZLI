@@ -21,7 +21,6 @@ describe("PhoneDevices", () => {
     const phone = new PhoneDevices(
       {
         manager: manager as unknown as DeviceManager,
-        approve: async () => true,
         subscribe: (receive) => {
           publish = receive;
           return () => undefined;
@@ -29,7 +28,6 @@ describe("PhoneDevices", () => {
         jpeg: () => "",
       },
       "Phone",
-      "p",
       (event) => void sent.push(event.kind === "frame" ? `frame ${event.timestamp}` : event.kind),
       () => congested,
     );
