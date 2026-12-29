@@ -10,7 +10,9 @@ import type {
 import {
   buddyChatRule,
   canRecoverWorktreeSetup,
+  managedOf,
   mutedAs,
+  ownChat,
   type ThreadProjection,
   threadOccupiesWorktree,
   watches,
@@ -193,6 +195,8 @@ type Props = {
   onMoveToMachine?: ((session: AgentSession) => void) | undefined;
   /** Takes a chat out of what the Primary reports on, or puts it back. */
   onMuteChat?: ((threadId: string, muted: boolean) => void) | undefined;
+  /** Gives a chat to the Primary to run, or takes it back. */
+  onManageChat?: ((threadId: string, given: boolean) => void) | undefined;
   onSelectWorktree(worktree: WorktreeProjection): void;
   onNewAgent(project?: ProjectProjection): void;
   /** Opens the issue picker for the project, to start a chat from an issue. */
@@ -283,6 +287,7 @@ export const Sidebar = memo(function Sidebar({
   onHandToBuddy,
   onMoveToMachine,
   onMuteChat,
+  onManageChat,
   onSelectWorktree,
   onNewAgent,
   onStartFromIssue,
@@ -1113,6 +1118,13 @@ export const Sidebar = memo(function Sidebar({
     });
   };
 
+  /** Marks a chat the Primary runs. */
+  const withPrimary = (session: AgentSession) => {
+    if (!projection?.managed?.length || !session.thread || !managedOf(projection, session.thread)) return null;
+    const primary = projection.buddies?.find((buddy) => buddy.role === "primary" && !buddy.archived);
+    return primary ? <span className="session-with">With {primary.name}</span> : null;
+  };
+
   /** What the "..." menu on an agent row offers. */
   const sessionMenuItems = (session: AgentSession, worktree: WorktreeProjection | undefined): MenuItem[] => {
     const items: MenuItem[] = [];
@@ -1137,6 +1149,15 @@ export const Sidebar = memo(function Sidebar({
     const watch = projection?.buddySettings?.watch;
     const primary = projection?.buddies?.find((buddy) => buddy.role === "primary" && !buddy.archived);
     const { thread } = session;
+    if (onManageChat && thread && primary && ownChat(thread)) {
+      const given = projection && managedOf(projection, thread) !== undefined;
+      items.push({
+        label: given ? `Take back from ${primary.name}` : `Give to ${primary.name}`,
+        icon: "users",
+        title: given ? undefined : `${primary.name} runs it until it is done, and asks you about big steps`,
+        run: () => onManageChat(thread.threadId, !given),
+      });
+    }
     if (
       onMuteChat &&
       thread &&
@@ -1396,6 +1417,7 @@ export const Sidebar = memo(function Sidebar({
                     </span>
                   ) : null}
                   {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
+                  {withPrimary(session)}
                 </>
               ) : (
                 <>
@@ -1869,6 +1891,7 @@ export const Sidebar = memo(function Sidebar({
                 ) : null}
                 <span className="session-title">{title}</span>
                 {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
+                {withPrimary(session)}
                 {prShown ? <ChatPullRequestMark session={session} /> : null}
               </>
             }

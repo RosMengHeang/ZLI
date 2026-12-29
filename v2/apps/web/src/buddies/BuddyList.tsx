@@ -18,6 +18,7 @@ import { IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { Menu, type MenuRequest } from "../ui/Menu.js";
 import { buddyStatus, buddyStyle, statusMood, TeamSettingsDialog } from "./BuddiesPane.js";
+import { BoardLine } from "./ChatBoard.js";
 import { ConnectedAppsDialog } from "./ConnectedAppsDialog.js";
 import { GroupDialog, GroupMark, groupPageId, groupStatus, memberLine } from "./Groups.js";
 import { NewBuddyDialog } from "./NewBuddyDialog.js";
@@ -197,6 +198,7 @@ export function BuddyList({
                     <span className="buddy-primary-name buddies-row-name">
                       <span className="buddy-list-person">{primary.name}</span>
                     </span>
+                    <BoardLine projection={projection} />
                     {primary.lastLine?.text ? <span className="sr-only">{primary.lastLine.text}</span> : null}
                     {status.tone === "is-warn" ? (
                       <span className="sr-only">

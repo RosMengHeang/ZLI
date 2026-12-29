@@ -1,5 +1,5 @@
-import { describeQuestions } from "@zli-v2/client-runtime";
-import type { BuddyMessage, ReportItem, RuntimeProjection } from "@zli-v2/contracts";
+import { describeQuestions, liveReportItems } from "@zli-v2/client-runtime";
+import { type BuddyMessage, managedOf, type ReportItem, type RuntimeProjection } from "@zli-v2/contracts";
 import { useState } from "react";
 
 import { customChatTitle } from "../sessions/chatTitles.js";
@@ -23,7 +23,7 @@ export function ReportCard({
   return (
     <div className="buddy-report">
       <ul>
-        {report.items.map((item) => (
+        {liveReportItems(projection, report.items).map((item) => (
           <ReportRow
             key={item.itemId}
             messageId={message.messageId}
@@ -107,9 +107,22 @@ function ReportRow({
           ))}
         </fieldset>
       ) : null}
+      {item.given && thread && managedOf(projection, thread) ? (
+        <div className="buddy-report-choices">
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => void run({ type: "buddies.manage.remove", threadId: thread.threadId })}
+          >
+            Take back
+          </Button>
+        </div>
+      ) : null}
       {item.pass && !item.settled ? (
         <fieldset className="buddy-report-choices" disabled={busy}>
-          <legend className="sr-only">Pass on what {title} found</legend>
+          <legend className="sr-only">
+            {item.pass.to === item.threadId ? `Send this to ${title}` : `Pass on what ${title} found`}
+          </legend>
           <Button size="sm" onClick={() => void pass(true)}>
             Send it
           </Button>

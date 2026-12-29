@@ -1,4 +1,11 @@
-import { conversationRequests, jobGroup, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
+import {
+  conversationRequests,
+  jobGroup,
+  liveReportItems,
+  messageGroups,
+  runningMessage,
+  waitingMessages,
+} from "@zli-v2/client-runtime";
 import {
   type BuddyLook,
   type BuddyMessage,
@@ -39,6 +46,7 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Icon, type IconName } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { BuddyRequests } from "./BuddyRequests.js";
+import { ChatRequests } from "./ChatRequests.js";
 import { LiveReply } from "./LiveReply.js";
 import { ReportCard } from "./ReportCard.js";
 import { friendlySteps } from "./stepLabel.js";
@@ -136,6 +144,8 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
       continue;
     }
     if (message.report) {
+      // Everything in it is asked above the message box right now.
+      if (liveReportItems(state, message.report.items).length === 0) continue;
       items.push({ kind: "report", key: message.messageId, at: message.at, message });
       continue;
     }
@@ -535,6 +545,9 @@ export function BuddyChat({
           <Button size="sm" icon="chevronDown" className="buddy-chat-latest" onClick={toLatest}>
             Jump to latest
           </Button>
+        ) : null}
+        {buddy.role === "primary" ? (
+          <ChatRequests primary={buddy} projection={projection} run={run} onOpenChat={onOpenThread} />
         ) : null}
         <Composer key={buddy.buddyId} buddy={buddy} projection={projection} run={run} deliver={deliver} />
       </div>

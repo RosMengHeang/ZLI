@@ -103,6 +103,7 @@ type MountOptions = {
   openMachineId?: string;
   onOpenMachine?: Parameters<typeof Sidebar>[0]["onOpenMachine"];
   onMuteChat?: Parameters<typeof Sidebar>[0]["onMuteChat"];
+  onManageChat?: Parameters<typeof Sidebar>[0]["onManageChat"];
 };
 
 async function mount(current: RuntimeProjection | undefined, options: MountOptions = {}) {
@@ -143,6 +144,7 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           openMachineId={options.openMachineId}
           onOpenMachine={options.onOpenMachine}
           onMuteChat={options.onMuteChat}
+          onManageChat={options.onManageChat}
         />
       </RuntimeProvider>,
     );
@@ -1355,8 +1357,9 @@ describe("Sidebar buddy chats", () => {
 describe("Sidebar chats the Primary watches", () => {
   const thread = { threadId: "t1", worktreeId: checkoutId, provider: "codex", status: "idle" };
   const session = { ...agent(checkoutId), mode: "chat", status: "ready", thread } as unknown as AgentSession;
-  const menuWith = async (watch: object | undefined, shown = session) => {
+  const menuWith = async (watch: object | undefined, shown = session, managed: object[] = []) => {
     const onMuteChat = vi.fn();
+    const onManageChat = vi.fn();
     const base = projection([
       { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
     ]);
@@ -1365,9 +1368,10 @@ describe("Sidebar chats the Primary watches", () => {
       threads: [shown.thread],
       buddies: [{ buddyId: "p", name: "Pip", role: "primary" }],
       buddySettings: { paused: false, quality: "balanced", watch },
+      managed,
     } as unknown as RuntimeProjection;
-    const { container } = await mount(current, { sessions: [shown], onMuteChat });
-    return { items: await openMenu(container, "Agent actions"), onMuteChat };
+    const { container } = await mount(current, { sessions: [shown], onMuteChat, onManageChat });
+    return { items: await openMenu(container, "Agent actions"), onMuteChat, onManageChat };
   };
   const pick = (label: string) =>
     act(async () =>
@@ -1383,6 +1387,16 @@ describe("Sidebar chats the Primary watches", () => {
     const back = await menuWith({ on: true, muted: ["t1"] });
     await pick("Report to Pip");
     expect(back.onMuteChat).toHaveBeenCalledWith("t1", false);
+  });
+
+  it("can be given to the Primary and taken back, whether or not it watches", async () => {
+    const free = await menuWith(undefined);
+    await pick("Give to Pip");
+    expect(free.onManageChat).toHaveBeenCalledWith("t1", true);
+    const given = await menuWith(undefined, session, [{ chat: "t1", at: "2026-12-29T09:00:00Z" }]);
+    expect(document.querySelector(".session-with")?.textContent).toBe("With Pip");
+    await pick("Take back from Pip");
+    expect(given.onManageChat).toHaveBeenCalledWith("t1", false);
   });
 
   it("says nothing about it otherwise", async () => {
