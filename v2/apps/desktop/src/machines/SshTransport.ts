@@ -117,6 +117,8 @@ export function openSshTransport(input: {
       }
       for (const listener of messageListeners) listener(value);
     };
+    // A link that drops with a message half written fails the pipe; the process closing reports it.
+    child.stdin?.on?.("error", () => undefined);
     child.stdout?.on("data", (chunk) => {
       const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       let start = 0;
