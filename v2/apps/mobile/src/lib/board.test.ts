@@ -142,6 +142,9 @@ describe("what the chats ask, in the Primary's chat", () => {
 
   it("leaves out the report line about it until it is answered", () => {
     expect(buddyChat(state(), "p")).toEqual([]);
+    const at = "2026-12-29T09:00:00.000Z";
+    const helped = { messageId: "h", buddyId: "p", role: "buddy", text: "It is green.", at, helps: "g1" } as const;
+    expect(buddyChat({ ...state(), buddyMessages: [helped] }, "p")).toEqual([]);
     const other = { ...line, itemId: "o", requestId: undefined, title: "Docs" };
     const both = state({ buddyMessages: [report([line, other])] });
     const [message] = buddyChat(both, "p");

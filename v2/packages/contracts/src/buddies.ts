@@ -348,6 +348,8 @@ export const BuddyMessage = z.object({
   team: Id.optional(),
   /** On a "you" message sent in a group: the group it was sent in. */
   group: Id.optional(),
+  /** The group this helps: a member asked a teammate there, whose own chat keeps the question and its answer. */
+  helps: Id.optional(),
   /** On a "buddy" message: it asks what the buddy should focus on, so the chat offers focus answers under it. */
   asks: z.literal("focus").optional(),
   /** On an unanswered "buddy" message: the agent that needs a new sign-in, so the chat offers to open its settings. */
@@ -356,6 +358,14 @@ export const BuddyMessage = z.object({
   report: Report.optional(),
 });
 export type BuddyMessage = z.infer<typeof BuddyMessage>;
+
+/**
+ * Whether a message belongs to the buddy's own chat with the person. What was said in a group stays out of it, also
+ * after the group is deleted, and so does help a teammate gave to one.
+ */
+export function inOwnChat({ team, helps }: Pick<BuddyMessage, "team" | "helps">): boolean {
+  return team === undefined && helps === undefined;
+}
 
 /** web: work done in the buddy's home with its browser, not in a project. plan: a lead's turn on a goal. */
 export const JobKind = z.enum([
@@ -991,6 +1001,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     text: z.string().trim().min(1, "Say something.").max(MAX_GOAL),
     /** Set when another buddy sends it. */
     from: Id.optional(),
+    /** Set when that buddy asks for a group. */
+    helps: Id.optional(),
     /** Internal: it belongs to this team chat message, so the answer shows there, as when the lead sums up @all. */
     team: Id.optional(),
     /**
@@ -1027,6 +1039,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     progress: z.literal(true).optional(),
     /** The team chat message this answers, so the reply shows there. */
     team: Id.optional(),
+    /** The group whose member asked for this answer. */
+    helps: Id.optional(),
     /** It asks what the buddy should focus on. */
     asks: z.literal("focus").optional(),
     /** The agent that needs a new sign-in before the buddy can answer. */
@@ -1239,6 +1253,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
     from: Id.optional(),
     team: Id.optional(),
     group: Id.optional(),
+    helps: Id.optional(),
   }),
   z.object({
     type: z.literal("buddy.chat.replied"),
@@ -1250,6 +1265,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
     unanswered: z.literal(true).optional(),
     progress: z.literal(true).optional(),
     team: Id.optional(),
+    helps: Id.optional(),
     asks: z.literal("focus").optional(),
     /** The agent that needs a new sign-in before the buddy can answer. */
     signIn: z.string().min(1).max(60).optional(),
@@ -2189,7 +2205,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       say({ ...saidIn(event), role: "buddy" });
       // The list's line is what the buddy itself said in its own chat, not a teammate's answer, a note it passed on,
       // or what it said in a group.
-      if (!event.from && !event.to && !event.team)
+      if (!event.from && !event.to && inOwnChat(event))
         updateBuddy(event.buddyId, (buddy) => ({ ...buddy, lastLine: { text: firstSentence(event.text, 100), at } }));
       break;
     case "buddy.chat.thread.set":

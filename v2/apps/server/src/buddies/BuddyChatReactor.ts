@@ -667,7 +667,7 @@ export class BuddyChatReactor {
         buddy,
         `switched:${threadId}`,
         `${leftOutText(nameOf(wanted), why)}, so I'm using ${nameOf(pick.provider)}.`,
-        { progress: true, ...teamOf([first]) },
+        { progress: true, ...placeOf([first]) },
       );
     return threadId;
   }
@@ -1031,6 +1031,8 @@ export class BuddyChatReactor {
       started.push(...(await this.follow(state, buddy, parsed.follows, answer.messageId)));
     }
     // A teammate's message is answered once and not passed on, so two buddies never message each other in a loop.
+    const groupOf = messageGroups(state);
+    const askedIn = answered.map((message) => groupOf(message) ?? message.helps).findLast((entry) => entry);
     if (!wordsOnly)
       for (const [index, tell] of parsed.tells.entries()) {
         const target = buddyNamed(state, tell.buddy);
@@ -1046,6 +1048,7 @@ export class BuddyChatReactor {
             messageId,
             text: tell.text,
             from: buddy.buddyId,
+            ...(askedIn ? { helps: askedIn } : {}),
           } as RuntimeCommand,
           `buddy-chat-tell:${answer.messageId}:${index}`,
         );
@@ -1074,16 +1077,16 @@ export class BuddyChatReactor {
       await this.reply(buddy, `answer:${answer.messageId}`, text, {
         ...(how.progress ? { progress: true as const } : {}),
         ...(how.cut ? { unanswered: true as const } : {}),
-        ...teamOf(answered),
+        ...placeOf(answered),
       });
     // Each message to a teammate shows where it was asked for as its own note, addressed to them.
     for (const note of sent)
-      await this.reply(buddy, note.key, note.text, { to: note.to, ...teamOf(answered) }, note.id);
+      await this.reply(buddy, note.key, note.text, { to: note.to, ...placeOf(answered) }, note.id);
     if (!words) return;
     // The answer goes back to each teammate who asked, as that teammate's own words. Notes meant for the
     // person stay here.
-    for (const { sender, team } of askers(state, answered))
-      await this.reply(sender, `relay:${answer.messageId}:${sender.buddyId}`, words, { from: buddy.buddyId, ...team });
+    for (const { sender, place } of askers(state, answered))
+      await this.reply(sender, `relay:${answer.messageId}:${sender.buddyId}`, words, { from: buddy.buddyId, ...place });
   }
 
   /**
@@ -1109,7 +1112,7 @@ export class BuddyChatReactor {
         if (text)
           await this.reply(buddy, `progress:${answer.messageId}:${piece.start}`, text, {
             progress: true,
-            ...teamOf([asked]),
+            ...placeOf([asked]),
           });
       }
   }
@@ -1214,12 +1217,13 @@ export class BuddyChatReactor {
       await this.reply(buddy, index === 0 ? key : `${key}:${team ?? "own"}`, text, {
         unanswered: true,
         ...how,
-        ...(team ? { team } : {}),
+        // A button to sign in is only of use in the buddy's own chat.
+        ...(team ? { team } : how.signIn ? {} : placeOf(answered.filter((message) => !message.team))),
       });
-    for (const { sender, team } of askers(state, answered))
+    for (const { sender, place } of askers(state, answered))
       await this.reply(sender, `${key}:${sender.buddyId}`, `I could not answer this time. ${text}`, {
         from: buddy.buddyId,
-        ...team,
+        ...place,
       });
   }
 
@@ -1233,6 +1237,7 @@ export class BuddyChatReactor {
       unanswered?: true;
       progress?: true;
       team?: string;
+      helps?: string;
       signIn?: string;
     } = {},
     messageId: string = stableId(`buddy-chat-reply:${key}`),
@@ -1272,6 +1277,15 @@ export function teamOf(answered: readonly BuddyMessage[]): { team?: string } {
   return team ? { team } : {};
 }
 
+/**
+ * Where a reply shows: the group it answers, or the group it helps when a teammate there asked. Anything the person
+ * asked the buddy itself is answered in its own chat.
+ */
+function placeOf(answered: readonly BuddyMessage[]): { team?: string; helps?: string } {
+  const helps = answered.at(-1)?.helps;
+  return helps && answered.every((message) => message.helps) ? { helps } : teamOf(answered);
+}
+
 /** The teammates who asked, each once, with the team chat message that had them ask, so the answer shows there. */
 function askers(state: RuntimeProjection, answered: readonly BuddyMessage[]) {
   const asked = new Map(answered.flatMap((message) => (message.from ? [[message.from, message] as const] : [])));
@@ -1279,7 +1293,7 @@ function askers(state: RuntimeProjection, answered: readonly BuddyMessage[]) {
     const sender = state.buddies?.find((entry) => entry.buddyId === senderId && !entry.archived);
     const noteId = buddyNoteId(message.messageId);
     const note = state.buddyMessages?.find((entry) => entry.messageId === noteId);
-    return sender ? [{ sender, team: teamOf(note ? [note] : []) }] : [];
+    return sender ? [{ sender, place: placeOf(note ? [note] : []) }] : [];
   });
 }
 

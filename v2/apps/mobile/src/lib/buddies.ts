@@ -2,6 +2,7 @@ import { chatsWaiting, liveReportItems } from "@zli-v2/client-runtime";
 import {
   type BuddyMessage,
   type BuddyProjection,
+  inOwnChat,
   isOpenTask,
   jobGroup,
   type RuntimeProjection,
@@ -116,7 +117,7 @@ export function buddyRows(projection: RuntimeProjection | undefined): BuddyRow[]
  */
 export function buddyChat(projection: RuntimeProjection | undefined, buddyId: string): BuddyMessage[] {
   return (projection?.buddyMessages ?? [])
-    .filter((message) => message.buddyId === buddyId && message.team === undefined && message.from === undefined)
+    .filter((message) => message.buddyId === buddyId && inOwnChat(message) && message.from === undefined)
     .filter(
       ({ report }) => !projection || !report?.items.length || liveReportItems(projection, report.items).length > 0,
     )

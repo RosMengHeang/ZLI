@@ -1187,6 +1187,44 @@ describe("BuddyChatReactor edge cases", () => {
 });
 
 describe("BuddyChatReactor in a group", () => {
+  it("marks help a teammate gives as the group's, question and answer, so its own chat stays its own", async () => {
+    const { engine, projectId, settle, answer } = await setup();
+    await send(engine, {
+      type: "buddy.create",
+      buddy: {
+        buddyId: "b2",
+        name: "Primary",
+        color: "indigo",
+        role: "primary",
+        engine: { mode: "auto" },
+        permissionMode: "read-only",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "buddies.group.create",
+      group: { groupId: "g1", name: "Checkout", buddyIds: ["b1"], leadId: "b1", projectId },
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "buddies.team.send",
+      messageId: "gm-1",
+      text: "Ask Primary how its day was",
+      groupId: "g1",
+    } as RuntimeCommand);
+    await settle();
+    await answer('Asking.\n[[tell buddy="Primary"]]How was your day?[[/tell]]');
+    const state = await answer("Great, thanks!", "b2");
+    const chat = (buddyId: string) => state.buddyMessages?.filter((message) => message.buddyId === buddyId) ?? [];
+    expect(chat("b2").map(({ role, text, helps }) => [role, text, helps])).toEqual([
+      ["you", "How was your day?", "g1"],
+      ["buddy", "Great, thanks!", "g1"],
+    ]);
+    // The group has the answer, and the list of buddies does not repeat it.
+    expect(chat("b1").at(-1)).toMatchObject({ from: "b2", team: "gm-1", text: "Great, thanks!" });
+    expect(state.buddies?.find((entry) => entry.buddyId === "b2")?.lastLine).toBeUndefined();
+  });
+
   it("tells the lead about its group, and runs a goal from there as a team of the group in its project", async () => {
     const { engine, projectId, settle, answer } = await setup();
     await send(engine, {

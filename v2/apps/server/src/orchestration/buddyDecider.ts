@@ -88,6 +88,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
             messageId: command.messageId,
             text: command.text,
             from: sender.buddyId,
+            ...(command.helps ? { helps: command.helps } : {}),
           },
         ];
       }
@@ -116,6 +117,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
           text: command.text,
           ...(command.from ? { from: command.from } : {}),
           ...(command.to ? { to: command.to } : {}),
+          ...(command.helps ? { helps: command.helps } : {}),
           ...(command.unanswered ? { unanswered: true } : {}),
           ...(command.progress ? { progress: true } : {}),
           ...(command.team ? { team: command.team } : {}),

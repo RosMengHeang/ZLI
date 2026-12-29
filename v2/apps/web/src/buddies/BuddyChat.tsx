@@ -13,9 +13,9 @@ import {
   type BuddyProjection,
   buddyQueueId,
   firstSentence,
+  inOwnChat,
   isActiveTask,
   isAppDraft,
-  isGroupSumUp,
   openQuestion,
   type RuntimeProjection,
   type TaskProjection,
@@ -112,10 +112,8 @@ function closingLine(task: TaskProjection): string | undefined {
 export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection): ChatItem[] {
   const items: ChatItem[] = [];
   const tasks = state.tasks ?? [];
-  const groupOf = messageGroups(state);
-  // The lead's sum-up request is ZLI's, not the person's; only its answer shows.
   const messages = (state.buddyMessages ?? []).filter(
-    (message) => message.buddyId === buddy.buddyId && !isGroupSumUp(message) && !groupOf(message),
+    (message) => message.buddyId === buddy.buddyId && inOwnChat(message),
   );
   let lastAsked: string | undefined;
   for (const message of messages) {
@@ -170,16 +168,17 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
       });
   for (const task of tasks) {
     if (task.buddyId !== buddy.buddyId) continue;
-    // A job started in a group is followed, answered and looked at there. Here is only where it went.
+    // A job started in a group is followed, answered and looked at there. Here is only that one waits.
     const group = state.buddyGroups?.find((entry) => entry.groupId === jobGroup(state, task));
     if (group) {
       const waits = task.status === "needs_you" || (task.status === "ready" && !task.quiet);
+      if (!waits) continue;
       items.push({
         kind: "event",
         key: `${task.taskId}-start`,
         at: task.createdAt,
         icon: "zap",
-        text: `${waits ? "Waiting for you" : "Job"} in ${group.name}: ${firstSentence(task.goal, 100)}`,
+        text: `Waiting for you in ${group.name}: ${firstSentence(task.goal, 100)}`,
       });
       continue;
     }
@@ -318,10 +317,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
 
 /** The person's messages in the buddy's own chat that it still has to answer. */
 function ownWaiting(buddy: BuddyProjection, state: RuntimeProjection) {
-  const groupOf = messageGroups(state);
-  return waitingMessages(state, buddy).filter(
-    (message) => !message.from && !isGroupSumUp(message) && !groupOf(message),
-  );
+  return waitingMessages(state, buddy).filter((message) => !message.from && inOwnChat(message));
 }
 
 function clock(iso: string): string {
@@ -560,7 +556,6 @@ const TEAMMATE_WAY = { asked: "asked", replied: "replied", sent: "To" } as const
 
 /** The buddy's newest words ask what it should focus on, and the person has not answered yet. */
 export function asksFocus(buddy: BuddyProjection, state: RuntimeProjection): boolean {
-  const groupOf = messageGroups(state);
   const last = (state.buddyMessages ?? []).findLast(
     (message) =>
       message.buddyId === buddy.buddyId &&
@@ -568,7 +563,7 @@ export function asksFocus(buddy: BuddyProjection, state: RuntimeProjection): boo
       !message.from &&
       !message.to &&
       !message.report &&
-      !groupOf(message),
+      inOwnChat(message),
   );
   return last?.role === "buddy" && last.asks === "focus";
 }
