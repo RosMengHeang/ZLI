@@ -78,6 +78,7 @@ import { freePorts, type PreviewViewLike, RunPreviews, type RunPreviewsHost } fr
 import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
+import { FreezeLog, type FreezeTarget, readFreezes } from "./diagnostics/FreezeLog.js";
 import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
 import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
@@ -546,6 +547,7 @@ async function main(): Promise<void> {
   };
   electronWindow.webContents.on("did-navigate", closePreviews);
   electronWindow.webContents.on("render-process-gone", closePreviews);
+  watchForFreezes(electronWindow, join(dirname(databasePath), "freezes.log"), desktopDiagnostics);
 
   // The runtime starts or adopts the terminal daemon on the first PTY, including restored terminals.
   let latestDescriptor: { url: string; token: string } | undefined;
@@ -1207,6 +1209,42 @@ function showMachine(machineId: string, threadId: string | undefined): void {
   const arrival = threadId ? MoveArrival.safeParse({ machineId, show: { threadId } }).data : undefined;
   if (arrival) arriveOnMachine?.(arrival.machineId, arrival);
   mainWindow.webContents.send("zli:machineframe:show", { machineId, ...(arrival ? { arrival } : {}) });
+}
+
+/** Saves freezes and crashed processes to a file, and adds the ones from earlier launches to the support bundle. */
+function watchForFreezes(window: BrowserWindow, path: string, diagnostics: DesktopDiagnostics): void {
+  for (const { what, event, ...details } of readFreezes(path))
+    diagnostics.record("warn", `Earlier: ${what} ${event}`, { component: "freeze-log", ...details });
+  const freezeLog = new FreezeLog({
+    path,
+    version: app.getVersion(),
+    targets: () => {
+      if (window.isDestroyed() || !window.isFocused()) return [];
+      const pages: FreezeTarget[] = [{ page: window.webContents, what: "ZLI window" }];
+      for (const view of window.contentView.children) {
+        if (!(view instanceof WebContentsView) || !view.getVisible() || !view.webContents) continue;
+        // Only the site: a full address can hold private details.
+        const site = URL.canParse(view.webContents.getURL()) ? new URL(view.webContents.getURL()).origin : "";
+        pages.push({ page: view.webContents, what: "Browser page", details: { site } });
+      }
+      return pages;
+    },
+    appDetails: () => ({
+      processes: app.getAppMetrics().map((metric) => ({
+        type: metric.type,
+        cpuPercent: Math.round(metric.cpu.percentCPUUsage),
+        memoryMb: Math.round(metric.memory.workingSetSize / 1024),
+      })),
+    }),
+  });
+  app.on("render-process-gone", (_event, contents, { reason, exitCode }) => {
+    if (reason !== "clean-exit")
+      freezeLog.record(contents === window.webContents ? "ZLI window" : "Page", "crashed", { reason, exitCode });
+  });
+  app.on("child-process-gone", (_event, { type, name, reason, exitCode }) => {
+    if (reason !== "clean-exit") freezeLog.record(name ?? type, "crashed", { reason, exitCode });
+  });
+  freezeLog.start();
 }
 
 function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
