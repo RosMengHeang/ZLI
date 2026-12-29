@@ -73,6 +73,7 @@ async function render(
   onAddFolder?: (path?: string) => Promise<string | undefined>,
   only: readonly ProjectProjection[] = projects,
   scratch?: ScratchPlace,
+  started = false,
 ) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -86,6 +87,7 @@ async function render(
             worktree={worktrees[0] as WorktreeProjection}
             worktrees={worktrees}
             git
+            started={started}
             onMove={onMove}
             onAddFolder={onAddFolder}
           />
@@ -261,9 +263,15 @@ describe("WorkspaceBar", () => {
     expect(document.querySelector(".place-menu")).toBeNull();
   });
 
+  it("leaves Local to the Worktree switch before the first message", async () => {
+    const container = await render(async () => undefined);
+    expect(container.textContent).not.toContain("Local");
+    expect(container.querySelector('button[aria-label$="Now: Local, main"]')).not.toBeNull();
+  });
+
   it("only says where the agent works once the chat has started", async () => {
     // Adding folders is still on offer elsewhere, but this chat's folder is fixed.
-    const container = await render(undefined, async () => undefined);
+    const container = await render(undefined, async () => undefined, projects, undefined, true);
     expect(container.querySelectorAll("button")).toHaveLength(0);
     expect(container.textContent).toContain("api");
     expect(container.textContent).toContain("Local");

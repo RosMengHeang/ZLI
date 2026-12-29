@@ -4,7 +4,7 @@ import {
   startingPermission,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
-import { useContext, useState } from "react";
+import { useState } from "react";
 
 import { useAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
@@ -22,7 +22,6 @@ import { ChatStart } from "./ChatView.js";
 import { Composer, type ComposerAttachment } from "./Composer.js";
 import { readDraft } from "./drafts.js";
 import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
-import { ScratchPlaceContext } from "./scratchPlace.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 
 /** What a draft chat's settings can change to before its first message. */
@@ -70,7 +69,6 @@ export function DraftChat({
   /** Resolves with a message when the agent could not start. */
   onSend(message: DraftMessage): Promise<string | undefined>;
 }) {
-  const scratch = useContext(ScratchPlaceContext);
   const [chosenEffort, setChosenEffort] = useState<string>();
   const [error, setError] = useState<string>();
   const provider = launch.provider;
@@ -104,8 +102,6 @@ export function DraftChat({
   const project = projection.projects.find((candidate) => candidate.projectId === worktree.projectId);
   const name = providerDisplayName(provider, projection.providers);
   const [branch] = useState(() => chatBranch(launch.sessionId));
-  // Counts "Start from an issue" clicks; the message box opens the picker and attaches the issue it gets.
-  const [issueRequest, setIssueRequest] = useState(0);
   const [clearRequest, setClearRequest] = useState(0);
   const permissionMode = startingPermission(provider, launch.permissionMode ?? "supervised");
 
@@ -122,17 +118,7 @@ export function DraftChat({
               </span>
             </p>
           ) : null}
-          <ChatStart
-            provider={provider}
-            folder={project?.name}
-            projectId={project?.projectId}
-            // The scratch folder has no issues to start from.
-            onStartFromIssue={
-              project && project.projectId !== scratch?.projectId
-                ? () => setIssueRequest((count) => count + 1)
-                : undefined
-            }
-          />
+          <ChatStart provider={provider} folder={project?.name} projectId={project?.projectId} />
         </div>
       </div>
       <div className="chat-dock">
@@ -211,7 +197,6 @@ export function DraftChat({
             }}
             active={active}
             draftKey={launch.sessionId}
-            issueRequest={issueRequest || undefined}
             clearRequest={clearRequest || undefined}
           />
         </div>
