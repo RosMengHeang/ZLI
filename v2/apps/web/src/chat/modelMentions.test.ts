@@ -1,4 +1,4 @@
-import type { Account, ProviderDiscovery } from "@zli-v2/contracts";
+import { type Account, type ProviderDiscovery, withoutRoutes } from "@zli-v2/contracts";
 import { THEME_IDS, THEMES } from "@zli-v2/ui/themes";
 import { describe, expect, it } from "vitest";
 
@@ -7,10 +7,11 @@ import {
   hideRoutes,
   loginNames,
   matchModels,
+  type ModelRoute,
+  mentionText,
   modelSpans,
   nameSpans,
   revealRoutes,
-  withoutRoutes,
 } from "./modelMentions.js";
 
 /** The web package has no Node types, and Vitest hands CSS imports over empty. */
@@ -64,8 +65,8 @@ describe("model names in messages", () => {
       "Claude Opus 5.6",
     ]);
     expect(catalog.models.at(-1)?.routes).toEqual([
-      { provider: "claude-code", agent: "Claude Code", account: undefined },
-      { provider: "cursor-agent", agent: "Cursor", account: undefined },
+      { provider: "claude-code", model: "opus", agent: "Claude Code", accountId: "usual", account: undefined },
+      { provider: "cursor-agent", model: "claude-opus-5-6", agent: "Cursor", accountId: "usual", account: undefined },
     ]);
   });
 
@@ -92,10 +93,11 @@ describe("model names in messages", () => {
       ]);
       expect(models.find((model) => model.label === "Opus 5.6")?.routes).toHaveLength(3);
     }
-    const text = "@Opus 5.6 · Grok Build or @claude-opus-5-6 · Claude Code";
+    const text =
+      "@Opus 5.6 · Grok Build [cursor-agent/usual/claude-opus-5-6] or @claude-opus-5-6 · Claude Code [claude-code/usual/opus]";
     expect(modelSpans(text, buildModelCatalog(real)).map((span) => [span.model.label, span.route])).toEqual([
-      ["Opus 5.6", " · Grok Build"],
-      ["claude-opus-5-6", " · Claude Code"],
+      ["Opus 5.6", " · Grok Build [cursor-agent/usual/claude-opus-5-6]"],
+      ["claude-opus-5-6", " · Claude Code [claude-code/usual/opus]"],
     ]);
   });
 
@@ -104,26 +106,79 @@ describe("model names in messages", () => {
     const droid = { provider: "droid", displayName: "Droid", status: "found" } as ProviderDiscovery;
     const signedOut = { ...droid, login: { status: "signed-out" } } as ProviderDiscovery;
     const off = (accounts: string[]) => ({ agents: [], accounts });
-    expect(loginNames(droid, [], off([]))).toEqual([undefined]);
-    expect(loginNames(droid, [work], off([]))).toEqual(["Usual login", "Work"]);
-    expect(loginNames(droid, [work], off(["droid:acct-work"]))).toEqual([undefined]);
-    expect(loginNames(droid, [work], off(["droid:usual"]))).toEqual(["Work"]);
-    expect(loginNames(signedOut, [work], off([]))).toEqual(["Work"]);
+    const usual = { id: "usual" };
+    const saved = { id: "acct-work", name: "Work" };
+    expect(loginNames(droid, [], off([]))).toEqual([usual]);
+    expect(loginNames(droid, [work], off([]))).toEqual([{ ...usual, name: "Usual login" }, saved]);
+    expect(loginNames(droid, [work], off(["droid:acct-work"]))).toEqual([usual]);
+    expect(loginNames(droid, [work], off(["droid:usual"]))).toEqual([saved]);
+    expect(loginNames(signedOut, [work], off([]))).toEqual([saved]);
     expect(loginNames(signedOut, [], off([]))).toEqual([]);
+    // Two accounts can share a name, even the usual login's.
+    const twins = [work, { ...work, id: "acct-2" }, { ...work, id: "acct-3", label: "Usual login" }];
+    const named = [...twins.slice(0, 2), { ...work, id: "acct-4", label: "Work (1)" }];
+    expect(loginNames(droid, named, off(["droid:usual"])).map((login) => login.name)).toEqual([
+      "Work (2)",
+      "Work (3)",
+      "Work (1)",
+    ]);
+    expect(loginNames(droid, twins, off([])).map((login) => login.name)).toEqual([
+      "Usual login (1)",
+      "Work (1)",
+      "Work (2)",
+      "Usual login (2)",
+    ]);
   });
 
-  it("reads the agent and account after a name, and stops at words that are neither", () => {
-    const accounts = ["Work", "Work 2"].map((label) => ({ id: label, provider: "claude-code", label })) as Account[];
-    const read = (text: string) => modelSpans(text, catalog, accounts).map((span) => span.route);
-    expect(read("@Claude Opus 5.6 · Claude Code · Work 2, then")).toEqual([" · Claude Code · Work 2"]);
-    expect(read("@Claude Opus 5.6 · Claude Code · Usual login")).toEqual([" · Claude Code · Usual login"]);
-    expect(read("@Claude Opus 5.6 · Cursor · Work")).toEqual([" · Cursor"]);
-    expect(read("@Claude Opus 5.6 · Claude Code · Workshop")).toEqual([" · Claude Code"]);
-    expect(read("@Claude Opus 5.6 · Codex and @GPT-6.3 · Codex")).toEqual(["", " · Codex"]);
+  it("takes the route from its ids, whatever the account is called or typed after it", () => {
+    const model = catalog.models.find((entry) => entry.label === "Claude Opus 5.6");
+    if (!model) throw new Error("Expected the model.");
+    for (const account of ["Work", "Work · EU", "Work [old]", "a@b.co", "@home", "Usual login"]) {
+      const text = mentionText(model, {
+        provider: "droid",
+        model: "a/opus[1m]",
+        agent: "Droid",
+        accountId: "acct-1",
+        account,
+      });
+      const [span, ...others] = modelSpans(`Ask ${text} 2 things`, catalog);
+      expect(others).toEqual([]);
+      expect([span?.start, span?.end], account).toEqual([4, 4 + text.length]);
+      expect(span?.route).toMatch(/ \[droid\/acct-1\/a%2Fopus%5B1m%5D\]$/u);
+      expect(withoutRoutes(`Ask ${text} 2 things`)).toBe("Ask @Claude Opus 5.6 2 things");
+    }
+    // A name with the mark in it does not end early.
+    const odd = mentionText({ ...model, label: "Claude · Pro" }, { ...model.routes[0], account: "Work" } as ModelRoute);
+    expect(withoutRoutes(odd)).toBe("@Claude - Pro");
+    // Words alone are not a pick from the list.
+    expect(modelSpans("@Claude Opus 5.6 · Droid · Work", catalog).map((span) => span.route)).toEqual([""]);
+    // A model no agent lists any more still reads as one.
+    expect(modelSpans("@Old One · Droid [droid/usual/old]", buildModelCatalog(undefined))[0]?.model.label).toBe(
+      "Old One",
+    );
+  });
+
+  it("reads a pick after another mention, and nothing that only looks like one", () => {
+    const pick = "@Claude Opus 5.6 · Droid · Work [droid/acct-1/opus]";
+    expect(withoutRoutes(`@Bob · please ask ${pick}`)).toBe("@Bob · please ask @Claude Opus 5.6");
+    for (const text of ["See @team · docs [src/main]", "See @team · docs [src/main/app]", "@a · b [droid/usual/%zz]"])
+      expect(withoutRoutes(text)).toBe(text);
+  });
+
+  it("reads a long text without a route in a straight line", () => {
+    const time = (length: number) => {
+      const text = "@a · ".repeat(length);
+      const start = performance.now();
+      withoutRoutes(text);
+      return performance.now() - start;
+    };
+    time(2_000);
+    expect(time(80_000)).toBeLessThan(500);
   });
 
   it("hides each route in the message box without moving a letter, and gives every one back", () => {
-    const text = "Ask @Claude Opus 5.6 · Claude Code and @Claude Opus 5.6 · Cursor, not @GPT-6.3";
+    const text =
+      "Ask @Claude Opus 5.6 · Claude Code [claude-code/usual/opus] and @Claude Opus 5.6 · Cursor [cursor-agent/usual/claude-opus-5-6], not @GPT-6.3";
     const shown = hideRoutes(text, nameSpans(text, modelSpans(text, catalog), new Set()));
     expect(shown).toHaveLength(text.length);
     expect(shown.replace(/[\ufe00-\ufe0f]/gu, "")).toBe("Ask @Claude Opus 5.6 and @Claude Opus 5.6, not @GPT-6.3");
@@ -134,9 +189,29 @@ describe("model names in messages", () => {
     expect(revealRoutes("ok \u2764\ufe0f")).toBe("ok \u2764\ufe0f");
   });
 
+  it("drops the route of a name that was edited, and keeps the others", () => {
+    const text =
+      "Ask @Claude Opus 5.6 · Claude Code [claude-code/usual/opus] and @GPT-6.3 · Codex [codex/usual/gpt-6.3] now";
+    const shown = hideRoutes(text, nameSpans(text, modelSpans(text, catalog), new Set()));
+    const edited = shown.replace("Opus", "Sonnet");
+    const draft = "Ask @Claude Sonnet 5.6 and @GPT-6.3 · Codex [codex/usual/gpt-6.3] now";
+    expect(revealRoutes(edited)).toBe(draft);
+    // Undo brings the name back, and its route with it.
+    expect(revealRoutes(shown)).toBe(text);
+  });
+
+  it("leaves a tag alone when its model id is not one an agent could be given", () => {
+    for (const id of ["%20", "%0Aopus", "opus%20", "a".repeat(201), "%zz"]) {
+      const text = `Ask @Something · Droid [droid/usual/${id}]`;
+      expect(withoutRoutes(text), id).toBe(text);
+    }
+  });
+
   it("leaves where a model runs out of a title", () => {
-    expect(withoutRoutes("Get @Claude Opus 5.6 · Cursor to review", providers)).toBe("Get @Claude Opus 5.6 to review");
-    expect(withoutRoutes("Docs · Cursor", providers)).toBe("Docs · Cursor");
+    expect(withoutRoutes("Get @Claude Opus 5.6 · Cursor [cursor-agent/usual/claude-opus-5-6] to review")).toBe(
+      "Get @Claude Opus 5.6 to review",
+    );
+    expect(withoutRoutes("Docs · Cursor [a/b]")).toBe("Docs · Cursor [a/b]");
   });
 
   it("finds whole names only, the longest that fits", () => {

@@ -2,6 +2,7 @@ export * from "./agentAlerts.js";
 export * from "./agentFit.js";
 export * from "./attachedContext.js";
 export * from "./attachedFiles.js";
+export * from "./authoredText.js";
 export * from "./buddyConversations.js";
 export * from "./chatSearch.js";
 export * from "./chatSwitch.js";

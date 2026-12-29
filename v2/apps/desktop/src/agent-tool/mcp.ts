@@ -306,7 +306,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
       model: {
         type: "string",
         description:
-          'Pass the requested model by id or name. Otherwise omit it to inherit your model on the same provider. When the person writes "@Model · Agent · Account", such as "@Claude Opus 5.5 · Droid · Work", they picked all three: pass that model, that agent as provider, and that account. ZLI refuses to start that model anywhere else while it is what they asked for.',
+          'Pass the requested model by id or name. Otherwise omit it to inherit your model on the same provider. When the person writes "@Model · Agent · Account [provider/account id/model id]", they picked all three: pass the provider, account id, and model id from the brackets. ZLI refuses to start that model anywhere else while it is what they asked for.',
       },
       reasoning: {
         type: "string",

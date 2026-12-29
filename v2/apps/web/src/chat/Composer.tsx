@@ -72,8 +72,8 @@ import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
 import {
   copyWithRoutes,
+  draftInBox,
   MentionLayer,
-  revealRoutes,
   selectNameBeforeCaret,
   useBoxNames,
   useModelSpans,
@@ -1406,7 +1406,7 @@ export function Composer({
               ref={textareaRef}
               value={shownDraft}
               onChange={(event) => {
-                setDraft(revealRoutes(event.target.value));
+                setDraft(draftInBox(event.target));
                 menu.trackCaret(event);
               }}
               onSelect={menu.trackCaret}

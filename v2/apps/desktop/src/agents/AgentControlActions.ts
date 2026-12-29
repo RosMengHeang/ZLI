@@ -111,7 +111,7 @@ export type AgentSummary = {
 };
 
 type Agent = AgentSummary & { createdAt: string };
-type WorkerStart = AgentControlStartInput & { provider: ListedProviderKind; verifiedId?: string };
+type WorkerStart = AgentControlStartInput & { provider: ListedProviderKind; verifiedId?: string; exactModel?: boolean };
 
 type AgentSettings = { access: AgentToolAccess; scope: AgentToolScope };
 
@@ -837,7 +837,9 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         const accounts = await savedAccounts();
         const forProvider = accounts.filter((account) => account.provider === input.provider);
         const key = requested.toLowerCase();
-        let match = forProvider.find((account) => account.id === requested || account.label.toLowerCase() === key);
+        let match =
+          forProvider.find((account) => account.id === requested) ??
+          forProvider.find((account) => account.label.toLowerCase() === key);
         if (!match) {
           const partials = forProvider.filter((account) => account.label.toLowerCase().includes(key));
           const [only] = partials;
@@ -1293,7 +1295,7 @@ function workerProvider(
  */
 export function workerModel(
   state: Pick<RuntimeProjection, "providers">,
-  input: { provider: string; model?: string | undefined },
+  input: { provider: string; model?: string | undefined; exactModel?: boolean },
   lead: { provider: string; model?: string | undefined } | undefined,
 ): string | undefined {
   const asked = input.model?.trim();
@@ -1301,8 +1303,13 @@ export function workerModel(
   const models = options?.status === "found" ? (options.models ?? []) : [];
   if (asked) {
     if (models.length === 0) return asked;
-    const match = matchingModel(models, asked);
+    const match = input.exactModel ? models.find((option) => option.id === asked) : matchingModel(models, asked);
     if (match) return match.id;
+    if (input.exactModel)
+      throw new BrowserControlError(
+        `The person picked ${asked}, but ${options?.displayName ?? input.provider} does not list it now. Tell them to pick again instead of using another model.`,
+        409,
+      );
     const choices = models.map((option) => (option.label === option.id ? option.id : `${option.id} (${option.label})`));
     throw new BrowserControlError(
       `${asked} is not a model ${options?.displayName ?? input.provider} offers here. Pick one of: ${choices.join(", ")}.`,

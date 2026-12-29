@@ -453,7 +453,10 @@ export async function startRuntime(options: {
   const checkpoints = new TurnCheckpoints(engine, new GitProcess({ maxOutputBytes: 4 * 1024 * 1024 }));
   const providerReactor = new ProviderReactor(engine, providerService, checkpoints, {
     resolveAccount,
-    accounts: async () => (await accounts.list()).accounts,
+    accounts: async () => {
+      const { accounts: saved, problem } = await accounts.list();
+      return problem ? undefined : saved;
+    },
     // What the person sends from an app card, ZLI runs itself with the saved key.
     runApps: (tool, params) => appsProxy.run(tool, params),
     ...idleStopOption(process.env.ZLI_AGENT_IDLE_STOP_MS),

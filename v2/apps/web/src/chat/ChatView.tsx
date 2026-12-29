@@ -21,6 +21,7 @@ import {
   teamDefaults,
   type WorktreeProjection,
   worksForBuddy,
+  withoutRoutes,
 } from "@zli-v2/contracts";
 import {
   Fragment,
@@ -3122,7 +3123,7 @@ function QueuedMessages({
       <ol className="chat-queue-list">
         {queued.map((message, index) => {
           const typed = splitAttachedFiles(message.text);
-          const preview = splitAttachedContext(typed.text).body.trim().split(/\r?\n/u)[0] ?? "";
+          const preview = withoutRoutes(splitAttachedContext(typed.text).body.trim().split(/\r?\n/u)[0] ?? "");
           const uploads = message.attachments ?? [];
           const files = [...uploads.map((file) => file.name), ...typed.paths.map(fileName)];
           const onlyImages = typed.paths.length === 0 && uploads.every((file) => file.mimeType !== "text/plain");
@@ -3131,7 +3132,7 @@ function QueuedMessages({
               <span className="chat-queue-index" aria-hidden="true">
                 {index + 1}
               </span>
-              <span className="chat-queue-text" title={message.text}>
+              <span className="chat-queue-text" title={withoutRoutes(message.text)}>
                 {preview}
               </span>
               {files.length > 0 ? (
@@ -3419,7 +3420,9 @@ function lastTurnId(messages: readonly ThreadMessageProjection[]): string | unde
 /** A short name for the chat, from its first message, for the chats branched from it. */
 function displayTitle(messages: readonly ThreadMessageProjection[]): string {
   const first = messages.find((message) => message.role === "user" && message.text.trim())?.text.trim() ?? "a chat";
-  const line = splitAttachedContext(splitAttachedFiles(first).text).body.split(/\r?\n/u)[0]?.trim() || "a chat";
+  const line =
+    withoutRoutes(splitAttachedContext(splitAttachedFiles(first).text).body.split(/\r?\n/u)[0] ?? "").trim() ||
+    "a chat";
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 }
 

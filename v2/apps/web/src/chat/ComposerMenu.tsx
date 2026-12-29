@@ -129,7 +129,7 @@ function routeItems(model: ModelMention, provider: string | undefined): Item[] {
     ...model.routes.map(
       (route): Item => ({
         kind: "route",
-        key: `route:${route.provider}:${route.account ?? ""}`,
+        key: `route:${route.provider}:${route.accountId}`,
         group,
         route,
         detail: route.account ?? "",
@@ -379,9 +379,10 @@ export function useComposerMenu({
         apply(trigger, `@${item.option.name}`);
         return;
       case "model": {
-        const next = apply(trigger, mentionText(item.model));
+        const [only, ...others] = item.model.routes;
+        const next = apply(trigger, mentionText(item.model, others.length === 0 ? only : undefined));
         setDismissedAt(undefined);
-        setPicked(item.model.routes.length > 1 ? { model: item.model, start: trigger.start, ...next } : undefined);
+        setPicked(others.length > 0 ? { model: item.model, start: trigger.start, ...next } : undefined);
         return;
       }
       case "route":
