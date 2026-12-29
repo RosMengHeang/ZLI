@@ -6,7 +6,7 @@ import { Animated, Image, PanResponder, StyleSheet, View } from "react-native";
 import { useLink } from "../LinkContext.js";
 import { coast, type Placed, type Point, pagePoint, placePage, type Size } from "../lib/browserView.js";
 import { usePalette } from "../theme.js";
-import { EmptyState } from "./components.js";
+import { EmptyState, useReducedMotion } from "./components.js";
 
 /** `filled` is the part of the picture the page takes up, from its top left. */
 type Frame = Size & { readonly key: number; readonly uri: string; readonly filled: number };
@@ -15,6 +15,8 @@ type Frame = Size & { readonly key: number; readonly uri: string; readonly fille
 const SCROLL_MS = 32;
 /** A finger that moved less than this tapped. */
 const TAP_SLOP = 8;
+/** How long the mark under a tap shows. */
+const MARK_MS = 200;
 
 /**
  * A desktop tab's live picture, and the fingers on it. It keeps the frames to itself, so a new one does not draw the
@@ -22,13 +24,11 @@ const TAP_SLOP = 8;
  */
 export function StreamedPage({
   tabId,
-  paced,
   full,
   onInput,
   onSize,
 }: {
   tabId: BrowserTabId;
-  paced: boolean;
   /** The room without the keyboard, once known. */
   full: Size | undefined;
   onInput: (event: BrowserInputEvent) => void;
@@ -65,10 +65,7 @@ export function StreamedPage({
     let key = 0;
     let size = "";
     return link.subscribeControl((message) => {
-      if (message.type !== "gateway.browser.frame") return;
-      // Said for every frame, also one from a tab just left, or the desktop would wait for it.
-      if (paced) link.sendControl({ type: "gateway.browser.received", browserTabId: message.browserTabId });
-      if (message.browserTabId !== tabId) return;
+      if (message.type !== "gateway.browser.frame" || message.browserTabId !== tabId) return;
       key += 1;
       const { width, height } = message;
       load({ key, uri: `data:image/jpeg;base64,${message.data}`, width, height, filled: message.filled ?? 1 });
@@ -76,11 +73,13 @@ export function StreamedPage({
       size = `${width}x${height}`;
       onSize({ width, height });
     });
-  }, [link, paced, tabId, onSize, load]);
+  }, [link, tabId, onSize, load]);
 
   const placed = shown && room ? placePage(shown, room, full ?? room, focus) : undefined;
   const now = useRef<{ page: Size | undefined; placed: Placed | undefined }>({ page: undefined, placed: undefined });
   now.current = { page: shown, placed };
+  const still = useRef(false);
+  still.current = useReducedMotion();
   const input = useRef(onInput);
   input.current = onInput;
 
@@ -130,7 +129,8 @@ export function StreamedPage({
           setFocus(from);
           setTouched({ x: event.nativeEvent.locationX, y: event.nativeEvent.locationY });
           mark.setValue(0.35);
-          Animated.timing(mark, { toValue: 0, duration: 350, useNativeDriver: true }).start();
+          const how = still.current ? { delay: MARK_MS, duration: 0 } : { duration: MARK_MS };
+          Animated.timing(mark, { toValue: 0, ...how, useNativeDriver: true }).start();
           return;
         }
         if (dx !== last.x || dy !== last.y) scroll(dx - last.x, dy - last.y);

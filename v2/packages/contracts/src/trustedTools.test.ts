@@ -28,12 +28,16 @@ describe("isPanelToolCall", () => {
       "mcp__zli-browser__mobile_tap",
       "mcp__zli-browser-tools__browser_open",
       "mcp__playwright__browser_click",
+      "mcp__zli_browser__browser_open",
+      "zli_mobile_mobile_tap",
+      "browser_click (zli_browser MCP Server)",
       "browser_click (zli-browser-tools MCP Server)",
       "browser_click (playwright MCP Server)",
       "rm -rf build # zli-browser_browser_open",
     ])
       expect(isPanelToolCall(name), name).toBe(false);
     expect(isPanelTool("zli-browser", "browser_open")).toBe(true);
+    expect(isPanelTool("zli_browser", "browser_open")).toBe(false);
     expect(isPanelTool("playwright", "browser_open")).toBe(false);
   });
 });

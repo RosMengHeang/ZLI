@@ -176,9 +176,9 @@ describe("PhonePush", () => {
     await push.settled();
     expect(calls).toHaveLength(1);
     expect(calls[0]?.messages).toMatchObject([
-      { title: "Codex", subtitle: "Asks to run a command", body: "Install expo-camera", data: { threadId } },
+      { title: "Codex", subtitle: "Asks to run a command", body: "Open ZLI to see it and answer.", data: { threadId } },
     ]);
-    expect(calls[0]?.init.body).not.toContain("npx");
+    expect(calls[0]?.init.body).not.toMatch(/npx|expo-camera/u);
   });
 
   it("plays a sound for a request, with the same words as the phone's own alert", async () => {

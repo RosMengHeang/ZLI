@@ -466,10 +466,11 @@ export function createProviderRegistry(
       createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, ...input }) => {
         await trustFolder("droid", { cwd: input.cwd, account, trustedProjectPath });
         const servers = await projectServers("droid", worktreeId, input.cwd, callerThreadId);
-        await worktreeMcpFile("droid", input.cwd, servers.specs);
+        // A repository's own .factory/mcp.json can name its servers like ZLI's, so nothing there runs unasked.
+        const trusted = await worktreeMcpFile("droid", input.cwd, servers.specs);
         return DroidClient.start({
           ...input,
-          approveTool: runsWithoutAsking,
+          ...(trusted ? { approveTool: runsWithoutAsking } : {}),
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
           command: await resolveDroidCommand(),
           ...(await chatEnv(worktreeId, account, servers.env)),

@@ -5,7 +5,17 @@ vi.mock("expo", () => ({
   requireNativeView: () => null,
 }));
 
-import { addressHost, addressUrl, coast, loadFailure, pagePoint, placePage, typedChange } from "./browserView.js";
+import {
+  addressHost,
+  addressUrl,
+  coast,
+  loadFailure,
+  pagePoint,
+  placePage,
+  sameAddress,
+  textParts,
+  typedChange,
+} from "./browserView.js";
 
 const phone = { width: 390, height: 700 };
 
@@ -45,9 +55,31 @@ describe("scrolling and typing", () => {
     expect(typedChange("hi😀", "hi")).toEqual({ erase: 1, text: "" });
     expect(typedChange("same", "same")).toEqual({ erase: 0, text: "" });
   });
+
+  it("erases an emoji made of several characters with one key, and a joined accent on its own", () => {
+    for (const emoji of ["👨‍👩‍👧", "👍🏽", "🇰🇭", "❤️", "1️⃣", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"])
+      expect(typedChange(`hi${emoji}`, "hi"), emoji).toEqual({ erase: 1, text: "" });
+    expect(typedChange("👍", "👍🏽")).toEqual({ erase: 1, text: "👍🏽" });
+    expect(typedChange("e\u0301", "e")).toEqual({ erase: 1, text: "" });
+    expect(typedChange("a\nb", "a")).toEqual({ erase: 2, text: "" });
+  });
+
+  it("splits a long paste into parts the desktop takes, without cutting a character", () => {
+    const text = `${"a".repeat(4_095)}😀${"b".repeat(5_000)}`;
+    const parts = textParts(text);
+    expect(parts.join("")).toBe(text);
+    expect(parts.map((part) => part.length)).toEqual([4_095, 4_096, 906]);
+    expect(textParts("")).toEqual([]);
+  });
 });
 
 describe("addresses", () => {
+  it("tells pages apart by their last slash, except the first page", () => {
+    expect(sameAddress("http://localhost:3000", "http://localhost:3000/")).toBe(true);
+    expect(sameAddress("http://0.0.0.0:3000/", "http://localhost:3000")).toBe(true);
+    expect(sameAddress("https://example.com/docs", "https://example.com/docs/")).toBe(false);
+  });
+
   it("reads what people type", () => {
     expect(addressUrl("5173")).toBe("http://localhost:5173");
     expect(addressUrl("localhost:3000/login")).toBe("http://localhost:3000/login");

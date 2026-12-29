@@ -210,6 +210,32 @@ describe("device manager", () => {
     }
   });
 
+  it("leaves a new stream alone when the one before it ended while nobody watched", async () => {
+    vi.useFakeTimers();
+    try {
+      const ends: ((reason: string) => void)[] = [];
+      const closed: number[] = [];
+      const devices = new DeviceManager({
+        android: androidFake() as unknown as AndroidDriver,
+        ios: new FakeDriver("ios", [iphone]),
+        scrcpyServer: async () => "/zli/scrcpy-server",
+        startScrcpy: async ({ onClose }) => {
+          const index = ends.push((reason) => onClose?.(reason)) - 1;
+          return { send: () => true, close: async () => void closed.push(index), closed: false };
+        },
+      });
+      await devices.startStream(pixel.deviceId);
+      await devices.stopStream(pixel.deviceId, "panel");
+      await vi.advanceTimersByTimeAsync(10_000);
+      ends[0]?.("adb restarted");
+      await devices.startStream(pixel.deviceId);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect({ closed, viewers: devices.viewerCount(pixel.deviceId) }).toEqual({ closed: [], viewers: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("starts the video over for a window that joins when the device cannot be asked", async () => {
     const sessions: { closed: boolean; reason?: string }[] = [];
     let closing: Promise<void> | undefined;

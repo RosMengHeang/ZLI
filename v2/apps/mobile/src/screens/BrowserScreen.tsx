@@ -5,7 +5,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useQuietProjection, useQuietSnapshot } from "../LinkContext.js";
-import { addressHost, loadFailure, type Size, typedChange } from "../lib/browserView.js";
+import { addressHost, loadFailure, type Size, sameAddress, textParts, typedChange } from "../lib/browserView.js";
 import { isLoopbackUrl, normalizeLoopbackUrl } from "../lib/previewTunnel.js";
 import { useNavigation } from "../navigation.js";
 import { GUTTER, radius, space, TAP, type, usePalette } from "../theme.js";
@@ -55,6 +55,8 @@ export function BrowserScreen({
   /** The tabs there were when the phone asked for another, so the new one is known when it comes. */
   const opening = useRef<ReadonlySet<string> | undefined>(undefined);
   const [waiting, setWaiting] = useState(false);
+  /** The phone just connected, so the next list says whether a page asked for before that still opened. */
+  const relisting = useRef(false);
   const wantedUrl = useRef(initialUrl);
   const [error, setError] = useState<string>();
   /** Tabs laid out for this phone. The desktop puts their size back when the phone stops watching. */
@@ -62,6 +64,8 @@ export function BrowserScreen({
   const [pageSize, setPageSize] = useState<Size>();
   const [full, setFull] = useState<Size>();
   const [typing, setTyping] = useState<Typing>();
+  /** Whether the field last tapped on the page is a password, for typing opened again from the menu. */
+  const secretField = useRef(false);
   const [sheet, setSheet] = useState<"tabs" | "menu">();
   const [attempt, setAttempt] = useState(0);
 
@@ -91,7 +95,13 @@ export function BrowserScreen({
         if (message.type === "gateway.browser.tabs") {
           const known = opening.current;
           const added = known && message.tabs.find((entry) => !known.has(entry.browserTabId));
+          const missed = relisting.current && !added;
+          relisting.current = false;
           setTabs(message.tabs);
+          if (missed) {
+            opening.current = undefined;
+            setWaiting(false);
+          }
           if (added) {
             opening.current = undefined;
             setWaiting(false);
@@ -105,6 +115,7 @@ export function BrowserScreen({
           setWaiting(false);
           setError(message.message);
         } else if (message.type === "gateway.browser.focus" && message.browserTabId === tabIdRef.current) {
+          secretField.current = message.secret;
           setTyping((current) =>
             message.editable ? { id: (current?.id ?? 0) + 1, secret: message.secret } : undefined,
           );
@@ -113,9 +124,19 @@ export function BrowserScreen({
     [link],
   );
 
+  // Said for every frame, also while an error covers the page, or the desktop would wait for it and send no more.
+  useEffect(() => {
+    if (!browserPhone) return;
+    return link.subscribeControl((message) => {
+      if (message.type === "gateway.browser.frame")
+        link.sendControl({ type: "gateway.browser.received", browserTabId: message.browserTabId });
+    });
+  }, [link, browserPhone]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new connection has to ask again.
   useEffect(() => {
     if (!online || !supported || !worktree) return;
+    relisting.current = true;
     link.sendControl({ type: "gateway.browser.list", worktreeId: worktree });
   }, [link, online, supported, worktree, snapshot.generation]);
 
@@ -135,6 +156,7 @@ export function BrowserScreen({
     if (!ready || !tabId || !full) return;
     setError(undefined);
     setTyping(undefined);
+    secretField.current = false;
     setPageSize(undefined);
     link.sendControl({
       type: "gateway.browser.subscribe",
@@ -149,12 +171,12 @@ export function BrowserScreen({
     };
   }, [link, ready, tabId, snapshot.generation, attempt]);
 
-  // After the subscribe above, since the desktop only fits a page the phone watches.
+  // After the subscribe above, since the desktop only fits a page the phone watches. Turning the phone fits it again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new connection or a retry has to fit the page again.
   useEffect(() => {
     if (!ready || !browserPhone || !tabId || !full || !isFitted) return;
     link.sendControl({ type: "gateway.browser.fit", browserTabId: tabId, viewport: phoneViewport(full) });
-  }, [link, ready, browserPhone, tabId, isFitted, snapshot.generation, attempt]);
+  }, [link, ready, browserPhone, tabId, isFitted, full, snapshot.generation, attempt]);
 
   const setFit = (on: boolean) => {
     if (!tabId) return;
@@ -290,22 +312,33 @@ export function BrowserScreen({
               />
             ))}
           </View>
-        ) : failed && tab ? (
-          <EmptyState
-            icon="alert"
-            title="The page did not load"
-            message={failed}
-            action={{ label: "Try again", variant: "primary", onPress: () => go(tab.url) }}
-          />
         ) : (
-          <StreamedPage
-            key={`${tab.browserTabId}:${snapshot.generation}:${attempt}`}
-            tabId={tab.browserTabId}
-            paced={browserPhone}
-            full={full}
-            onInput={input}
-            onSize={setPageSize}
-          />
+          <>
+            {/* It stays under a failure, so the page shows at once when it loads after all. */}
+            <View
+              style={styles.root}
+              accessibilityElementsHidden={failed !== undefined}
+              importantForAccessibility={failed ? "no-hide-descendants" : "auto"}
+            >
+              <StreamedPage
+                key={`${tab.browserTabId}:${snapshot.generation}:${attempt}`}
+                tabId={tab.browserTabId}
+                full={full}
+                onInput={input}
+                onSize={setPageSize}
+              />
+            </View>
+            {failed ? (
+              <View style={[StyleSheet.absoluteFill, { backgroundColor: palette.canvas }]}>
+                <EmptyState
+                  icon="alert"
+                  title="The page did not load"
+                  message={failed}
+                  action={{ label: "Try again", variant: "primary", onPress: () => go(tab.url) }}
+                />
+              </View>
+            ) : null}
+          </>
         )}
       </View>
       {typing && tab ? (
@@ -314,7 +347,7 @@ export function BrowserScreen({
           secret={typing.secret}
           onType={({ erase, text }) => {
             for (let count = 0; count < erase; count += 1) press("Backspace");
-            if (text) input({ kind: "text", text });
+            for (const part of textParts(text)) input({ kind: "text", text: part });
           }}
           onKey={press}
           onClose={() => setTyping(undefined)}
@@ -402,7 +435,7 @@ export function BrowserScreen({
           description="Tap a field on the page first"
           onPress={() => {
             setSheet(undefined);
-            setTyping((current) => ({ id: (current?.id ?? 0) + 1, secret: false }));
+            setTyping((current) => ({ id: (current?.id ?? 0) + 1, secret: secretField.current }));
           }}
         />
         {tab?.canGoForward ? <SheetOption icon="arrowRight" label="Next page" onPress={() => nav("forward")} /> : null}
@@ -500,11 +533,6 @@ function TypeBar({
       <Button label="Done" variant="quiet" onPress={onClose} />
     </View>
   );
-}
-
-function sameAddress(left: string, right: string): boolean {
-  const plain = (url: string) => normalizeLoopbackUrl(url).replace(/\/$/u, "");
-  return plain(left) === plain(right);
 }
 
 /** The phone's own page size. The scale makes the page pick the sharper of its images. */

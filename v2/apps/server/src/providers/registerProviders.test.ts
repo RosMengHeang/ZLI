@@ -247,6 +247,22 @@ describe("Cursor and Droid chats", () => {
     });
   });
 
+  it("lets Droid run ZLI's tools without asking only when the project MCP file is ZLI's", async () => {
+    const cwd = await fakeClis(["droid"]);
+    let ours = true;
+    const registry = createProviderRegistry(
+      {},
+      { mcpServers: async () => [spec], writeWorktreeFile: async () => ours },
+    );
+    const droid = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
+    const threadId = ThreadId.parse("33333333-3333-4333-8333-333333333333");
+    await registry.get("droid")?.startSession({ threadId, cwd, worktreeId: "wt" });
+    expect(droid.mock.lastCall?.[0]).toHaveProperty("approveTool");
+    ours = false;
+    await registry.get("droid")?.startSession({ threadId, cwd, worktreeId: "wt" });
+    expect(droid.mock.lastCall?.[0]).not.toHaveProperty("approveTool");
+  });
+
   it.skipIf(process.platform === "win32")(
     "write ZLI's project MCP file in the worktree before the chat starts, and approve only that file",
     async () => {

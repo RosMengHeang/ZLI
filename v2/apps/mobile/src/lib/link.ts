@@ -75,7 +75,8 @@ const LAN_PROBE_MS = 60_000;
 const KEEPALIVE_MS = 25_000;
 
 const PROPOSAL_TIMEOUT_MS = 15_000;
-const NO_PROPOSALS: readonly MobileProposal[] = [];
+/** Stands for proposals the desktop has not listed yet. An empty list from the desktop is another one. */
+export const NO_PROPOSALS: readonly MobileProposal[] = [];
 
 export type LinkState =
   | { kind: "connecting"; attempt: number }

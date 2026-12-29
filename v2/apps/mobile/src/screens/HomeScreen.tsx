@@ -164,14 +164,18 @@ export function HomeScreen() {
         {error ? (
           <Notice tone="error" message={error} action={{ label: "Dismiss", onPress: () => setError(undefined) }} />
         ) : null}
-        {proposals.map((proposal) => (
-          <ProposalCard
-            key={proposal.proposalId}
-            proposal={proposal}
-            branch={projection?.worktrees.find(({ worktreeId }) => worktreeId === proposal.worktreeId)?.branch}
-            online={online}
-          />
-        ))}
+        {proposals.map((proposal) => {
+          const worktree = projection?.worktrees.find(({ worktreeId }) => worktreeId === proposal.worktreeId);
+          return (
+            <ProposalCard
+              key={proposal.proposalId}
+              proposal={proposal}
+              branch={worktree?.branch}
+              project={projection?.projects.find(({ projectId }) => projectId === worktree?.projectId)?.name}
+              online={online}
+            />
+          );
+        })}
       </View>
     ) : undefined;
   const padding = { paddingBottom: insets.bottom + space.xxl };

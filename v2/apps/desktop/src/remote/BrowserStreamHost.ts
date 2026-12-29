@@ -129,6 +129,8 @@ export class BrowserStreamHost {
   readonly #backend: () => BrowserHostBackend | undefined;
   readonly #casts = new Map<string, ActiveScreencast>();
   readonly #tabWatchers = new Map<number, { send: BrowserViewerSink; worktreeId?: string }>();
+  /** The pages laid out for phones: the size each had before the first one, and the size each phone asked for. */
+  readonly #fits = new Map<string, { before: BrowserViewport | null; sizes: Map<number, BrowserViewport> }>();
   #nextId = 1;
   #unsubscribeBackend: (() => void) | undefined;
 
@@ -145,19 +147,8 @@ export class BrowserStreamHost {
     const viewerId = this.#nextId++;
     const subscribedTabs = new Set<string>();
     const inputs = new Map<string, InputQueue>();
-    /** The size each page had before this phone fitted it to itself. */
-    const fitted = new Map<string, BrowserViewport | null>();
     let paced = false;
     let disposed = false;
-
-    const unfit = (browserTabId: string) => {
-      const before = fitted.get(browserTabId);
-      if (before === undefined) return;
-      fitted.delete(browserTabId);
-      void this.#backend()
-        ?.setViewport(browserTabId, before)
-        .catch(() => undefined);
-    };
 
     const ensureBackendSub = () => {
       if (this.#unsubscribeBackend) return;
@@ -281,7 +272,7 @@ export class BrowserStreamHost {
       unsubscribe: (browserTabId) => {
         subscribedTabs.delete(browserTabId);
         this.#detachViewer(browserTabId, viewerId);
-        unfit(browserTabId);
+        void this.#unfit(browserTabId, viewerId).catch(() => undefined);
       },
 
       fit: async (browserTabId, viewport) => {
@@ -289,9 +280,13 @@ export class BrowserStreamHost {
         if (!backend || !subscribedTabs.has(browserTabId)) return;
         const tab = backend.list().find((candidate) => candidate.browserTabId === browserTabId);
         if (!tab) return;
-        if (viewport && !fitted.has(browserTabId)) fitted.set(browserTabId, tab.viewport ?? null);
-        if (!viewport) fitted.delete(browserTabId);
         try {
+          if (!viewport) return await this.#unfit(browserTabId, viewerId);
+          const fit = this.#fits.get(browserTabId) ?? { before: tab.viewport ?? null, sizes: new Map() };
+          this.#fits.set(browserTabId, fit);
+          // Deleted first, so the newest size is the last one.
+          fit.sizes.delete(viewerId);
+          fit.sizes.set(viewerId, viewport);
           await backend.setViewport(browserTabId, viewport);
         } catch (error) {
           fail(error instanceof Error ? error.message : String(error), browserTabId);
@@ -319,13 +314,22 @@ export class BrowserStreamHost {
         disposed = true;
         for (const tabId of subscribedTabs) this.#detachViewer(tabId, viewerId);
         subscribedTabs.clear();
-        for (const tabId of [...fitted.keys()]) unfit(tabId);
+        for (const tabId of [...this.#fits.keys()]) void this.#unfit(tabId, viewerId).catch(() => undefined);
         if (this.#tabWatchers.size === 0 && this.#unsubscribeBackend) {
           this.#unsubscribeBackend();
           this.#unsubscribeBackend = undefined;
         }
       },
     };
+  }
+
+  /** Ends one phone's layout of a page, which goes back to another phone's, or to the size it had before them. */
+  async #unfit(browserTabId: string, viewerId: number): Promise<void> {
+    const fit = this.#fits.get(browserTabId);
+    if (!fit?.sizes.delete(viewerId)) return;
+    const left = [...fit.sizes.values()].at(-1);
+    if (!left) this.#fits.delete(browserTabId);
+    await this.#backend()?.setViewport(browserTabId, left ?? fit.before);
   }
 
   #broadcastTabs(): void {

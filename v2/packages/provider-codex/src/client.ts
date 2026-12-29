@@ -179,7 +179,7 @@ export class CodexAppServerClient {
 
   async startSession(input: CodexSessionStartInput): Promise<CodexSessionStarted> {
     const result = ThreadStartResponse.parse(await this.request("thread/start", threadSettings(input)));
-    this.noteSandbox(result.thread.id, input.sandboxPolicy);
+    this.noteSandbox(result.thread.id, result.sandbox ?? input.sandboxPolicy);
     return started(result);
   }
 
@@ -195,7 +195,7 @@ export class CodexAppServerClient {
         this.restoring.delete(input.providerThreadId);
         this.restoring.add(result.thread.id);
       }
-      this.noteSandbox(result.thread.id, input.sandboxPolicy);
+      this.noteSandbox(result.thread.id, result.sandbox ?? input.sandboxPolicy);
       return started(result);
     } catch (error) {
       this.restoring.delete(input.providerThreadId);
@@ -212,11 +212,14 @@ export class CodexAppServerClient {
       await this.request("thread/fork", { threadId: input.providerThreadId, ...threadSettings(input) }),
     );
     this.restoring.add(result.thread.id);
-    this.noteSandbox(result.thread.id, input.sandboxPolicy);
+    this.noteSandbox(result.thread.id, result.sandbox ?? input.sandboxPolicy);
     return started(result);
   }
 
-  /** A thread keeps its sandbox until one is named again. Threads take its name, turns an object. */
+  /**
+   * A thread keeps its sandbox until one is named again. Threads take its name, turns an object. What Codex answers
+   * with counts over what was asked, since its own config decides when nothing was.
+   */
   private noteSandbox(providerThreadId: string, policy: unknown): void {
     if (policy === undefined) return;
     const type = typeof policy === "string" ? policy : (policy as { type?: unknown } | null)?.type;
@@ -225,6 +228,8 @@ export class CodexAppServerClient {
   }
 
   async sendTurn(input: CodexTurnInput): Promise<CodexTurnResult> {
+    // Noted before the request, because the turn's first tool call can arrive together with its answer.
+    const wasReadOnly = this.readOnlyThreads.has(input.providerThreadId);
     this.noteSandbox(input.providerThreadId, input.sandboxPolicy);
     const result = TurnStartResponse.parse(
       await this.request("turn/start", {
@@ -238,6 +243,10 @@ export class CodexAppServerClient {
         ...(input.serviceTier ? { serviceTierForTurn: input.serviceTier } : {}),
         ...(input.approvalPolicy === undefined ? {} : { approvalPolicy: input.approvalPolicy }),
         ...(input.sandboxPolicy === undefined ? {} : { sandboxPolicy: input.sandboxPolicy }),
+      }).catch((error: unknown) => {
+        if (wasReadOnly) this.readOnlyThreads.add(input.providerThreadId);
+        else this.readOnlyThreads.delete(input.providerThreadId);
+        throw error;
       }),
     );
     return { providerTurnId: result.turn.id };

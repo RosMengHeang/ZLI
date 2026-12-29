@@ -315,10 +315,24 @@ describe("CodexAppServerClient", () => {
     await ask(1);
     await turn("workspaceWrite");
     await ask(2);
-    expect(approveTool.mock.calls).toEqual([
-      ["zli-browser", "browser_open", true],
-      ["zli-browser", "browser_open", false],
-    ]);
+    // A turn Codex refuses leaves the thread's sandbox as it was.
+    peer.during.set("turn/start", () => {
+      throw new Error("busy");
+    });
+    await turn("readOnly");
+    await ask(3);
+    // A thread started without a sandbox has the one from the person's own Codex settings.
+    const answer = peer.request.bind(peer);
+    vi.spyOn(peer, "request").mockImplementation(async (method, params) =>
+      method === "thread/start"
+        ? { thread: { id: "provider-thread-1" }, sandbox: { type: "readOnly" } }
+        : answer(method, params),
+    );
+    await client.startSession({ cwd: "/work" });
+    await ask(4);
+    expect(approveTool.mock.calls).toEqual(
+      [true, false, false, true].map((readOnly) => ["zli-browser", "browser_open", readOnly]),
+    );
   });
 
   it("only offers to decline an MCP form it cannot fill", async () => {

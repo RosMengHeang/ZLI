@@ -3,6 +3,9 @@ import type { MobileDevice, MobileStreamEvent } from "@zli-v2/contracts";
 import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import type { DeviceManager } from "../mobile/DeviceManager.js";
 
+/** How often a phone that fell behind is looked at again. */
+const CATCH_UP_MS = 100;
+
 export type PhoneDeviceHost = {
   manager: DeviceManager;
   subscribe: (receive: (event: MobileStreamEvent) => void) => () => void;
@@ -18,8 +21,10 @@ export class PhoneDevices {
   #timer: NodeJS.Timeout | undefined;
   #stills = false;
   #waitForKey = true;
-  /** Frames were skipped while the connection was behind, and no key frame was asked for since. */
-  #skipped = false;
+  /** Whether the phone got the video's codec, without which it cannot use a frame. */
+  #configured = false;
+  /** Runs while frames were skipped and no key frame was asked for since. */
+  #catchUp: NodeJS.Timeout | undefined;
   #pending = 0;
   #queue = Promise.resolve();
 
@@ -64,7 +69,9 @@ export class PhoneDevices {
     clearTimeout(this.#timer);
     this.#stills = false;
     this.#waitForKey = true;
-    this.#skipped = false;
+    this.#configured = false;
+    clearTimeout(this.#catchUp);
+    this.#catchUp = undefined;
     if (!id) return;
     this.host.manager.leases.release(id, this.#viewer);
     await this.host.manager.stopStream(id, this.#viewer).catch(() => {});
@@ -160,6 +167,18 @@ export class PhoneDevices {
     }
   }
 
+  /**
+   * Asks for a key frame once the connection has room again. A timer does it, because a screen that stopped changing
+   * sends no later frame, and the phone would stay on an old picture.
+   */
+  #askOnceCaughtUp(deviceId: string) {
+    this.#catchUp ??= setTimeout(() => {
+      this.#catchUp = undefined;
+      if (this.congested()) this.#askOnceCaughtUp(deviceId);
+      else this.host.manager.requestKeyFrame(deviceId);
+    }, CATCH_UP_MS);
+  }
+
   #stream(event: MobileStreamEvent) {
     if (event.type === "info" || event.deviceId !== this.#watching) return;
     const { deviceId } = event;
@@ -177,20 +196,18 @@ export class PhoneDevices {
         });
     } else if (!this.#stills && event.type === "config") {
       this.#waitForKey = true;
+      this.#configured = true;
       this.send({ kind: "video", deviceId, codec: event.codec, width: event.width, height: event.height });
-    } else if (!this.#stills && event.type === "frame") {
+    } else if (!this.#stills && this.#configured && event.type === "frame") {
       if (this.congested()) {
         this.#waitForKey = true;
-        this.#skipped = true;
+        this.#askOnceCaughtUp(deviceId);
         return;
       }
-      if (this.#waitForKey && !event.key) {
-        if (this.#skipped) this.host.manager.requestKeyFrame(deviceId);
-        this.#skipped = false;
-        return;
-      }
+      if (this.#waitForKey && !event.key) return;
       this.#waitForKey = false;
-      this.#skipped = false;
+      clearTimeout(this.#catchUp);
+      this.#catchUp = undefined;
       this.send({
         kind: "frame",
         deviceId,

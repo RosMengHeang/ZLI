@@ -20,9 +20,12 @@ const PANEL_TOOLS: Readonly<Record<string, ReadonlySet<string>>> = {
   ),
 };
 
-/** Whether `tool` of the MCP server `server` drives ZLI's own browser or Mobile panel. */
+/**
+ * Whether `tool` of the MCP server `server` drives ZLI's own browser or Mobile panel. Only the exact name counts:
+ * another server may be called `zli_browser`.
+ */
 export function isPanelTool(server: string, tool: string): boolean {
-  const panel = /^zli[-_](browser|mobile)$/u.exec(server)?.[1];
+  const panel = /^zli-(browser|mobile)$/u.exec(server)?.[1];
   if (!panel || !tool.startsWith(`${panel}_`)) return false;
   return PANEL_TOOLS[panel]?.has(tool.slice(panel.length + 1)) ?? false;
 }
@@ -30,9 +33,9 @@ export function isPanelTool(server: string, tool: string): boolean {
 /** `isPanelTool` for a call named the way an agent names MCP tools, see `isBuddyToolCall`. */
 export function isPanelToolCall(name: string): boolean {
   const text = name.trim().toLowerCase();
-  const [, server, tool] = /^(?:mcp__)?(zli[-_](?:browser|mobile))(?:___|__|[:/._-])([a-z_]+)$/u.exec(text) ?? [];
+  const [, server, tool] = /^(?:mcp__)?(zli-(?:browser|mobile))(?:___|__|[:/._-])([a-z_]+)$/u.exec(text) ?? [];
   if (server && tool) return isPanelTool(server, tool);
-  const [, called, host] = /^([a-z_]+)\s*\((zli[-_](?:browser|mobile))(?![-\w])[^)]*\)$/u.exec(text) ?? [];
+  const [, called, host] = /^([a-z_]+)\s*\((zli-(?:browser|mobile))(?![-\w])[^)]*\)$/u.exec(text) ?? [];
   return called !== undefined && host !== undefined && isPanelTool(host, called);
 }
 

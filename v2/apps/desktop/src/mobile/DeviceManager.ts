@@ -290,7 +290,9 @@ export class DeviceManager {
       if (stream.viewers.size > 0) return;
       if (stream.session && stream.mode === "video" && !stream.stopped) {
         clearTimeout(stream.linger);
-        stream.linger = setTimeout(() => void this.stopStream(deviceId), LINGER_MS);
+        stream.linger = setTimeout(() => {
+          if (stream.viewers.size === 0) void this.#close(stream, "The panel stopped showing this device.");
+        }, LINGER_MS);
         stream.linger.unref?.();
         return;
       }
@@ -529,7 +531,8 @@ export class DeviceManager {
   #videoEnded(device: MobileDevice, stream: Stream, reason: string): void {
     if (stream.stopped) return;
     stream.stopped = true;
-    this.#streams.delete(device.deviceId);
+    clearTimeout(stream.linger);
+    if (this.#streams.get(device.deviceId) === stream) this.#streams.delete(device.deviceId);
     this.#deps.events?.stream?.({ type: "ended", deviceId: device.deviceId, reason }, stream.viewers);
   }
 

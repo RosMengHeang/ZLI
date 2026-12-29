@@ -237,7 +237,7 @@ export function proposalAlertKey(proposalId: string): string {
 
 /**
  * Commands and file changes agents newly ask for. A tap opens a chat in the worktree it is for, where the card is. The
- * command itself is left out: the app shows it in full, and a notification could cut off the part that matters.
+ * agent's own words are left out: its title can hold the command, which a notification could cut off or show to others.
  */
 export function proposalAlerts(
   previous: readonly MobileProposal[],
@@ -258,7 +258,7 @@ export function proposalAlerts(
         title: agentTitle(thread, projection.providers),
         ...buddyPlace(projection, thread),
         state: proposal.action.kind === "command" ? "Asks to run a command" : "Asks to change a file",
-        body: oneLine(proposal.title),
+        body: "Open ZLI to see it and answer.",
       },
     ];
   });

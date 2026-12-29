@@ -1,4 +1,4 @@
-import { isLoopbackUrl } from "./previewTunnel.js";
+import { isLoopbackUrl, normalizeLoopbackUrl } from "./previewTunnel.js";
 
 export type Size = { readonly width: number; readonly height: number };
 export type Point = { readonly x: number; readonly y: number };
@@ -31,16 +31,44 @@ export function coast(speed: number, ms: number): number {
   return Math.abs(left) < 0.03 ? 0 : left;
 }
 
+/** What one Backspace erases. An emoji can be several characters joined into one picture. */
+const EMOJI = "[\\u{1F000}-\\u{1FAFF}\\u{2190}-\\u{2BFF}\\u{3030}\\u{303D}\\u{3297}\\u{3299}\\u{A9}\\u{AE}]";
+const LOOK = "[\\u{FE0F}\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]*";
+const ERASED = new RegExp(
+  `[\\u{1F1E6}-\\u{1F1FF}]{2}|[0-9#*]\\u{FE0F}?\\u{20E3}|${EMOJI}${LOOK}(?:\\u{200D}${EMOJI}${LOOK})*|[^]`,
+  "gu",
+);
+
 /**
  * The keys that turn what the page's field was sent into what the phone's keyboard now holds. Autocorrect replaces a
  * whole word, so everything after the first difference is erased and typed again.
  */
 export function typedChange(before: string, after: string): { erase: number; text: string } {
-  const was = [...before];
-  const now = [...after];
+  const was: string[] = before.match(ERASED) ?? [];
+  const now: string[] = after.match(ERASED) ?? [];
   let same = 0;
   while (same < was.length && same < now.length && was[same] === now[same]) same += 1;
   return { erase: was.length - same, text: now.slice(same).join("") };
+}
+
+/** The longest text the desktop takes in one message. A longer one would close the connection. */
+const TEXT_LIMIT = 4_096;
+
+/** Pasted text in parts the desktop takes, none of which ends in half a character. */
+export function textParts(text: string): string[] {
+  const parts: string[] = [];
+  for (let start = 0; start < text.length; ) {
+    let end = start + TEXT_LIMIT;
+    if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end -= 1;
+    parts.push(text.slice(start, end));
+    start = end;
+  }
+  return parts;
+}
+
+/** Whether two addresses open the same page. `/docs` and `/docs/` can be different ones. */
+export function sameAddress(left: string, right: string): boolean {
+  return normalizeLoopbackUrl(left) === normalizeLoopbackUrl(right);
 }
 
 /** What the person typed as an address, or undefined when it is not one. A local server rarely has https. */

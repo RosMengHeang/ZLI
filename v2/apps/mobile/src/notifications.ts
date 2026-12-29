@@ -14,6 +14,8 @@ import {
   proposalAlerts,
   shouldShowAlert,
 } from "./lib/alerts.js";
+
+import { NO_PROPOSALS } from "./lib/link.js";
 import { type Target, targetOfData } from "./lib/liveStatus.js";
 import { machineAlerts } from "./lib/machineAlerts.js";
 import { mayShow, noticeContent } from "./lib/notices.js";
@@ -126,7 +128,8 @@ export function useAgentAlerts(shown: () => Pick<AlertContext, "openThreadId" | 
         const open = new Set(proposals.map((proposal) => proposal.proposalId));
         const answered = before.filter((proposal) => !open.has(proposal.proposalId));
         announce(
-          proposalAlerts(before, proposals, snapshot.projection),
+          // What waited before the app started was announced then, and shows at the top of Chats.
+          before === NO_PROPOSALS ? [] : proposalAlerts(before, proposals, snapshot.projection),
           answered.map((proposal) => proposalAlertKey(proposal.proposalId)),
         );
       }

@@ -329,6 +329,29 @@ describe("BrowserStreamHost", () => {
     ]);
   });
 
+  it("gives a page back its own size once the last of two phones is done with it", async () => {
+    const tablet = { width: 820, height: 1180, mobile: true };
+    const small = { width: 360, height: 640, mobile: true };
+    const large = { width: 430, height: 900, mobile: true };
+    const tab = { ...sampleTab, viewport: tablet };
+    const backend = makeBackend(tab, makeFakeCdp().cdp);
+    const sizes: unknown[] = [];
+    vi.mocked(backend.setViewport).mockImplementation(async (_tabId, viewport) => {
+      sizes.push(viewport);
+      Object.assign(tab, { viewport });
+    });
+    const host = new BrowserStreamHost(() => backend);
+    const [first, second] = [host.createSession(() => undefined), host.createSession(() => undefined)];
+    await first.subscribe(tabId);
+    await second.subscribe(tabId);
+    await first.fit(tabId, small);
+    await second.fit(tabId, large);
+    first.dispose();
+    await second.fit(tabId, null);
+    second.dispose();
+    expect(sizes).toEqual([small, large, large, tablet]);
+  });
+
   it("wakes a sleeping tab before streaming it", async () => {
     const backend = makeBackend(sampleTab, makeFakeCdp().cdp);
     const viewer = new BrowserStreamHost(() => backend).createSession(() => undefined);
