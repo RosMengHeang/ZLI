@@ -142,6 +142,41 @@ function sshArgsFor(input: {
 }
 
 /**
+ * A connection made only to learn a server's key, which ssh saves to `knownHosts` before it signs in. `-F none`
+ * keeps the person's config out of it, and no way to sign in is offered.
+ */
+export function readHostKeyArgs(input: { hostName: string; port: number; knownHosts: string }): string[] {
+  // ssh keeps the first value given for an option, so these come before the shared ones.
+  const options = [
+    "StrictHostKeyChecking=accept-new",
+    knownHostsOption([], input.knownHosts),
+    "GlobalKnownHostsFile=none",
+    "PreferredAuthentications=none",
+    "PubkeyAuthentication=no",
+    "IdentityAgent=none",
+    "ConnectTimeout=10",
+    ...SSH_HARDENING_OPTIONS,
+  ];
+  return [
+    "-F",
+    "none",
+    "-T",
+    "-a",
+    "-x",
+    "-k",
+    ...options.flatMap((option) => ["-o", option]),
+    "-l",
+    "zli",
+    "-p",
+    String(input.port),
+    "--",
+    input.hostName,
+    // Ends the session at once on a server that lets anyone in.
+    "exit",
+  ];
+}
+
+/**
  * The environment ssh runs with. Only what ssh needs to find its config, keys, and agent: SendEnv in a config
  * can only send variables that exist, so API keys and tokens in ZLI's own environment never reach the host.
  */
