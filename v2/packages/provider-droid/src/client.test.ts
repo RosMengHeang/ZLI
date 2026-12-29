@@ -301,6 +301,8 @@ describe("DroidClient context", () => {
     const droid = child(children);
     await vi.waitFor(() => expect(droid.requests("droid.load_session")).toHaveLength(1));
     await client.interruptTurn();
+    // The stopped turn has settled, so only the load can hold the next message back.
+    droid.notify({ type: "droid_working_state_changed", newState: "idle" });
     const sending = client.sendTurn({ text: "Next" });
     await tick();
     expect(droid.requests("droid.add_user_message")).toEqual([]);
