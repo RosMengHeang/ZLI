@@ -2,7 +2,15 @@ import { RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { ids, sampleProjection } from "./fixtures.js";
-import { agentFromLink, agentLink, liveCommand, liveStatus, liveThread } from "./liveStatus.js";
+import {
+  agentFromLink,
+  agentLink,
+  CHATS_LINK,
+  liveCommand,
+  liveStatus,
+  liveThread,
+  targetOfData,
+} from "./liveStatus.js";
 
 function withRequests(projection: RuntimeProjection, requests: unknown[]): RuntimeProjection {
   return RuntimeProjection.parse({ ...projection, requests });
@@ -26,12 +34,13 @@ describe("liveStatus", () => {
     expect(liveStatus(sampleProjection(), ROOM)).toEqual({
       threadId: ids.waiting,
       needsYou: true,
-      agent: "Claude Code",
+      agent: "New chat",
       state: "Asks to continue",
       detail: "Run a command: rm -rf build",
       badge: "Needs you",
-      others: undefined,
-      count: 1,
+      others: "1 working",
+      count: 2,
+      url: agentLink({ threadId: ids.waiting }),
       actions: [
         {
           target: `respond/${ids.waiting}/r1/approve/Run%20a%20command%3A%20rm%20-rf%20build`,
@@ -43,16 +52,17 @@ describe("liveStatus", () => {
     });
   });
 
-  it("shows a quiet Working status without per-step command details when nobody needs you", () => {
+  it("shows a quiet status without per-step command details when one agent works", () => {
     expect(liveStatus({ ...sampleProjection(), requests: [] })).toEqual({
       threadId: ids.working,
       needsYou: false,
-      agent: "Codex",
-      state: "Working",
-      detail: "Working",
+      agent: "Fix the login form",
+      state: "",
+      detail: "Working on feature/login",
       badge: "Working",
       others: undefined,
       count: 1,
+      url: agentLink({ threadId: ids.working }),
       actions: [{ target: `stop/${ids.working}`, label: "Stop", kind: "stop" }],
     });
   });
@@ -63,9 +73,12 @@ describe("liveStatus", () => {
       ...(sampleProjection().requests ?? []),
     ]);
     const status = liveStatus(projection);
-    expect(status?.threadId).toBe(ids.waiting);
-    expect(status?.others).toBeUndefined();
-    expect(status?.count).toBe(1);
+    expect(status).toMatchObject({
+      threadId: ids.waiting,
+      badge: "2 need you",
+      others: "1 more needs you",
+      count: 2,
+    });
   });
 
   it("offers Stop for a question, which needs typing on the phone", () => {
@@ -200,12 +213,12 @@ describe("liveStatus", () => {
       needsYou: true,
       state: "Needs you",
       detail: "On feature/login",
-      others: undefined,
-      count: 1,
+      others: "1 working",
+      count: 2,
     });
   });
 
-  it("focuses on one working agent with plain Working text and no ticking timer", () => {
+  it("lists the agents when several work, the newest first until it has shown one", () => {
     const base = { ...sampleProjection(), requests: [] };
     const projection = {
       ...base,
@@ -215,14 +228,75 @@ describe("liveStatus", () => {
           : { ...thread, updatedAt: "2026-01-01T00:00:00Z" },
       ),
     };
-    expect(liveStatus(projection)).toMatchObject({
+    expect(liveStatus(projection)).toEqual({
       threadId: ids.waiting,
-      state: "Working",
-      detail: "Working",
-      badge: "Working",
-      others: undefined,
-      count: 1,
+      needsYou: false,
+      agent: "2 agents working",
+      state: "",
+      detail: "New chat",
+      badge: "2 working",
+      others: "Fix the login form",
+      count: 2,
+      url: CHATS_LINK,
+      actions: [],
     });
+    // Once shown, the order holds, so the list does not shuffle as the agents write.
+    expect(liveStatus(projection, ROOM, ids.working)).toMatchObject({
+      detail: "Fix the login form",
+      others: "New chat",
+    });
+  });
+
+  it("keeps a long list short, a name per line", () => {
+    const base = { ...sampleProjection(), requests: [] };
+    const [first] = base.threads;
+    const working = (count: number) =>
+      liveStatus({
+        ...base,
+        threads: Array.from({ length: count }, (_, index) => ({
+          ...first,
+          threadId: `t${index}`,
+          name: index === 1 ? "A very long name that would run onto a second line" : `Chat ${index}`,
+          status: "working",
+          updatedAt: "2026-01-01T00:00:00Z",
+        })) as RuntimeProjection["threads"],
+      });
+    expect(working(4)).toMatchObject({
+      badge: "4 working",
+      detail: "Chat 0",
+      others: "A very long name that would run onto a\u2026\nChat 2\nChat 3",
+    });
+    expect(working(6)).toMatchObject({
+      agent: "6 agents working",
+      badge: "6 working",
+      others: "A very long name that would run onto a\u2026\nChat 2\nand 3 more",
+      count: 6,
+    });
+  });
+
+  it("counts a helper with the chat it works for, and by itself once that chat is done", () => {
+    const base = { ...sampleProjection(), requests: [] };
+    const [first] = base.threads;
+    const chats = (parent: string, asks: string[] = []) =>
+      liveStatus({
+        ...base,
+        threads: [
+          { ...first, threadId: "chat", name: "Chat", status: parent },
+          { ...first, threadId: "helper", name: "Helper", status: "working", startedBy: "chat" },
+          { ...first, threadId: "inner", name: "Inner", status: "working", startedBy: "helper" },
+        ] as RuntimeProjection["threads"],
+        requests: asks.map((threadId) => ({
+          requestId: `ask ${threadId}`,
+          threadId,
+          kind: "approval",
+          payload: {},
+        })) as unknown as RuntimeProjection["requests"],
+      });
+    expect(chats("working")).toMatchObject({ agent: "Chat", badge: "Working", count: 1 });
+    expect(chats("idle")).toMatchObject({ badge: "2 working", detail: "Helper", others: "Inner" });
+    // A chat and its own helper asking at once is one chat to open.
+    expect(chats("waiting", ["helper"])).toMatchObject({ agent: "Helper", badge: "Needs you", others: undefined });
+    expect(chats("working", ["helper"])).toMatchObject({ agent: "Helper", others: "1 working", count: 2 });
   });
 
   it("keeps the agent it shows while that one works, whichever moved last", () => {
@@ -322,5 +396,18 @@ describe("agentLink", () => {
     expect(agentFromLink("zli-remote://settings")).toBeUndefined();
     expect(agentFromLink("https://example.com/agent/1")).toBeUndefined();
     expect(agentFromLink(null)).toBeUndefined();
+  });
+});
+
+describe("targetOfData", () => {
+  it("reads the agent, a buddy's page or another machine's chat from a notification", () => {
+    expect(targetOfData({ threadId: "t1" })).toEqual({ threadId: "t1" });
+    expect(targetOfData({ threadId: "t1", page: "pip" })).toEqual({ threadId: "t1", page: "pip" });
+    expect(targetOfData({ threadId: "t1", machineId: "m1", machineName: "Load test box" })).toEqual({
+      threadId: "t1",
+      machine: { id: "m1", name: "Load test box" },
+    });
+    expect(targetOfData({ page: "pip" })).toBeUndefined();
+    expect(targetOfData(null)).toBeUndefined();
   });
 });
