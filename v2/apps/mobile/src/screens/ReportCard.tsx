@@ -3,6 +3,7 @@ import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { manageCommand } from "../lib/board.js";
 import { sendCommand } from "../lib/launch.js";
 import { answerCommand, reportRows } from "../lib/reports.js";
 import { useNavigation } from "../navigation.js";
@@ -23,8 +24,10 @@ export function ReportCard({ message }: { message: BuddyMessage }) {
   const answer = async (itemId: string, choice: string) => {
     const item = message.report?.items.find((entry) => entry.itemId === itemId);
     const command = item && answerCommand(projection, message.messageId, item, choice);
-    if (!command) return;
-    setBusy(`${itemId}:${choice}`);
+    if (command) await send(`${itemId}:${choice}`, command);
+  };
+  const send = async (key: string, command: { type: string } & Record<string, unknown>) => {
+    setBusy(key);
     setError(undefined);
     const outcome = await sendCommand(link, command, "The answer did not reach the desktop.");
     setBusy(undefined);
@@ -54,6 +57,17 @@ export function ReportCard({ message }: { message: BuddyMessage }) {
             ) : null}
           </View>
           {row.settled ? <Text style={[local.quiet, { color: palette.muted }]}>{row.settled}</Text> : null}
+          {row.takeBack ? (
+            <View style={local.choices}>
+              <Button
+                label="Take back"
+                accessibilityLabel={`Take back ${row.title}`}
+                busy={busy === row.itemId}
+                disabled={!online || busy !== undefined}
+                onPress={() => void send(row.itemId, manageCommand(row.threadId, true))}
+              />
+            </View>
+          ) : null}
           {row.choices.length > 0 ? (
             <View style={local.choices}>
               {row.choices.map((choice) => (

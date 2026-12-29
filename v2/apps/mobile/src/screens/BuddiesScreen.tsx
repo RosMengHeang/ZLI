@@ -13,6 +13,7 @@ import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
 import { EmptyState, Header, IconButton, Segmented, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { useBoardLine } from "./useChatBoard.js";
 
 /**
  * Your buddies as a clean card-based team inbox: the Primary in a spotlight card at the top, then
@@ -138,6 +139,7 @@ function PrimaryHero({ row, unread }: { row: BuddyInboxRow; unread: boolean }) {
   const navigation = useNavigation();
   const palette = usePalette();
   const { buddy } = row;
+  const line = useBoardLine(useLinkSnapshot().projection);
   const waiting = row.status.tone === "amber";
   const working = row.status.tone === "blue";
   const openProfile = () => navigation.push({ name: "buddyProfile", buddyId: buddy.buddyId });
@@ -147,6 +149,7 @@ function PrimaryHero({ row, unread }: { row: BuddyInboxRow; unread: boolean }) {
       accessibilityLabel={[
         buddy.name,
         "Primary",
+        line,
         buddy.title,
         waiting ? row.status.label : working ? "working" : undefined,
         unread ? "new reply" : undefined,
@@ -175,7 +178,7 @@ function PrimaryHero({ row, unread }: { row: BuddyInboxRow; unread: boolean }) {
         </Text>
       </View>
       <Text style={[local.heroRole, { color: working ? palette.tones.blue.ink : palette.muted }]} numberOfLines={1}>
-        {working ? "Working" : waiting ? row.status.label : (buddy.title ?? "Primary")}
+        {line ?? (working ? "Working" : waiting ? row.status.label : (buddy.title ?? "Primary"))}
       </Text>
     </Tappable>
   );

@@ -24,6 +24,7 @@ const projection = {
     message("p", "buddy", "All done", "2026-11-30T09:00:00Z"),
   ],
   tasks: [],
+  threads: [],
 } as unknown as RuntimeProjection;
 
 describe("buddyInbox", () => {

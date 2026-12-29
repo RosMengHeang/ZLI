@@ -4,6 +4,7 @@ import {
   type BuddyGroup,
   type BuddyProjection,
   type GitBranchesResult,
+  mutedAs,
   type ReviewProjection,
   RuntimeProjection,
 } from "@zli-v2/contracts";
@@ -1259,6 +1260,22 @@ function applyBuddyCommand(projection: RuntimeProjection, command: Command): Run
         ...projection,
         ...applyBuddyEvent(projection, { type: "buddies.watch.changed", on: raw.on === true }, at),
       };
+    case "buddies.manage.set": {
+      const thread = projection.threads.find((entry) => entry.threadId === raw.threadId);
+      if (!thread) return projection;
+      const managed = { chat: mutedAs(thread), ...(typeof raw.goal === "string" ? { goal: raw.goal } : {}) };
+      return { ...projection, ...applyBuddyEvent(projection, { type: "buddies.manage.added", managed }, at) };
+    }
+    case "buddies.manage.remove": {
+      const thread = projection.threads.find((entry) => entry.threadId === raw.threadId);
+      if (!thread) return projection;
+      return {
+        ...projection,
+        ...applyBuddyEvent(projection, { type: "buddies.manage.removed", chat: mutedAs(thread) }, at),
+      };
+    }
+    case "buddies.manage.stop":
+      return { ...projection, managed: [] };
     case "buddies.watch.offered":
       return { ...projection, ...applyBuddyEvent(projection, { type: "buddies.watch.offer.made" }, at) };
     case "buddies.quality":

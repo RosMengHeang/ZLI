@@ -1,5 +1,11 @@
-import { describeQuestions, machineChats } from "@zli-v2/client-runtime";
-import type { BuddyMessage, BuddyProjection, ReportItem, RuntimeProjection } from "@zli-v2/contracts";
+import { describeQuestions, liveReportItems, machineChats } from "@zli-v2/client-runtime";
+import {
+  type BuddyMessage,
+  type BuddyProjection,
+  managedOf,
+  type ReportItem,
+  type RuntimeProjection,
+} from "@zli-v2/contracts";
 
 /** The Primary's reports on the person's chats, as the desktop shows them. */
 
@@ -13,11 +19,17 @@ export type ReportRow = {
   /** The chat still exists. */
   canOpen: boolean;
   settled?: string;
+  /** The Primary just got this chat and still has it. */
+  takeBack?: true;
 };
 
 export function reportRows(projection: RuntimeProjection, message: BuddyMessage): ReportRow[] {
-  const threads = new Set<string>(projection.threads.map((thread) => thread.threadId));
-  return (message.report?.items ?? []).map((item) => ({
+  const threads = new Map(projection.threads.map((thread) => [thread.threadId as string, thread]));
+  const has = (item: ReportItem) => {
+    const thread = item.given ? threads.get(item.threadId) : undefined;
+    return thread !== undefined && managedOf(projection, thread) !== undefined;
+  };
+  return liveReportItems(projection, message.report?.items ?? []).map((item) => ({
     itemId: item.itemId,
     threadId: item.threadId,
     title: item.title,
@@ -25,6 +37,7 @@ export function reportRows(projection: RuntimeProjection, message: BuddyMessage)
     choices: waitsToSend(item) ? [SEND, "Don't send"] : openQuestion(projection, item) ? (item.choices ?? []) : [],
     canOpen: threads.has(item.threadId),
     ...(item.settled ? { settled: item.settled } : {}),
+    ...(has(item) ? { takeBack: true as const } : {}),
   }));
 }
 

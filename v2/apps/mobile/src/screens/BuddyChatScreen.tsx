@@ -20,8 +20,10 @@ import { AboveKeyboard, EmptyState, Header, IconButton, Notice, ShimmerText, Tap
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { BuddyRequests } from "./BuddyRequests.js";
+import { ChatRequests } from "./ChatRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { ReportCard, WatchOffer } from "./ReportCard.js";
+import { useBoardLine } from "./useChatBoard.js";
 import { WaitingJob } from "./WaitingJob.js";
 
 /** What a message with only photos says, as the desktop's buddy chat words a message with only files. */
@@ -125,6 +127,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           <View style={local.emptyRequests}>
             {offer ? <WatchOffer /> : null}
             <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+            {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
           </View>
         </ScrollView>
       ) : (
@@ -139,6 +142,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
             <>
               {offer ? <WatchOffer /> : null}
               <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+              {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
               {buddyIsAnswering(messages) ? (
                 <View style={local.typing}>
                   <BuddyFace buddy={buddy} size={18} mood="working" />
@@ -218,6 +222,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
             <Icon name="info" size={20} color={palette.text} />
           </Tappable>
         </View>
+        {buddy.role === "primary" ? <BoardLink /> : null}
         <ConnectionBanner />
       </View>
 
@@ -287,6 +292,37 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
       </View>
       {drafts.sheet}
     </AboveKeyboard>
+  );
+}
+
+/** Opens the board of all chats, and says in a line how they stand. */
+function BoardLink() {
+  const navigation = useNavigation();
+  const palette = usePalette();
+  const line = useBoardLine(useLinkSnapshot().projection);
+  return (
+    <View pointerEvents="box-none" style={local.board}>
+      <Tappable
+        accessibilityRole="button"
+        accessibilityLabel={line ? `Chats, ${line}` : "Chats"}
+        accessibilityHint="Shows where every chat stands"
+        onPress={() => navigation.push({ name: "chatBoard" })}
+        focusRadius={radius.round}
+        hitSlop={6}
+        style={({ pressed }) => [
+          local.boardPill,
+          { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
+        ]}
+      >
+        <Text style={[local.boardText, { color: palette.text }]}>Chats</Text>
+        {line ? (
+          <Text style={[local.boardLine, { color: palette.muted }]} numberOfLines={1}>
+            {line}
+          </Text>
+        ) : null}
+        <Icon name="chevronRight" size={13} color={palette.dim} />
+      </Tappable>
+    </View>
   );
 }
 
@@ -420,6 +456,19 @@ const local = StyleSheet.create({
   },
   pillName: { ...type.body, fontWeight: "600", flexShrink: 1 },
   pillDot: { width: 7, height: 7, borderRadius: 4 },
+  board: { alignItems: "center", paddingHorizontal: space.md, paddingBottom: space.xs },
+  boardPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: 34,
+    maxWidth: "100%",
+    paddingHorizontal: space.md,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  boardText: { ...type.footnote, fontWeight: "600" },
+  boardLine: { ...type.footnote, flexShrink: 1 },
   transcript: { paddingHorizontal: space.lg + 2, gap: space.md, flexGrow: 1 },
   entry: { gap: space.sm },
   turn: { marginTop: space.sm },

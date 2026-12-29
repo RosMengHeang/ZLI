@@ -1,3 +1,4 @@
+import { chatsWaiting, liveReportItems } from "@zli-v2/client-runtime";
 import {
   type BuddyMessage,
   type BuddyProjection,
@@ -82,6 +83,7 @@ function needsYou(
     // The group shows only what the job itself asks. An agent inside it is reached from the buddy's page.
     if (tasks.some(helperAsks(projection))) groups.push(undefined);
   }
+  if (buddy.role === "primary" && chatsWaiting(projection) > 0) groups.push(undefined);
   if (groups.length === 0) return undefined;
   const group = groups.includes(undefined)
     ? undefined
@@ -108,10 +110,16 @@ export function buddyRows(projection: RuntimeProjection | undefined): BuddyRow[]
     });
 }
 
-/** The person's own chat with one buddy, oldest first. Team chat lines belong to the team view. */
+/**
+ * The person's own chat with one buddy, oldest first. Team chat lines belong to the team view, and a report about
+ * nothing but open requests waits until they are answered: they show as cards.
+ */
 export function buddyChat(projection: RuntimeProjection | undefined, buddyId: string): BuddyMessage[] {
   return (projection?.buddyMessages ?? [])
     .filter((message) => message.buddyId === buddyId && message.team === undefined && message.from === undefined)
+    .filter(
+      ({ report }) => !projection || !report?.items.length || liveReportItems(projection, report.items).length > 0,
+    )
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
 }
 

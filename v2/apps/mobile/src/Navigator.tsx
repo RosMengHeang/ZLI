@@ -12,6 +12,7 @@ import { BuddiesScreen } from "./screens/BuddiesScreen.js";
 import { BuddyChatScreen } from "./screens/BuddyChatScreen.js";
 import { BuddyProfileScreen } from "./screens/BuddyProfileScreen.js";
 import { ChangesScreen } from "./screens/ChangesScreen.js";
+import { ChatBoardScreen } from "./screens/ChatBoardScreen.js";
 import { DiffScreen } from "./screens/DiffScreen.js";
 import { GroupChatScreen } from "./screens/GroupChatScreen.js";
 import { GroupSettingsScreen } from "./screens/GroupSettingsScreen.js";
@@ -251,6 +252,8 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       return <SettingsPageScreen page={route.page} onForget={onForget} />;
     case "buddies":
       return <BuddiesScreen />;
+    case "chatBoard":
+      return <ChatBoardScreen />;
     case "buddy":
       return <BuddyChatScreen key={route.buddyId} buddyId={route.buddyId} />;
     case "buddyProfile":
