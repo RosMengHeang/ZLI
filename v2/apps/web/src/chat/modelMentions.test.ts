@@ -68,6 +68,36 @@ describe("model names in messages", () => {
     ]);
   });
 
+  it("lists a model once when agents write its name differently, and reads either name", () => {
+    const list = (provider: string, displayName: string, ...labels: string[]) =>
+      ({
+        provider,
+        displayName,
+        status: "found",
+        models: labels.map((label) => ({ id: label, label })),
+      }) as unknown as ProviderDiscovery;
+    const real = [
+      list("cursor-agent", "Grok Build", "claude-opus-5-6", "claude-opus-5-5"),
+      list("claude-code", "Claude Code", "Opus 5.6", "Opus 5.5"),
+      list("opencode", "OpenCode", "anthropic/claude-opus-5-6", "openrouter/anthropic/claude-opus-5-6"),
+    ];
+    // Whichever agent the chat runs on, the list and the sent message must agree.
+    for (const own of ["cursor-agent", "claude-code", "opencode"]) {
+      const { models } = buildModelCatalog(real, own);
+      expect(models.map((model) => model.label).sort()).toEqual([
+        "Opus 5.5",
+        "Opus 5.6",
+        "openrouter/anthropic/claude-opus-5-6",
+      ]);
+      expect(models.find((model) => model.label === "Opus 5.6")?.routes).toHaveLength(3);
+    }
+    const text = "@Opus 5.6 · Grok Build or @claude-opus-5-6 · Claude Code";
+    expect(modelSpans(text, buildModelCatalog(real)).map((span) => [span.model.label, span.route])).toEqual([
+      ["Opus 5.6", " · Grok Build"],
+      ["claude-opus-5-6", " · Claude Code"],
+    ]);
+  });
+
   it("offers only the logins that can run", () => {
     const work = { id: "acct-work", provider: "droid", label: "Work", kind: "api-key" } as Account;
     const droid = { provider: "droid", displayName: "Droid", status: "found" } as ProviderDiscovery;

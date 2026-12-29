@@ -1594,3 +1594,124 @@ describe("sub-agents", () => {
     expect(h.sent.slice(beforeBad).some((command) => command.type === "worktree.create")).toBe(false);
   });
 });
+
+describe("a model the person picked with @", () => {
+  const OPUS = "Claude Opus 5.5";
+  const accounts = [
+    { id: "acct-droid-work", provider: "droid", label: "Work", kind: "api-key" },
+    { id: "acct-droid-home", provider: "droid", label: "Personal", kind: "api-key" },
+    { id: "acct-claude-work", provider: "claude-code", label: "Work", kind: "api-key" },
+  ];
+  const asking = (...said: string[]) => {
+    const h = harness({
+      results: { "accounts.list": { accounts } },
+      onCommand: (command, current) => {
+        if (command.type === "worktree.create") h.update(readyWorktree(command, current));
+        if (command.type === "thread.start")
+          h.update({
+            ...current,
+            threads: [
+              ...current.threads,
+              thread(command.threadId as string, command.worktreeId as string, "idle", "2026-01-02T00:00:00.000Z"),
+            ],
+          } as RuntimeProjection);
+      },
+    });
+    const found = (provider: string, displayName: string, models: unknown[]) => ({
+      provider,
+      displayName,
+      status: "found",
+      path: `/bin/${provider}`,
+      models,
+    });
+    h.update({
+      ...h.state(),
+      providers: [
+        found("codex", "Codex", [{ id: "gpt-6.3", label: "GPT-6.3" }]),
+        found("claude-code", "Claude Code", [
+          { id: "opus", label: OPUS },
+          { id: "sonnet", label: "Claude Sonnet 5" },
+        ]),
+        found("droid", "Droid", [{ id: "claude-opus-5-5", label: OPUS }]),
+        found("cursor-agent", "Grok Build", [{ id: "claude-opus-5-5", label: "claude-opus-5-5" }]),
+      ],
+      messages: said.map((text, index) => ({ messageId: `p${index}`, threadId: ME, role: "user", text })),
+    } as unknown as RuntimeProjection);
+    const start = async (input: Record<string, unknown>) => {
+      await h.dispatch("agentstart", { cwd: "/work/app", prompt: "Review the change", ...input });
+      return h.sent.findLast((command) => command.type === "thread.start");
+    };
+    return { ...h, start };
+  };
+  const onDroidWork = { provider: "droid", model: "claude-opus-5-5", accountId: "acct-droid-work" };
+  const pick = `Get @${OPUS} · Droid · Work to review`;
+
+  it("runs it there, however the agent words the request", async () => {
+    for (const input of [
+      { model: OPUS },
+      { model: "opus" },
+      { model: OPUS, provider: "Droid" },
+      { model: "claude-opus-5-5", provider: "droid", account: "Work" },
+      { provider: "droid", account: "work" },
+    ])
+      expect(await asking(pick).start(input), JSON.stringify(input)).toMatchObject(onDroidWork);
+    expect(await asking(`Get @${OPUS} · Claude Code · Usual login`).start({ model: OPUS })).toMatchObject({
+      provider: "claude-code",
+      model: "opus",
+      accountId: "usual",
+    });
+  });
+
+  it("finds the model on an agent that writes its name differently", async () => {
+    const text = `Get @${OPUS} · Grok Build to review`;
+    for (const model of [OPUS, "claude-opus-5-5"])
+      expect(await asking(text).start({ model })).toMatchObject({ provider: "cursor-agent", model: "claude-opus-5-5" });
+  });
+
+  it("refuses another agent, another account, or no model, and makes nothing", async () => {
+    const h = asking(pick);
+    for (const input of [
+      { model: OPUS, provider: "claude-code" },
+      { model: OPUS, provider: "droid", account: "Personal" },
+      { model: OPUS, provider: "droid", account: "usual" },
+      {},
+    ])
+      await expect(h.start(input), JSON.stringify(input)).rejects.toThrow(
+        'provider "droid", model "claude-opus-5-5", account "Work"',
+      );
+    expect(h.sent.filter((command) => command.type !== "accounts.list")).toEqual([]);
+  });
+
+  it("keeps to the pick through a follow-up, and lets later words change it", async () => {
+    expect(await asking(pick, "yes, go ahead").start({ model: OPUS })).toMatchObject(onDroidWork);
+    const changed = asking(pick, "use Claude Code instead");
+    expect(await changed.start({ model: OPUS, provider: "Claude Code", account: "Work" })).toMatchObject({
+      provider: "claude-code",
+      accountId: "acct-claude-work",
+    });
+    expect((await asking(pick, "now write the docs").start({}))?.provider).toBe("codex");
+  });
+
+  it("asks for one agent for each when the person picked two places", async () => {
+    const h = asking(`Compare @${OPUS} · Droid · Work with @${OPUS} · Claude Code · Work`);
+    await expect(h.start({ model: OPUS })).rejects.toThrow("more than one place");
+    expect(await h.start({ model: OPUS, provider: "droid" })).toMatchObject(onDroidWork);
+    expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ accountId: "acct-claude-work" });
+  });
+
+  it("leaves other models alone, and a model named without a place", async () => {
+    expect(await asking(pick).start({ model: "Claude Sonnet 5" })).toMatchObject({ provider: "claude-code" });
+    const free = asking(`Get @${OPUS} to review`);
+    await expect(free.start({ model: OPUS })).rejects.toThrow("Choose a provider");
+    expect(await free.start({ model: OPUS, provider: "Droid" })).toMatchObject({ provider: "droid" });
+  });
+
+  it("does not take another agent's words for the person's", async () => {
+    const h = asking(pick);
+    h.update({
+      ...h.state(),
+      messages: h.state().messages?.map((message) => ({ ...message, role: "agent" })),
+    } as RuntimeProjection);
+    expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ provider: "claude-code" });
+  });
+});

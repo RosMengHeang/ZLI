@@ -1025,7 +1025,8 @@ export function parseOpenCodeModels(output: string | undefined): ProviderModelOp
   if (!output) return undefined;
   const models: ProviderModelOption[] = [];
   for (const line of cleanLines(output)) {
-    if (line.includes("/") && LAUNCHABLE_MODEL_ID.test(line)) pushModel(models, line, line);
+    // A broken install prints an error with a link in it.
+    if (line.includes("/") && !line.includes("://") && LAUNCHABLE_MODEL_ID.test(line)) pushModel(models, line, line);
   }
   return models.length > 0 ? models : undefined;
 }

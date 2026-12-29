@@ -29,6 +29,7 @@ import {
   McpListResult,
   McpToolsCallResult,
   McpToolsFindResult,
+  modelNameKey,
   type PermissionMode,
   type ProjectProjection,
   READ_AGENT_CONTROL_ACTIONS,
@@ -40,6 +41,7 @@ import {
   TerminalReadResult,
   teamDefaults,
   USUAL_LOGIN_ACCOUNT_ID,
+  USUAL_LOGIN_LABEL,
   type WorktreeProjection,
   worktreeFolderName,
 } from "@zli-v2/contracts";
@@ -50,6 +52,7 @@ import {
   resolveBrowserControlWorktree,
 } from "../browser/BrowserControlActions.js";
 import { createBuddyActions } from "./buddyActions.js";
+import { namesAPlace, personMessages, providerNamed, withPersonsPick } from "./pickedModels.js";
 import { createShowActions } from "./showActions.js";
 
 const MAX_MESSAGE_CHARS = 4_000;
@@ -757,6 +760,12 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     return branches.local.includes(branch) || branches.remote.includes(branch) ? "existing" : "new";
   };
 
+  const savedAccounts = async () => {
+    const { accounts, problem } = AccountListResult.parse(await run({ type: "accounts.list" }));
+    if (problem) throw new BrowserControlError(`ZLI could not read saved accounts: ${problem}`);
+    return accounts;
+  };
+
   /** Starts an agent and waits until it can take its first message. */
   const launch = async (input: Omit<WorkerStart, "prompt">) => {
     const state = projection();
@@ -822,12 +831,10 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     }
     if (input.account !== undefined) {
       const requested = input.account.trim();
-      // "Usual login" is what the person's own lists call it.
-      if ([USUAL_LOGIN_ACCOUNT_ID, "usual login"].includes(requested.toLowerCase())) {
+      if ([USUAL_LOGIN_ACCOUNT_ID, USUAL_LOGIN_LABEL.toLowerCase()].includes(requested.toLowerCase())) {
         accountId = USUAL_LOGIN_ACCOUNT_ID;
       } else {
-        const { accounts, problem } = AccountListResult.parse(await run({ type: "accounts.list" }));
-        if (problem) throw new BrowserControlError(`ZLI could not read saved accounts: ${problem}`);
+        const accounts = await savedAccounts();
         const forProvider = accounts.filter((account) => account.provider === input.provider);
         const key = requested.toLowerCase();
         let match = forProvider.find((account) => account.id === requested || account.label.toLowerCase() === key);
@@ -949,16 +956,23 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
 
   const pendingStarts = new Map<string, number>();
   const start = async (raw: unknown) => {
-    const request = AgentControlStartInput.parse(raw);
     const state = projection();
+    const request = AgentControlStartInput.parse({
+      ...(raw as object),
+      provider: providerNamed(state.providers, (raw as { provider?: unknown }).provider),
+    });
     const { worktree, project } = caller(request, state);
     const verifiedId = verifiedCaller(raw, state, worktree.worktreeId);
     if (verifiedId) request.as = verifiedId;
     const { agent } = callerAgent(state, project, worktree.worktreeId, request.as);
+    const said = agent ? personMessages(state, agent.id) : [];
+    const picked = said.some(namesAPlace)
+      ? withPersonsPick(request, said, state.providers, await savedAccounts())
+      : request;
     const input = {
-      ...request,
+      ...picked,
       ...(verifiedId ? { verifiedId } : {}),
-      provider: request.provider ?? workerProvider(state, request.model, agent),
+      provider: picked.provider ?? workerProvider(state, picked.model, agent),
     };
     if (!agent) return startAndSend(input);
     const limit = teamDefaults(state.buddySettings).maxParallel;
@@ -1241,20 +1255,10 @@ export function safeBranchName(branch: string): string {
     .replace(/^[-/]+|[-/]+$/gu, "");
 }
 
-function modelKey(name: string) {
-  return name
-    .toLowerCase()
-    .replace(/^gpt[\s-]*(?=\d)/, "")
-    .replace(/^gemini[\s_-]+(?=\d+(?:\.\d+)?[\s_-]+neon$)/, "")
-    .split(/[\s_-]+/)
-    .sort()
-    .join(" ");
-}
-
 function matchingModel(models: readonly { id: string; label: string }[], asked: string) {
   const exact = models.find((m) => [m.id, m.label].some((value) => value.toLowerCase() === asked.toLowerCase()));
   if (exact) return exact;
-  const matches = models.filter((m) => [m.id, m.label].some((value) => modelKey(value) === modelKey(asked)));
+  const matches = models.filter((m) => [m.id, m.label].some((value) => modelNameKey(value) === modelNameKey(asked)));
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -1271,7 +1275,8 @@ function workerProvider(
   const matches = state.providers?.filter((p) => p.status === "found" && matchingModel(p.models ?? [], model)) ?? [];
   if (inherited && matches.some((p) => p.provider === inherited)) return inherited;
   if (matches.length === 1 && matches[0]) return matches[0].provider;
-  if (!matches.length && inherited && parent?.model && modelKey(parent.model) === modelKey(model)) return inherited;
+  if (!matches.length && inherited && parent?.model && modelNameKey(parent.model) === modelNameKey(model))
+    return inherited;
   throw new BrowserControlError(
     matches.length
       ? `Choose a provider for ${model}: ${matches.map((p) => p.provider).join(", ")}.`

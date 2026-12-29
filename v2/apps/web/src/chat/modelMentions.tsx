@@ -1,6 +1,13 @@
 import {
   type Account,
+  buildModelCatalog,
+  type MentionSpan,
+  type ModelCatalog,
+  type ModelMention,
+  modelSpans,
+  NO_MODELS,
   type ProviderDiscovery,
+  ROUTE_MARK,
   type RuntimeProjection,
   USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
@@ -22,35 +29,15 @@ import { ModelMark, modelMaker } from "../ui/ModelMark.js";
 import { linkedText } from "./LinkedText.js";
 import "./modelMentions.css";
 
-/** One place a model can run. `account` is absent when the agent has a single login, so there is nothing to tell apart. */
-export type ModelRoute = { provider: string; agent: string; account?: string | undefined };
-
-/** A model a message can name as `@Label`, or as `@Label · Agent · Account` when the person says where it runs. */
-export type ModelMention = {
-  id: string;
-  label: string;
-  /** The agent whose mark stands in when the name does not say who made the model. */
-  provider: string;
-  routes: readonly ModelRoute[];
-  isDefault: boolean;
-};
-
-export type ModelCatalog = { models: readonly ModelMention[]; pattern: RegExp | undefined };
-
-const NO_MODELS: ModelCatalog = { models: [], pattern: undefined };
-/** Rows that stand for "whatever the agent picks" name no model. */
-const NOT_A_MODEL = /^(?:auto|default)\b/iu;
-
-const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
-
-const ROUTE_MARK = " · ";
-
-/** How a model reads in a message. The agent matches these words to the start_agent tool, so they stay plain text. */
-export function mentionText(model: ModelMention, route?: ModelRoute | undefined): string {
-  return `@${[model.label, route?.agent, route?.account].filter(Boolean).join(ROUTE_MARK)}`;
-}
-
-export const agentsOf = (model: ModelMention) => [...new Set(model.routes.map((route) => route.agent))];
+export {
+  agentsOf,
+  buildModelCatalog,
+  type MentionSpan,
+  type ModelMention,
+  type ModelRoute,
+  mentionText,
+  modelSpans,
+} from "@zli-v2/contracts";
 
 const ONE_LOGIN = [undefined];
 
@@ -69,43 +56,6 @@ export function loginNames(
   const usual = agentUsable(agentStatus(entry)) && !loginOff(off, entry.provider, USUAL_LOGIN_ACCOUNT_ID);
   if (saved.length === 0) return usual ? ONE_LOGIN : [];
   return usual ? [USUAL_LOGIN_LABEL, ...saved] : saved;
-}
-
-/** Every model the agents list, one per name. The chat's own agent comes first, so its models keep their place. */
-export function buildModelCatalog(
-  providers: readonly ProviderDiscovery[] | undefined,
-  own?: string | undefined,
-  logins: (entry: ProviderDiscovery) => readonly (string | undefined)[] = () => ONE_LOGIN,
-): ModelCatalog {
-  const byLabel = new Map<string, ModelMention & { routes: ModelRoute[] }>();
-  const found = (providers ?? []).filter((entry) => entry.status === "found");
-  for (const entry of [...found].sort((a, b) => Number(b.provider === own) - Number(a.provider === own))) {
-    const routes = logins(entry).map((account) => ({ provider: entry.provider, agent: entry.displayName, account }));
-    if (routes.length === 0) continue;
-    for (const option of entry.models ?? []) {
-      const label = option.label.trim();
-      if (!label || NOT_A_MODEL.test(label)) continue;
-      const known = byLabel.get(label);
-      if (known) {
-        if (!known.routes.some((route) => route.provider === entry.provider)) known.routes.push(...routes);
-        continue;
-      }
-      byLabel.set(label, {
-        id: option.id,
-        label,
-        provider: entry.provider,
-        routes: [...routes],
-        isDefault: option.isDefault === true,
-      });
-    }
-  }
-  if (byLabel.size === 0) return NO_MODELS;
-  // Longest first, so "GPT-6.3 Astra" is not read as "GPT-6.3" with a word after it.
-  const names = [...byLabel.keys()].sort((a, b) => b.length - a.length).map(escaped);
-  return {
-    models: [...byLabel.values()],
-    pattern: new RegExp(`(?<![^\\s([{"'])@(${names.join("|")})(?![\\p{L}\\p{N}_-]|\\.\\p{N})`, "gu"),
-  };
 }
 
 const catalogs = new WeakMap<readonly ProviderDiscovery[], ModelCatalog>();
@@ -168,39 +118,6 @@ export function matchModels(query: string, models: readonly ModelMention[], limi
       [...model.label.matchAll(/[^\s_-]+/gu)].some((word) => compact(model.label.slice(word.index)).startsWith(wanted)),
     )
     .slice(0, limit);
-}
-
-/** `route` is the text after the name that says where it runs, such as " · Droid · Work", or empty. */
-export type MentionSpan = { start: number; end: number; model: ModelMention; route: string };
-
-const MORE_OF_THE_NAME = /^(?:[\p{L}\p{N}_-]|\.\p{N})/u;
-
-/** The longest of `names` written at `at` as " · Name", so "Grok" does not stop "Grok Build" short. */
-function routePart(text: string, at: number, names: readonly string[]): string | undefined {
-  return names
-    .filter((name) => {
-      const part = ROUTE_MARK + name;
-      return text.startsWith(part, at) && !MORE_OF_THE_NAME.test(text.slice(at + part.length, at + part.length + 3));
-    })
-    .sort((a, b) => b.length - a.length)[0];
-}
-
-export function modelSpans(text: string, catalog: ModelCatalog, accounts: readonly Account[] = []): MentionSpan[] {
-  if (!catalog.pattern || !text.includes("@")) return [];
-  return Array.from(text.matchAll(catalog.pattern), (match) => {
-    const model = catalog.models.find((candidate) => candidate.label === match[1]) as ModelMention;
-    const named = match.index + match[0].length;
-    let end = named;
-    const agent = routePart(text, end, agentsOf(model));
-    if (agent) {
-      end += ROUTE_MARK.length + agent.length;
-      const provider = model.routes.find((route) => route.agent === agent)?.provider ?? "";
-      const labels = accountsFor(accounts, provider).map((account) => account.label);
-      const account = routePart(text, end, [USUAL_LOGIN_LABEL, ...labels]);
-      if (account) end += ROUTE_MARK.length + account.length;
-    }
-    return { start: match.index, end, model, route: text.slice(named, end) };
-  });
 }
 
 /** `text` with its model names but not where they run, for a chat's title. */

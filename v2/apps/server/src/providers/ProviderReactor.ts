@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { freemem, totalmem } from "node:os";
 
 import {
+  type Account,
   APP_DRAFT_PREFIX,
   APP_DRAFT_TTL_MS,
   buddyAnswerQueueId,
@@ -15,6 +16,8 @@ import {
   MAX_REASONING_TEXT,
   messageGroups,
   ProviderKind,
+  pickedModels,
+  pickedModelsNote,
   projectNotesContext,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
@@ -227,6 +230,8 @@ export class ProviderReactor {
     private readonly checkpoints?: Pick<TurnCheckpoints, "capture" | "record">,
     private readonly options: {
       resolveAccount?: ThreadAccountResolver;
+      /** The saved accounts, to read which one a message picks for a model. */
+      accounts?: () => Promise<readonly Account[]>;
       /** Runs an app call the person sent from its card, with the saved key. */
       runApps?: (tool: string, params: Record<string, unknown> | undefined) => Promise<AppsRunResult>;
       /** The clock app cards expire by; tests set it. */
@@ -881,7 +886,9 @@ export class ProviderReactor {
     if (turnId && !this.parked.has(threadId) && !this.sending.has(threadId) && !this.resuming.has(threadId)) {
       // What the agent wrote before reading the message stays above it in the chat.
       this.flushThreadDeltas(threadId);
-      const prompt = promptWithAttachments(text, attachments);
+      const prompt = [promptWithAttachments(text, attachments), await this.pickNote(intent)]
+        .filter(Boolean)
+        .join("\n\n");
       try {
         await this.service.steerTurn({
           threadId: ThreadId.parse(threadId),
@@ -947,6 +954,18 @@ ${prompt}`
     return [notes, recap].filter((part): part is string => !!part);
   }
 
+  /** Tells the agent how to start the models the person's message names. */
+  private async pickNote({ text, fromThreadId }: SendIntent): Promise<string | undefined> {
+    if (fromThreadId || !text.includes("@")) return undefined;
+    try {
+      const [providers, accounts] = await Promise.all([this.service.knownProviders(), this.options.accounts?.()]);
+      return pickedModelsNote(pickedModels(text, providers, accounts ?? []));
+    } catch {
+      // The message matters more than the note.
+      return undefined;
+    }
+  }
+
   private async sendTurn(
     intent: SendIntent,
     attachments: readonly ThreadAttachment[],
@@ -967,7 +986,9 @@ ${prompt}`
       const opening = await this.sessionOpening(threadId, text);
       const result = await this.service.sendTurn({
         threadId: ThreadId.parse(threadId),
-        text: [...opening, intent.context, promptWithAttachments(text, attachments)].filter(Boolean).join("\n\n"),
+        text: [...opening, intent.context, promptWithAttachments(text, attachments), await this.pickNote(intent)]
+          .filter(Boolean)
+          .join("\n\n"),
         ...(model ? { model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(fast ? { fast } : {}),

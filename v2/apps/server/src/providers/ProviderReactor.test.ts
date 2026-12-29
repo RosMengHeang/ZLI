@@ -333,6 +333,92 @@ describe("ProviderReactor", () => {
     service.dispose();
   });
 
+  it("tells the agent how to start a model the person names, and nobody else", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    let turns = 0;
+    const adapter = new (class extends FakeAdapter {
+      override readonly capabilities = {
+        structuredApproval: true,
+        structuredUserInput: true,
+        steering: "native" as const,
+      };
+      readonly steers: string[] = [];
+      override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
+        this.turnInputs.push(input);
+        turns += 1;
+        return { turnId: `turn-${turns}` };
+      }
+      async steerTurn(input: { text: string }): Promise<void> {
+        this.steers.push(input.text);
+      }
+    })();
+    const service = new ProviderService(new ProviderRegistry([adapter]));
+    const discovery = vi.spyOn(service, "knownProviders").mockResolvedValue([
+      {
+        provider: "claude-code",
+        displayName: "Claude Code",
+        status: "found",
+        path: "/bin/claude",
+        models: [{ id: "claude-haiku-5-5", label: "Haiku 5.5" }],
+      },
+    ]);
+    const reactor = new ProviderReactor(engine, service, undefined, {
+      accounts: async () => [
+        { id: "acc-1", provider: "claude-code", label: "Work", kind: "api-key", createdAt: "2026-01-01T00:00:00.000Z" },
+      ],
+    });
+    const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) =>
+      engine.dispatchPromise({ protocolVersion: 1, commandId: CommandId.parse(crypto.randomUUID()), command });
+    const said = async () => (await engine.projection()).messages?.at(-1)?.text;
+    const sends = async (text: string, fromThreadId?: ThreadIdValue) => {
+      await dispatch({ type: "thread.send", threadId, text, ...(fromThreadId ? { fromThreadId } : {}) });
+      await reactor.waitForIdle();
+      expect(await said()).toBe(text);
+      adapter.emit({ type: "turn.completed", threadId, turnId: `turn-${turns}`, status: "completed" });
+      await reactor.waitForIdle();
+      return adapter.turnInputs.at(-1)?.text ?? "";
+    };
+
+    await dispatch({ type: "project.register", path: "C:\\workspace\\picks" });
+    const project = (await engine.projection()).projects[0];
+    if (!project) throw new Error("Expected the registered project in the projection.");
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId: ProjectId.parse(project.projectId),
+      path: "C:\\workspace\\picks-tree",
+      workspaceRoot: "C:\\workspace",
+      branch: "feature/picks",
+    });
+    await dispatch({ type: "thread.start", threadId, worktreeId, provider: "codex", cwd: "C:\\workspace\\picks-tree" });
+    await reactor.waitForIdle();
+
+    const placed = await sends("Ask @Haiku 5.5 · Claude Code · Work to review this");
+    expect(placed).toMatch(/^Ask @Haiku 5\.5 · Claude Code · Work to review this\n\n\[Note from ZLI:/u);
+    expect(placed).toContain('provider "claude-code", model "claude-haiku-5-5", account "Work"');
+    expect(await sends("Ask @Haiku 5.5 · Claude Code · Usual login")).toContain('account "usual"');
+    expect(await sends("Ask @Haiku 5.5 to review this")).toContain('- @Haiku 5.5: model "Haiku 5.5"\n');
+
+    expect(await sends("Mail me@example.com")).toBe("Mail me@example.com");
+    const other = ThreadId.parse("10000000-0000-4000-8000-000000000998");
+    expect(await sends("@Haiku 5.5 is done", other)).toBe("@Haiku 5.5 is done");
+    discovery.mockRejectedValueOnce(new Error("no agents"));
+    expect(await sends("Ask @Haiku 5.5 again")).toBe("Ask @Haiku 5.5 again");
+
+    await dispatch({ type: "thread.send", threadId, text: "Start" });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.queue", queueId: "s1", threadId, text: "Also ask @Haiku 5.5", steer: true });
+    await reactor.waitForIdle();
+    expect(adapter.steers).toEqual([expect.stringMatching(/^Also ask @Haiku 5\.5\n\n\[Note from ZLI:/u)]);
+    expect(await said()).toBe("Also ask @Haiku 5.5");
+
+    reactor.stop();
+    await service.stopAll();
+    service.dispose();
+  });
+
   it.each([
     ["interrupts a turn that was stopped while the provider was still accepting it", false],
     ["does not send a message that was stopped while its snapshot was taken", true],

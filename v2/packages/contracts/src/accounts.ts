@@ -8,6 +8,8 @@ export type AccountKind = z.infer<typeof AccountKind>;
 
 /** Stands for the person's own login: the agent starts with ZLI's environment, as before accounts existed. */
 export const USUAL_LOGIN_ACCOUNT_ID = "usual";
+/** What the person's lists call it, and what a message that picks it says. */
+export const USUAL_LOGIN_LABEL = "Usual login";
 export const GROK_BUILD_LOGIN_ID = "grok-build-usual";
 export const MAX_ACCOUNTS = 100;
 export const MAX_ACCOUNT_LABEL = 60;
