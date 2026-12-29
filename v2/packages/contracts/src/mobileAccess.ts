@@ -59,6 +59,8 @@ export const MobileAccessStatus = z.object({
   devices: z.array(PairedPhone).max(100),
   /** Whether phones can tunnel to localhost ports on this computer for native device previews. */
   previewTunnel: z.boolean().default(true),
+  /** Phones see chats on the other machines the desktop is connected to. */
+  otherMachines: z.boolean().default(false),
   relay: RelayAccessStatus.default({ available: false, enabled: false, state: "off", remoteTerminalInput: false }),
 });
 export type MobileAccessStatus = z.infer<typeof MobileAccessStatus>;

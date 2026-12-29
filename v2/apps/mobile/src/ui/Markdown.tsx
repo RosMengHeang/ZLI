@@ -1,16 +1,41 @@
-import { useMemo } from "react";
-import { Linking, ScrollView, StyleSheet, Text, type TextStyle, View } from "react-native";
-
-import { type Block, type Inline, type ListBlock, mentionedImages, parseMarkdown, plainText } from "../lib/markdown.js";
+import { hostOf, sourceKey } from "@zli-v2/client-runtime";
+import { createContext, memo, type ReactNode, useContext, useMemo, useRef } from "react";
+import { ScrollView, StyleSheet, Text, type TextStyle, View } from "react-native";
+import { useMachine } from "../LinkContext.js";
+import {
+  type Block,
+  blockGap,
+  type Inline,
+  isVideoSource,
+  type ListBlock,
+  mentionedMedia,
+  type ParsedPieces,
+  parseGrowing,
+  plainText,
+} from "../lib/markdown.js";
+import { mixHex } from "../lib/palettes.js";
+import { useNavigation } from "../navigation.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
 import { ChatFiles, UrlImage, WorktreeImage } from "./ChatFiles.js";
-import { Tappable } from "./components.js";
-import { useCopy } from "./copy.js";
+import { CodeBlock } from "./CodeBlock.js";
 import { Icon } from "./Icon.js";
+import { CitationContext, InlineSiteIcon, openWebLink } from "./Links.js";
+import { useChangedFile } from "./useChangedFile.js";
+import { WebVideo, WorktreeVideo } from "./VideoCard.js";
 
 type Size = { fontSize: number; lineHeight: number };
 
 const WEB_OR_MAIL_URL = /^(?:https?:\/\/|mailto:)/iu;
+const MEDIA_NAME = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico|mp4|m4v|mov|webm|mkv|ogv)/iu;
+/** Something in backquotes that could be a changed file, so plain code is not looked up. */
+const FILE_LIKE = /^[^\s"'`<>|*]+\.[a-z0-9]+(?::\d+(?::\d+)?)?$/iu;
+
+/** The folder the text's file paths are in. */
+const WorktreeContext = createContext<string | undefined>(undefined);
+/** The color of bold words: a step stronger than the text around them. Text with its own color keeps it. */
+const StrongContext = createContext<string | undefined>(undefined);
+/** Selecting words takes the long press, so text that opens a menu on one turns it off. */
+export const SelectableContext = createContext(true);
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml);base64,[a-z0-9+/=]+$/iu;
 
 function guessImageMime(src: string): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml" {
@@ -43,7 +68,9 @@ function extractInlineImages(inline: readonly Inline[]): { text: Inline[]; image
     }
     return kept;
   };
-  return { text: strip(inline), images };
+  const text = strip(inline);
+  // Spaces that stood between pictures would draw as an empty line.
+  return { text: images.length > 0 && !plainText(text).trim() ? [] : text, images };
 }
 
 /**
@@ -66,34 +93,53 @@ export function Markdown({
   threadId?: string | undefined;
   /** When set, local worktree and temp image paths load from the desktop like desktop's ChatImage. */
   worktreeId?: string | undefined;
-  /** When true (assistant replies), image paths mentioned in inline code also preview below the reply. */
+  /** When true (assistant replies), picture and video paths mentioned in inline code also preview below the reply. */
   showImages?: boolean;
   /** When true (inside shrink-wrapped user bubbles), render images as fixed-width thumbnails. */
   compactImages?: boolean;
 }) {
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const machine = useMachine();
+  const pieces = useRef<ParsedPieces>(new Map());
+  const blocks = useMemo(() => {
+    const parsed = parseGrowing(text, pieces.current);
+    pieces.current = parsed.pieces;
+    return parsed.blocks;
+  }, [text]);
   const gallery = useMemo(
-    () => (showImages && worktreeId ? mentionedImages(blocks) : []),
-    [showImages, worktreeId, blocks],
+    () => (showImages && worktreeId && !machine && MEDIA_NAME.test(text) ? mentionedMedia(blocks) : []),
+    [showImages, worktreeId, machine, blocks, text],
   );
   return (
-    <View style={local.blocks}>
-      <Blocks
-        blocks={blocks}
-        size={size}
-        compactImages={compactImages}
-        {...(color ? { color } : {})}
-        {...(threadId ? { threadId } : {})}
-        {...(worktreeId ? { worktreeId } : {})}
-      />
-      {gallery.length > 0 && worktreeId ? (
-        <View style={local.gallery}>
-          {gallery.map((path) => (
-            <WorktreeImage key={path} worktreeId={worktreeId} path={path} name={fileNameOf(path)} large silentOnError />
-          ))}
-        </View>
-      ) : null}
-    </View>
+    <WorktreeContext.Provider value={worktreeId}>
+      <View style={local.blocks}>
+        <Blocks
+          blocks={blocks}
+          size={size}
+          compactImages={compactImages}
+          {...(color ? { color } : {})}
+          {...(threadId ? { threadId } : {})}
+          {...(worktreeId ? { worktreeId } : {})}
+        />
+        {gallery.length > 0 && worktreeId ? (
+          <View style={local.gallery}>
+            {gallery.map((path) =>
+              isVideoSource(path) ? (
+                <WorktreeVideo key={path} worktreeId={worktreeId} path={path} name={fileNameOf(path)} silentOnError />
+              ) : (
+                <WorktreeImage
+                  key={path}
+                  worktreeId={worktreeId}
+                  path={path}
+                  name={fileNameOf(path)}
+                  large
+                  silentOnError
+                />
+              ),
+            )}
+          </View>
+        ) : null}
+      </View>
+    </WorktreeContext.Provider>
   );
 }
 
@@ -112,21 +158,25 @@ function Blocks({
   worktreeId?: string | undefined;
   compactImages?: boolean;
 }) {
+  const palette = usePalette();
   return (
-    <View style={local.blocks}>
-      {blocks.map((block, index) => (
-        <BlockView
+    <StrongContext.Provider value={color ? undefined : palette.text}>
+      <View>
+        {blocks.map((block, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: blocks come from one text and re-render as a whole.
-          key={index}
-          block={block}
-          size={size}
-          compactImages={compactImages}
-          {...(color ? { color } : {})}
-          {...(threadId ? { threadId } : {})}
-          {...(worktreeId ? { worktreeId } : {})}
-        />
-      ))}
-    </View>
+          <View key={index} style={{ marginTop: blockGap(blocks[index - 1], block) }}>
+            <BlockView
+              block={block}
+              size={size}
+              compactImages={compactImages}
+              {...(color ? { color } : {})}
+              {...(threadId ? { threadId } : {})}
+              {...(worktreeId ? { worktreeId } : {})}
+            />
+          </View>
+        ))}
+      </View>
+    </StrongContext.Provider>
   );
 }
 
@@ -138,7 +188,7 @@ function ListView({
   threadId,
   worktreeId,
   compactImages = false,
-  nested = false,
+  depth = 0,
 }: {
   block: ListBlock;
   size: Size;
@@ -147,68 +197,84 @@ function ListView({
   threadId?: string | undefined;
   worktreeId?: string | undefined;
   compactImages?: boolean;
-  nested?: boolean;
+  /** How many lists it sits inside, which picks its bullet. */
+  depth?: number;
 }) {
   const palette = usePalette();
+  const selectable = useContext(SelectableContext);
+  const lastNumber = String(block.start + block.items.length - 1);
+  const markerWidth = block.ordered
+    ? Math.max(MARKER_WIDTH, Math.ceil((lastNumber.length + 0.5) * size.fontSize * 0.6) + NUMBER_GAP)
+    : MARKER_WIDTH;
   return (
-    <View style={[local.list, nested ? local.nestedList : null]}>
+    <View style={[local.list, depth > 0 ? local.nestedList : null]}>
       {block.items.map((item, index) => {
         const { text: itemInline, images } = extractInlineImages(item.inline);
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: list items have no ids and never reorder.
-          <View key={index} style={local.itemWrap}>
-            <View style={local.item}>
-              <View style={[local.marker, block.ordered ? local.markerOrdered : null, { height: lineHeight }]}>
-                {item.checked !== undefined ? (
-                  <View
-                    style={[
-                      local.box,
-                      {
-                        borderColor: item.checked ? palette.accent : palette.borderStrong,
-                        backgroundColor: item.checked ? palette.accent : "transparent",
-                      },
-                    ]}
-                  >
-                    {item.checked ? <Icon name="check" size={12} color={palette.accentInk} strokeWidth={2.5} /> : null}
-                  </View>
-                ) : block.ordered ? (
-                  <Text style={[body, local.number, { color: palette.muted }]}>{`${block.start + index}.`}</Text>
-                ) : (
-                  <View style={[local.bullet, { backgroundColor: palette.muted }]} />
-                )}
-              </View>
-              <View style={local.itemBody}>
-                {itemInline.length > 0 ? (
-                  <Text selectable style={[body, local.itemText]}>
-                    <Inlines inline={itemInline} size={size} />
-                  </Text>
-                ) : null}
-                {images.map((img, imgIndex) => (
-                  <MarkdownImage
-                    // biome-ignore lint/suspicious/noArrayIndexKey: inline images in one item never reorder.
-                    key={imgIndex}
-                    alt={img.alt}
-                    src={img.src}
-                    threadId={threadId}
-                    worktreeId={worktreeId}
-                    compact={compactImages}
-                  />
-                ))}
-                {item.children?.map((child, childIndex) => (
-                  <ListView
-                    // biome-ignore lint/suspicious/noArrayIndexKey: nested lists never reorder.
-                    key={childIndex}
-                    block={child}
-                    size={size}
-                    body={body}
-                    lineHeight={lineHeight}
-                    threadId={threadId}
-                    worktreeId={worktreeId}
-                    compactImages={compactImages}
-                    nested
-                  />
-                ))}
-              </View>
+          <View key={index} style={local.item}>
+            <View
+              style={[
+                local.marker,
+                block.ordered && item.checked === undefined ? local.markerOrdered : null,
+                { width: markerWidth, height: lineHeight },
+              ]}
+            >
+              {item.checked !== undefined ? (
+                <View
+                  style={[
+                    local.box,
+                    {
+                      borderColor: item.checked ? palette.accent : palette.borderStrong,
+                      backgroundColor: item.checked ? palette.accent : "transparent",
+                    },
+                  ]}
+                >
+                  {item.checked ? <Icon name="check" size={11} color={palette.accentInk} strokeWidth={2.5} /> : null}
+                </View>
+              ) : block.ordered ? (
+                <Text style={[body, local.number, { color: palette.dim }]}>{`${block.start + index}.`}</Text>
+              ) : (
+                <View
+                  style={[
+                    local.bullet,
+                    depth === 1 ? { borderWidth: 1, borderColor: palette.dim } : { backgroundColor: palette.dim },
+                    depth > 1 ? local.squareBullet : null,
+                  ]}
+                />
+              )}
+            </View>
+            <View style={[local.itemBody, images.length > 0 ? local.itemWithImages : null]}>
+              {itemInline.length > 0 ? (
+                <Text selectable={selectable} textBreakStrategy="simple" style={body}>
+                  <Inlines inline={itemInline} size={size} />
+                </Text>
+              ) : null}
+              {images.map((img, imgIndex) => (
+                <MarkdownImage
+                  // biome-ignore lint/suspicious/noArrayIndexKey: inline images in one item never reorder.
+                  key={imgIndex}
+                  alt={img.alt}
+                  src={img.src}
+                  threadId={threadId}
+                  worktreeId={worktreeId}
+                  compact={compactImages}
+                />
+              ))}
+              {item.children?.map((child, childIndex) => (
+                <ListView
+                  // biome-ignore lint/suspicious/noArrayIndexKey: nested lists never reorder.
+                  key={childIndex}
+                  block={child}
+                  size={size}
+                  body={body}
+                  lineHeight={lineHeight}
+                  threadId={threadId}
+                  worktreeId={worktreeId}
+                  compactImages={compactImages}
+                  depth={depth + 1}
+                />
+              ))}
             </View>
           </View>
         );
@@ -217,7 +283,8 @@ function ListView({
   );
 }
 
-function BlockView({
+/** Memoized, so a reply being written draws only the block that grows. */
+const BlockView = memo(function BlockView({
   block,
   size,
   color,
@@ -233,17 +300,22 @@ function BlockView({
   compactImages?: boolean;
 }) {
   const palette = usePalette();
-  const ink = color ?? palette.text;
+  const selectable = useContext(SelectableContext);
+  const ink = color ?? mixHex(palette.text, palette.muted, 0.14);
   const lineHeight = Math.max(size.lineHeight, Math.round(size.fontSize * 1.55));
   const body: TextStyle = { fontSize: size.fontSize, lineHeight, color: ink, includeFontPadding: false };
   switch (block.kind) {
     case "heading": {
-      const step = block.level <= 1 ? 5 : block.level === 2 ? 2.5 : 0.5;
+      const fontSize = size.fontSize + (block.level <= 1 ? 3 : block.level === 2 ? 1 : 0);
       return (
         <Text
-          selectable
+          selectable={selectable}
           accessibilityRole="header"
-          style={[body, local.heading, { fontSize: size.fontSize + step, lineHeight: size.lineHeight + step + 1 }]}
+          style={[
+            body,
+            local.heading,
+            { color: color ?? palette.text, fontSize, lineHeight: Math.round(fontSize * 1.3) },
+          ]}
         >
           <Inlines inline={block.inline} size={size} />
         </Text>
@@ -253,7 +325,7 @@ function BlockView({
       const { text: inlineText, images } = extractInlineImages(block.inline);
       if (images.length === 0) {
         return (
-          <Text selectable style={body}>
+          <Text selectable={selectable} textBreakStrategy="simple" style={body}>
             <Inlines inline={block.inline} size={size} />
           </Text>
         );
@@ -261,7 +333,7 @@ function BlockView({
       return (
         <View style={local.paragraphWithImages}>
           {inlineText.length > 0 ? (
-            <Text selectable style={body}>
+            <Text selectable={selectable} textBreakStrategy="simple" style={body}>
               <Inlines inline={inlineText} size={size} />
             </Text>
           ) : null}
@@ -289,6 +361,8 @@ function BlockView({
           compact={compactImages}
         />
       );
+    case "video":
+      return <VideoFile src={block.src} title={block.title} worktreeId={worktreeId} />;
     case "code":
       return <CodeBlock language={block.language} text={block.text} size={size} />;
     case "list":
@@ -305,7 +379,7 @@ function BlockView({
       );
     case "quote":
       return (
-        <View style={[local.quote, { borderLeftColor: palette.borderStrong, backgroundColor: palette.well }]}>
+        <View style={[local.quote, { borderLeftColor: palette.borderStrong }]}>
           <Blocks
             blocks={block.blocks}
             size={size}
@@ -318,9 +392,10 @@ function BlockView({
       );
     case "table": {
       const colCount = Math.max(block.header.length, ...block.rows.map((row) => row.length), 1);
-      const cellMin = colCount <= 2 ? 130 : colCount === 3 ? 105 : 110;
+      const cellMin = 56;
       const cellMax = 260;
-      const charWidth = Math.max(7, Math.round((size.fontSize - 1) * 0.62));
+      const cellSize = size.fontSize - 2;
+      const charWidth = cellSize * 0.6;
       const allRows = [block.header, ...block.rows];
       const colWidths = Array.from({ length: colCount }, (_, colIndex) => {
         let longest = 0;
@@ -328,10 +403,10 @@ function BlockView({
           const cell = row[colIndex];
           if (cell) longest = Math.max(longest, plainText(cell).length);
         }
-        return Math.min(cellMax, Math.max(cellMin, longest * charWidth + 28));
+        return Math.min(cellMax, Math.max(cellMin, Math.ceil(longest * charWidth) + 26));
       });
       return (
-        <View style={[local.tableCard, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+        <View style={[local.tableCard, { borderColor: palette.border }]}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -346,10 +421,7 @@ function BlockView({
                     local.tableRow,
                     rowIndex === 0
                       ? { backgroundColor: palette.well }
-                      : rowIndex % 2 === 0
-                        ? { backgroundColor: palette.raised, borderTopColor: palette.separator }
-                        : { borderTopColor: palette.separator },
-                    rowIndex > 0 ? local.tableRule : null,
+                      : [local.tableRule, { borderTopColor: palette.border }],
                   ]}
                 >
                   {row.map((cell, cellIndex) => {
@@ -361,17 +433,16 @@ function BlockView({
                         style={[
                           local.cellWrap,
                           { width: colWidths[cellIndex] ?? cellMin },
-                          cellIndex > 0 ? [local.cellRule, { borderLeftColor: palette.separator }] : null,
+                          cellIndex > 0 ? [local.cellRule, { borderLeftColor: palette.border }] : null,
                         ]}
                       >
                         <Text
-                          selectable
+                          selectable={selectable}
                           style={[
-                            local.cell,
                             {
-                              color: palette.text,
-                              fontSize: size.fontSize - 1,
-                              lineHeight: size.lineHeight - 1,
+                              color: rowIndex === 0 ? palette.text : ink,
+                              fontSize: cellSize,
+                              lineHeight: Math.round(cellSize * 1.5),
                               ...(align ? { textAlign: align } : {}),
                             },
                             rowIndex === 0 ? local.headCell : null,
@@ -379,7 +450,7 @@ function BlockView({
                         >
                           <Inlines
                             inline={cell}
-                            size={{ fontSize: size.fontSize - 1, lineHeight: size.lineHeight - 1 }}
+                            size={{ fontSize: cellSize, lineHeight: Math.round(cellSize * 1.5) }}
                           />
                         </Text>
                       </View>
@@ -393,9 +464,9 @@ function BlockView({
       );
     }
     case "rule":
-      return <View style={[local.rule, { backgroundColor: palette.separator }]} />;
+      return <View style={[local.rule, { backgroundColor: palette.border }]} />;
   }
-}
+});
 
 const NON_PATH_SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
 const WINDOWS_DRIVE = /^[a-z]:[\\/]/iu;
@@ -418,8 +489,11 @@ function MarkdownImage({
   compact?: boolean;
 }) {
   const palette = usePalette();
+  const machine = useMachine();
   const name = alt || fileNameOf(src);
   const large = !compact;
+
+  if (isVideoSource(src)) return <VideoFile src={src} title={alt} worktreeId={worktreeId} />;
 
   if (/^https?:\/\//iu.test(src) || DATA_IMAGE.test(src)) {
     return (
@@ -432,7 +506,8 @@ function MarkdownImage({
 
   const isLocalPath = !NON_PATH_SCHEME.test(src) || WINDOWS_DRIVE.test(src);
 
-  if (worktreeId && isLocalPath) {
+  // Files from the chat's folder are read with commands a machine connection does not allow.
+  if (worktreeId && isLocalPath && !machine) {
     return (
       <View style={local.imageWrap}>
         <WorktreeImage worktreeId={worktreeId} path={src} name={name} large={large} />
@@ -441,7 +516,7 @@ function MarkdownImage({
     );
   }
 
-  if (threadId && isLocalPath) {
+  if (threadId && isLocalPath && !(machine && worktreeId)) {
     const file = { path: src, name, mimeType: guessImageMime(src) };
     return (
       <View style={local.imageWrap}>
@@ -461,43 +536,88 @@ function MarkdownImage({
   );
 }
 
-/** Fenced code in a sunken well that scrolls sideways, with its language and a Copy button on top. */
-function CodeBlock({ language, text, size }: { language: string | undefined; text: string; size: Size }) {
+/** A video from the chat's folder or the web, played in the chat. */
+function VideoFile({
+  src,
+  title,
+  worktreeId,
+}: {
+  src: string;
+  title: string | undefined;
+  worktreeId: string | undefined;
+}) {
   const palette = usePalette();
-  const { copied, copy } = useCopy();
-  const done = copied === "code";
+  const machine = useMachine();
+  const name = title || fileNameOf(src.split(/[?#]/u)[0] ?? src);
+  if (/^https?:\/\//iu.test(src)) return <WebVideo uri={src} name={name} />;
+  if (worktreeId && !machine && (!NON_PATH_SCHEME.test(src) || WINDOWS_DRIVE.test(src))) {
+    return <WorktreeVideo worktreeId={worktreeId} path={src} name={name} />;
+  }
   return (
-    <View style={[local.code, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-      <View style={[local.codeHead, { backgroundColor: palette.well, borderColor: palette.separator }]}>
-        <Text style={[local.language, { color: palette.muted }]} accessibilityElementsHidden numberOfLines={1}>
-          {language ?? "code"}
+    <View style={[local.imageFallback, { backgroundColor: palette.well, borderColor: palette.border }]}>
+      <Icon name="play" size={16} color={palette.muted} />
+      <View style={local.videoText}>
+        <Text style={[local.videoName, { color: palette.text }]} numberOfLines={1}>
+          {name}
         </Text>
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={done ? "Copied" : "Copy the code"}
-          onPress={() => copy(text, "code")}
-          hitSlop={8}
-          focusRadius={radius.sm}
-          style={({ pressed }) => [local.copy, pressed ? { backgroundColor: palette.overlay } : null]}
-        >
-          <Icon name={done ? "check" : "copy"} size={13} color={done ? palette.tones.green.ink : palette.muted} />
-          <Text style={[local.copyText, { color: done ? palette.tones.green.ink : palette.muted }]}>
-            {done ? "Copied" : "Copy"}
-          </Text>
-        </Tappable>
+        <Text style={[local.imageCaption, { color: palette.muted }]}>
+          {machine ? `Plays on ${machine.name}` : "Plays in this chat on the desktop"}
+        </Text>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={local.codeScroll}>
-        <Text
-          selectable
-          style={[
-            local.codeText,
-            { color: palette.text, fontSize: size.fontSize - 2, lineHeight: size.lineHeight - 3 },
-          ]}
-        >
-          {text}
-        </Text>
-      </ScrollView>
     </View>
+  );
+}
+
+/** A path in a reply. While the file is among the worktree's changes, a tap shows its diff. */
+function FileText({ path, code, children }: { path: string; code?: TextStyle; children: ReactNode }) {
+  const palette = usePalette();
+  const navigation = useNavigation();
+  const worktreeId = useContext(WorktreeContext);
+  const changed = useChangedFile(worktreeId, path);
+  if (!changed || !worktreeId) return <Text style={code ?? { fontWeight: "500" }}>{children}</Text>;
+  return (
+    <Text
+      accessibilityRole="link"
+      style={[code ?? local.fileLink, { color: palette.link }]}
+      onPress={() => navigation.push({ name: "diff", worktreeId, path: changed })}
+    >
+      {children}
+    </Text>
+  );
+}
+
+/** A web link behind its site's icon, or the page's number when it is one the turn looked up. */
+function WebLink({ part, size }: { part: Extract<Inline, { kind: "link" }>; size: Size }) {
+  const palette = usePalette();
+  const citation = useContext(CitationContext)?.get(sourceKey(part.url));
+  const label = plainText(part.children);
+  const open = () => openWebLink(part.url);
+  if (citation) {
+    const bare = label === part.url || /^\d+$/u.test(label.trim());
+    return (
+      <Text
+        accessibilityRole="link"
+        accessibilityLabel={`${bare ? "" : `${label}, `}source ${citation.number}, ${citation.title ?? citation.host}`}
+        onPress={open}
+      >
+        {bare ? null : (
+          <Text style={{ color: palette.link }}>
+            <Inlines inline={part.children} size={size} />
+          </Text>
+        )}
+        <Text
+          style={[local.citation, { color: palette.muted, backgroundColor: palette.well, fontSize: size.fontSize - 4 }]}
+        >
+          {`\u2009${citation.number}\u2009`}
+        </Text>
+      </Text>
+    );
+  }
+  return (
+    <Text accessibilityRole="link" style={{ color: palette.link }} onPress={open}>
+      {/^https?:/iu.test(part.url) ? <InlineSiteIcon host={hostOf(part.url)} fontSize={size.fontSize} /> : null}
+      <Inlines inline={part.children} size={size} />
+    </Text>
   );
 }
 
@@ -514,12 +634,13 @@ function Inlines({ inline, size }: { inline: readonly Inline[]; size: Size }) {
 
 function InlinePart({ part, size }: { part: Inline; size: Size }) {
   const palette = usePalette();
+  const strong = useContext(StrongContext);
   switch (part.kind) {
     case "text":
       return <>{part.text}</>;
     case "strong":
       return (
-        <Text style={local.strong}>
+        <Text style={[local.strong, strong ? { color: strong } : null]}>
           <Inlines inline={part.children} size={size} />
         </Text>
       );
@@ -531,48 +652,56 @@ function InlinePart({ part, size }: { part: Inline; size: Size }) {
       );
     case "strike":
       return (
-        <Text style={local.strike}>
+        <Text style={[local.strike, { color: palette.dim }]}>
           <Inlines inline={part.children} size={size} />
         </Text>
       );
-    case "code":
-      return (
-        <Text
-          style={[
-            local.inlineCode,
-            { backgroundColor: palette.well, color: palette.text, fontSize: size.fontSize - 1.5 },
-          ]}
-        >
-          {` ${part.text} `}
-        </Text>
+    case "code": {
+      const code = {
+        fontFamily: mono,
+        backgroundColor: palette.raised,
+        color: palette.text,
+        fontSize: size.fontSize - 2.5,
+      } as const;
+      // Text inside text takes no padding. Small spaces that never break stand in for the desktop's 5px.
+      const pad = <Text style={local.codePad}>{"\u00a0"}</Text>;
+      const text = (
+        <>
+          {pad}
+          {part.text}
+          {pad}
+        </>
       );
+      return FILE_LIKE.test(part.text) ? (
+        <FileText path={part.text} code={code}>
+          {text}
+        </FileText>
+      ) : (
+        <Text style={code}>{text}</Text>
+      );
+    }
     case "image":
       return <Text style={{ color: palette.muted }}>{part.alt || fileNameOf(part.src)}</Text>;
     case "link":
-      if (!WEB_OR_MAIL_URL.test(part.url)) {
-        return (
-          <Text style={[local.fileLink, { color: palette.link }]}>
-            <Inlines inline={part.children} size={size} />
-          </Text>
-        );
-      }
-      return (
-        <Text
-          accessibilityRole="link"
-          style={[local.link, { color: palette.link }]}
-          onPress={() => void Linking.openURL(part.url).catch(() => {})}
-        >
+      return WEB_OR_MAIL_URL.test(part.url) ? (
+        <WebLink part={part} size={size} />
+      ) : (
+        <FileText path={part.url}>
           <Inlines inline={part.children} size={size} />
-        </Text>
+        </FileText>
       );
   }
 }
 
+/** The indent of a list, and what is left of it between a number and its text. */
+const MARKER_WIDTH = 22;
+const NUMBER_GAP = 6;
+
 const local = StyleSheet.create({
-  blocks: { gap: 14 },
+  blocks: { gap: 12 },
   gallery: { gap: 10 },
   paragraphWithImages: { gap: 10 },
-  heading: { fontWeight: "700", letterSpacing: -0.25, marginTop: 6 },
+  heading: { fontWeight: "600", letterSpacing: -0.2 },
   imageWrap: { gap: 6 },
   imageCaption: { ...type.caption },
   imageFallback: {
@@ -584,72 +713,47 @@ const local = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  videoText: { flex: 1, minWidth: 0 },
+  videoName: { ...type.footnote, fontWeight: "500" },
   imageFallbackText: { ...type.footnote, flex: 1 },
-  code: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
-  codeHead: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingLeft: space.md,
-    paddingRight: space.xs,
-    paddingVertical: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  language: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, fontWeight: "500", flexShrink: 1 },
-  copy: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    minHeight: 28,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.sm,
-  },
-  copyText: { ...type.caption, fontWeight: "500" },
-  codeScroll: { paddingHorizontal: space.md, paddingVertical: space.md - 2 },
-  codeText: { fontFamily: mono },
-  list: { gap: 10 },
-  nestedList: { marginTop: 6, gap: 6 },
-  itemWrap: { gap: 6 },
-  item: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
-  itemBody: { flex: 1, gap: 8 },
-  marker: { width: 20, alignItems: "center", justifyContent: "center" },
-  markerOrdered: { width: 22, alignItems: "flex-end" },
+  list: { gap: 3 },
+  nestedList: { marginTop: 3 },
+  item: { flexDirection: "row", alignItems: "flex-start" },
+  itemBody: { flex: 1 },
+  itemWithImages: { gap: 8 },
+  marker: { justifyContent: "center", paddingLeft: 4 },
+  markerOrdered: { alignItems: "flex-end", paddingLeft: 0, paddingRight: NUMBER_GAP },
   bullet: { width: 5, height: 5, borderRadius: 2.5 },
-  number: { fontVariant: ["tabular-nums"], fontWeight: "500" },
-  box: { width: 16, height: 16, borderRadius: 4, borderWidth: 1.5, alignItems: "center", justifyContent: "center" },
-  itemText: {},
-  quote: {
-    borderLeftWidth: 3,
-    paddingLeft: space.md,
-    paddingRight: space.md,
-    paddingVertical: space.sm,
-    borderTopRightRadius: 10,
-    borderBottomRightRadius: 10,
+  squareBullet: { borderRadius: 0 },
+  number: { fontVariant: ["tabular-nums"] },
+  box: {
+    width: 15,
+    height: 15,
+    marginLeft: -4,
+    borderRadius: 4,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
+  quote: { borderLeftWidth: 2, paddingLeft: space.md },
   tableCard: {
     width: "100%",
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
+    borderRadius: radius.sm,
     overflow: "hidden",
   },
   tableScrollContent: { minWidth: "100%" },
   table: { minWidth: "100%" },
   tableRow: { flexDirection: "row" },
   tableRule: { borderTopWidth: StyleSheet.hairlineWidth },
-  cellWrap: {
-    flexShrink: 0,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    justifyContent: "center",
-  },
+  cellWrap: { flexGrow: 1, flexShrink: 0, paddingHorizontal: 12, paddingVertical: 7 },
   cellRule: { borderLeftWidth: StyleSheet.hairlineWidth },
-  cell: {},
-  headCell: { fontWeight: "600" },
-  rule: { height: StyleSheet.hairlineWidth, marginVertical: space.xs },
-  strong: { fontWeight: "700" },
+  headCell: { fontWeight: "500" },
+  rule: { height: StyleSheet.hairlineWidth },
+  codePad: { fontSize: 8 },
+  strong: { fontWeight: "600" },
   em: { fontStyle: "italic" },
   strike: { textDecorationLine: "line-through" },
-  inlineCode: { fontFamily: mono },
-  link: { textDecorationLine: "underline" },
+  citation: { fontWeight: "600", fontVariant: ["tabular-nums"] },
   fileLink: { fontWeight: "500" },
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type FoundProvider, filterModelOptions, modelOptionsFor } from "./models.js";
+import { type FoundProvider, filterModelOptions, modelOptionsFor, providerAccountsFromReadings } from "./models.js";
 
 const codex: FoundProvider = {
   provider: "codex",
@@ -46,6 +46,35 @@ describe("filterModelOptions", () => {
     ]);
     expect(filterModelOptions([codex, claude], "claude-code", "codex mini").map((option) => option.id)).toEqual([
       "o4-mini",
+    ]);
+  });
+});
+
+describe("providerAccountsFromReadings", () => {
+  const readings = [
+    { provider: "codex", accountId: "usual" },
+    { provider: "codex", accountId: "8d1f", plan: "Pro" },
+    { provider: "codex", accountId: "8d1f", plan: "Pro" },
+    { provider: "droid", accountId: "77ab" },
+  ] as const;
+
+  it("lists each login once, under the name the desktop gives it", () => {
+    const names = [
+      { id: "8d1f", label: "Work" },
+      { id: "77ab", label: "Client A" },
+    ];
+    expect(providerAccountsFromReadings(readings, names)).toEqual([
+      { provider: "codex", accountId: "usual", label: "Usual login" },
+      { provider: "codex", accountId: "8d1f", label: "Work", plan: "Pro" },
+      { provider: "droid", accountId: "77ab", label: "Client A" },
+    ]);
+  });
+
+  it("never shows an ID when the desktop does not send the names", () => {
+    expect(providerAccountsFromReadings(readings, []).map((account) => account.label)).toEqual([
+      "Usual login",
+      "Saved login",
+      "Saved login",
     ]);
   });
 });

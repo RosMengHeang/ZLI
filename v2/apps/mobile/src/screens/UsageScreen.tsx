@@ -1,65 +1,47 @@
-import type { PlanLimitReading, PlanLimitsResult, UsageRange, UsageReport } from "@zli-v2/contracts";
+import type { UsageRange, UsageReport } from "@zli-v2/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
-import {
-  formatTokens,
-  formatUsd,
-  limitTone,
-  type Read,
-  readLimits,
-  readUsage,
-  shownReadings,
-  totalTokens,
-  windowLabel,
-} from "../lib/usage.js";
-import { formatResetIn } from "../lib/usageLimit.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
+import { formatTokens, formatUsd, type Read, readUsage, totalTokens } from "../lib/usage.js";
 import { providerName } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
-import { Card, EmptyState, Header, Segmented, StatusText } from "../ui/components.js";
+import { GUTTER, mono, radius, space, type, usePalette } from "../theme.js";
+import { Block, EmptyState, Header, Segmented } from "../ui/components.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
 type Metric = "cost" | "tokens";
 
-/**
- * The desktop's Usage page on the phone: each plan's limits first, since they decide whether an agent can keep
- * working, then tokens and cost from the agents' session logs on the desktop.
- */
+/** The desktop's Usage page on the phone: tokens and cost from the agents' session logs on the desktop. */
 export function UsageScreen() {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const online = snapshot.state.kind === "online";
   const [range, setRange] = useState<UsageRange>("30d");
   const [metric, setMetric] = useState<Metric>("cost");
-  const [limits, setLimits] = useState<Read<PlanLimitsResult>>();
   const [usage, setUsage] = useState<Read<UsageReport>>();
   const [reading, setReading] = useState(false);
 
-  const load = useCallback(
-    async (refresh: boolean) => {
-      if (!online) return;
-      setReading(true);
-      const [nextLimits, nextUsage] = await Promise.all([readLimits(link, refresh), readUsage(link, range)]);
-      setLimits(nextLimits);
-      setUsage(nextUsage);
-      setReading(false);
-    },
-    [link, online, range],
-  );
+  const load = useCallback(async () => {
+    if (online) setUsage(await readUsage(link, range));
+  }, [link, online, range]);
 
   useEffect(() => {
-    void load(false);
+    void load();
   }, [load]);
 
+  const pull = async () => {
+    setReading(true);
+    await load();
+    setReading(false);
+  };
+
   const providers = snapshot.projection?.providers;
-  const readings = limits?.kind === "loaded" ? shownReadings(limits.value) : [];
 
   return (
     <View style={[local.screen, { backgroundColor: palette.canvas }]}>
@@ -70,41 +52,18 @@ export function UsageScreen() {
         refreshControl={
           <RefreshControl
             refreshing={reading}
-            onRefresh={() => void load(true)}
+            onRefresh={() => void pull()}
             tintColor={palette.muted}
             colors={[palette.accent]}
             progressBackgroundColor={palette.raised}
           />
         }
       >
-        <Text accessibilityRole="header" style={[local.heading, { color: palette.muted }]}>
-          Plan limits
-        </Text>
-        {!limits ? (
-          <Text style={[local.note, { color: palette.muted }]}>{online ? "Reading your plans…" : "Offline"}</Text>
-        ) : limits.kind === "failed" ? (
-          <Text style={[local.note, { color: palette.muted }]}>{limits.message}</Text>
-        ) : readings.length === 0 ? (
-          <Text style={[local.note, { color: palette.muted }]}>
-            No plan limits to show. Sign in to an agent on the desktop to see them here.
-          </Text>
-        ) : (
-          readings.map((reading) => (
-            <LimitCard
-              key={`${reading.provider}:${reading.accountId}`}
-              reading={reading}
-              name={providerName(reading.provider, providers)}
-            />
-          ))
-        )}
-
-        <Text accessibilityRole="header" style={[local.heading, { color: palette.muted }]}>
-          Tokens and cost
-        </Text>
         <Segmented<UsageRange>
           label="Range"
           value={range}
           onChange={setRange}
+          compact
           options={[
             { value: "24h", label: "24h" },
             { value: "7d", label: "7d" },
@@ -129,61 +88,6 @@ export function UsageScreen() {
         </Text>
       </ScrollView>
     </View>
-  );
-}
-
-function LimitCard({ reading, name }: { reading: PlanLimitReading; name: string }) {
-  const palette = usePalette();
-  const now = Date.now();
-  const freeResets = reading.state === "ok" ? (reading.freeResets?.available ?? 0) : 0;
-  return (
-    <Card>
-      <View style={local.limitHead}>
-        <ProviderMark provider={reading.provider} size={20} color={palette.text} />
-        <Text style={[local.limitName, { color: palette.text }]} numberOfLines={1}>
-          {name}
-        </Text>
-        {reading.plan ? <StatusText label={reading.plan} tone="neutral" /> : null}
-      </View>
-      {reading.state !== "ok" && reading.message ? (
-        <Text style={[local.note, { color: palette.muted }]}>{reading.message}</Text>
-      ) : null}
-      {reading.windows.map((window) => {
-        const used = Math.round(window.usedPercent);
-        const tone = limitTone(window.usedPercent);
-        const resetIn = formatResetIn(window.resetsAt, now);
-        return (
-          <View
-            key={`${window.durationMinutes ?? ""}:${window.scope ?? ""}:${window.kind ?? ""}`}
-            style={local.window}
-            accessible
-            accessibilityLabel={`${windowLabel(window)}, ${used}% used${resetIn ? `, resets in ${resetIn}` : ""}`}
-          >
-            <View style={local.windowHead}>
-              <Text style={[local.windowLabel, { color: palette.text }]}>{windowLabel(window)}</Text>
-              <Text style={[local.windowValue, { color: palette.text }]}>{`${used}%`}</Text>
-            </View>
-            <View style={[local.track, { backgroundColor: palette.well }]}>
-              <View
-                style={[
-                  local.fill,
-                  {
-                    width: `${Math.max(2, Math.min(100, window.usedPercent))}%`,
-                    backgroundColor: palette.tones[tone].ink,
-                  },
-                ]}
-              />
-            </View>
-            {resetIn ? <Text style={[local.reset, { color: palette.muted }]}>{`Resets in ${resetIn}`}</Text> : null}
-          </View>
-        );
-      })}
-      {freeResets > 0 ? (
-        <Text style={[local.reset, { color: palette.muted }]}>
-          {`${freeResets === 1 ? "1 free reset" : `${freeResets} free resets`}. Use ${freeResets === 1 ? "it" : "them"} in ZLI on your computer, under Settings, Providers.`}
-        </Text>
-      ) : null}
-    </Card>
   );
 }
 
@@ -234,7 +138,7 @@ function UsageReportView({
         <Stat label="Est. cost" value={formatUsd(report.totals.costUsd)} />
       </View>
 
-      <Card>
+      <Block>
         <View style={local.cardHead}>
           <Text style={[local.cardTitle, { color: palette.text }]}>
             {metric === "cost" ? "Cost by day" : "Tokens by day"}
@@ -244,6 +148,7 @@ function UsageReportView({
               label="Show"
               value={metric}
               onChange={onMetric}
+              compact
               options={[
                 { value: "cost", label: "Cost" },
                 { value: "tokens", label: "Tokens" },
@@ -273,7 +178,7 @@ function UsageReportView({
           <Text style={[local.axisText, { color: palette.dim }]}>{`Peak ${format(peak)}`}</Text>
           <Text style={[local.axisText, { color: palette.dim }]}>{shortDate(days.at(-1)?.date)}</Text>
         </View>
-      </Card>
+      </Block>
 
       <Breakdown title="By agent" rows={rows} total={total} format={format} />
       <Breakdown title="Top models" rows={models} total={total} format={format} mono />
@@ -291,11 +196,7 @@ function shortDate(date: string | undefined): string {
 function Stat({ label, value }: { label: string; value: string }) {
   const palette = usePalette();
   return (
-    <View
-      style={[local.stat, { backgroundColor: palette.surface, borderColor: palette.border }]}
-      accessible
-      accessibilityLabel={`${label}, ${value}`}
-    >
+    <View style={local.stat} accessible accessibilityLabel={`${label}, ${value}`}>
       <Text style={[local.statLabel, { color: palette.muted }]}>{label}</Text>
       <Text style={[local.statValue, { color: palette.text }]} numberOfLines={1} adjustsFontSizeToFit>
         {value}
@@ -320,8 +221,10 @@ function Breakdown({
   const palette = usePalette();
   if (rows.length === 0) return null;
   return (
-    <Card>
-      <Text style={[local.cardTitle, { color: palette.text }]}>{title}</Text>
+    <Block>
+      <Text accessibilityRole="header" style={[local.cardTitle, { color: palette.text }]}>
+        {title}
+      </Text>
       {rows.map((row) => {
         const share = total > 0 ? row.amount / total : 0;
         return (
@@ -341,46 +244,30 @@ function Breakdown({
               </Text>
               <Text style={[local.breakValue, { color: palette.text }]}>{format(row.amount)}</Text>
             </View>
-            <View style={[local.track, { backgroundColor: palette.well }]}>
+            <View style={[local.track, { backgroundColor: palette.raised }]}>
               <View style={[local.fill, { width: `${Math.max(1, share * 100)}%`, backgroundColor: palette.text }]} />
             </View>
           </View>
         );
       })}
-    </Card>
+    </Block>
   );
 }
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.md },
-  heading: { ...type.footnote, fontWeight: "600", marginTop: space.sm, paddingHorizontal: space.xs },
-  note: { ...type.footnote, paddingHorizontal: space.xs },
-  footnote: { ...type.caption, paddingHorizontal: space.xs, marginTop: space.sm },
-  limitHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  limitName: { ...type.headline, fontWeight: "600", flex: 1 },
-  window: { gap: 6 },
-  windowHead: { flexDirection: "row", justifyContent: "space-between" },
-  windowLabel: { ...type.meta, fontWeight: "500" },
-  windowValue: { ...type.meta, fontFamily: mono, fontVariant: ["tabular-nums"] },
-  track: { height: 8, borderRadius: 4, overflow: "hidden" },
-  fill: { height: 8, borderRadius: 4 },
-  reset: { ...type.caption },
-  stats: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-  stat: {
-    flexBasis: "47%",
-    flexGrow: 1,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: space.md,
-    paddingHorizontal: space.md,
-    gap: 2,
-  },
+  content: { paddingHorizontal: GUTTER, paddingTop: space.sm },
+  note: { ...type.footnote, paddingTop: space.lg },
+  footnote: { ...type.caption, marginTop: space.sm },
+  track: { height: 6, borderRadius: radius.round, overflow: "hidden" },
+  fill: { height: 6, borderRadius: radius.round },
+  stats: { flexDirection: "row", gap: space.md, paddingVertical: space.lg },
+  stat: { flex: 1, minWidth: 0, gap: 2 },
   statLabel: { ...type.caption },
-  statValue: { ...type.title, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  statValue: { ...type.title, fontWeight: "600", fontVariant: ["tabular-nums"] },
   cardHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
   cardTitle: { ...type.footnote, fontWeight: "600" },
-  metric: { width: 150 },
+  metric: { width: 176 },
   chart: { flexDirection: "row", alignItems: "flex-end", height: 124, gap: 2 },
   barSlot: { flex: 1, justifyContent: "flex-end" },
   bar: { borderTopLeftRadius: 3, borderTopRightRadius: 3 },

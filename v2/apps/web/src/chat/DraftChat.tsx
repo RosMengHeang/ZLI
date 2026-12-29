@@ -20,8 +20,8 @@ import { accountChoices, accountPlan, otherAgents, ownLogin } from "./agentModel
 import { chatBranch } from "./branches.js";
 import { ChatStart } from "./ChatView.js";
 import { Composer, type ComposerAttachment } from "./Composer.js";
-import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
 import { readDraft } from "./drafts.js";
+import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
 import { ScratchPlaceContext } from "./scratchPlace.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 

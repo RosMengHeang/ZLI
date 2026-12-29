@@ -15,6 +15,8 @@ export type PhotoDraft = {
   dataBase64: string;
   /** Unset for a photo from this phone, which is saved as a JPEG. */
   mimeType?: AttachmentMimeType;
+  /** Where the desktop keeps a document sent ahead. The message names this path, and `dataBase64` is empty. */
+  path?: string;
 };
 
 /** The resize that brings the longer side down to `max`, or nothing when the photo already fits. */
@@ -40,11 +42,13 @@ export function photoName(fileName: string | null | undefined, index: number): s
 }
 
 export function attachmentUploads(photos: readonly PhotoDraft[]): HeldFile[] {
-  return photos.map((photo) => ({
-    name: photo.name,
-    mimeType: photo.mimeType ?? "image/jpeg",
-    dataBase64: photo.dataBase64,
-  }));
+  return photos
+    .filter((photo) => !photo.path)
+    .map((photo) => ({
+      name: photo.name,
+      mimeType: photo.mimeType ?? "image/jpeg",
+      dataBase64: photo.dataBase64,
+    }));
 }
 
 /** The files messages were going to carry, back as photos of the message box. */
