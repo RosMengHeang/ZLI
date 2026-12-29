@@ -1,5 +1,5 @@
 import { type Account, USUAL_LOGIN_ACCOUNT_ID, USUAL_LOGIN_LABEL } from "./accounts.js";
-import type { ListedProviderKind, ProviderDiscovery } from "./provider.js";
+import { ListedProviderKind, type ProviderDiscovery } from "./provider.js";
 
 /**
  * One key for the names agents give the same model: "Opus 5.6", "claude-opus-5-6", and "anthropic/claude-opus-5-6"
@@ -19,10 +19,13 @@ export function modelNameKey(name: string): string {
     .join(" ");
 }
 
-/** One place a model can run. `account` is absent when the agent has a single login, so there is nothing to tell apart. */
-export type ModelRoute = { provider: string; agent: string; account?: string | undefined };
+/** A login an agent can run under. `name` is absent when it is the only one, so there is nothing to tell apart. */
+export type ModelLogin = { id: string; name?: string | undefined };
 
-/** A model a message can name as `@Label`, or as `@Label · Agent · Account` when the person says where it runs. */
+/** One place a model can run. `accountId` decides; `account` is only its name for the person. */
+export type ModelRoute = { provider: string; agent: string; accountId: string; account?: string | undefined };
+
+/** A model a message can name as `@Label`, with a route after it when the person says where it runs. */
 export type ModelMention = {
   id: string;
   label: string;
@@ -46,15 +49,36 @@ const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
 
 /** Stands between a model's name, the agent, and the account. */
 export const ROUTE_MARK = " · ";
+const ROUTE_IDS = / \[([^[\]/]+)\/([^[\]/]+)\]$/u;
 
-/** How a model reads in a message. The agent matches these words to the start_agent tool, so they stay plain text. */
+/**
+ * How a model reads in a message: "@Claude Opus 5.5 · Droid · Work [droid/<account id>]". Account names can repeat,
+ * change, or hold any character, so the ids at the end decide where it runs. ZLI shows only the model's name.
+ */
 export function mentionText(model: ModelMention, route?: ModelRoute | undefined): string {
-  return `@${[model.label, route?.agent, route?.account].filter(Boolean).join(ROUTE_MARK)}`;
+  if (!route) return `@${model.label}`;
+  const words = [route.agent, route.account]
+    .filter(Boolean)
+    .join(ROUTE_MARK)
+    .replace(/[\s[\]]+/gu, " ")
+    .trim();
+  return `@${model.label}${ROUTE_MARK}${words} [${route.provider}/${route.accountId}]`;
 }
+
+/** A model's name with its route. The name cannot run past another "@", so an earlier mention never swallows it. */
+const PLACED = /(?<![^\s([{"'])@((?:(?![\s([{"']@)[^\n·])+?)( · [^\n[\]]+ \[([a-z][\w:.-]*)\/[\w.-]+\])/gu;
+
+/** `text` with the names of its models but not where they run. */
+export function withoutRoutes(text: string): string {
+  return text.includes(ROUTE_MARK) ? text.replace(PLACED, "@$1") : text;
+}
+
+/** The agent and account a route names, in words: "Droid, Work". */
+export const routeWords = (route: string) => route.replace(ROUTE_IDS, "").split(ROUTE_MARK).filter(Boolean).join(", ");
 
 export const agentsOf = (model: ModelMention) => [...new Set(model.routes.map((route) => route.agent))];
 
-const ONE_LOGIN = [undefined];
+const USUAL_ONLY: readonly ModelLogin[] = [{ id: USUAL_LOGIN_ACCOUNT_ID }];
 
 /**
  * Every model the agents list, once each, even when they write its name differently. The chat's own agent comes first,
@@ -63,12 +87,17 @@ const ONE_LOGIN = [undefined];
 export function buildModelCatalog(
   providers: readonly ProviderDiscovery[] | undefined,
   own?: string | undefined,
-  logins: (entry: ProviderDiscovery) => readonly (string | undefined)[] = () => ONE_LOGIN,
+  logins: (entry: ProviderDiscovery) => readonly ModelLogin[] = () => USUAL_ONLY,
 ): ModelCatalog {
   const byKey = new Map<string, ModelMention & { names: string[]; routes: ModelRoute[] }>();
   const found = (providers ?? []).filter((entry) => entry.status === "found");
   for (const entry of [...found].sort((a, b) => Number(b.provider === own) - Number(a.provider === own))) {
-    const routes = logins(entry).map((account) => ({ provider: entry.provider, agent: entry.displayName, account }));
+    const routes = logins(entry).map((login) => ({
+      provider: entry.provider,
+      agent: entry.displayName,
+      accountId: login.id,
+      account: login.name,
+    }));
     if (routes.length === 0) continue;
     for (const option of entry.models ?? []) {
       const label = option.label.trim();
@@ -104,95 +133,93 @@ export function buildModelCatalog(
   };
 }
 
-/** `route` is the text after the name that says where it runs, such as " · Droid · Work", or empty. */
+/** `route` is the text after the name that says where it runs, or empty. */
 export type MentionSpan = { start: number; end: number; model: ModelMention; route: string };
 
-const MORE_OF_THE_NAME = /^(?:[\p{L}\p{N}_-]|\.\p{N})/u;
-
-/** The longest of `names` written at `at` as " · Name", so "Grok" does not stop "Grok Build" short. */
-function routePart(text: string, at: number, names: readonly string[]): string | undefined {
-  return names
-    .filter((name) => {
-      const part = ROUTE_MARK + name;
-      return text.startsWith(part, at) && !MORE_OF_THE_NAME.test(text.slice(at + part.length, at + part.length + 3));
-    })
-    .sort((a, b) => b.length - a.length)[0];
-}
-
-export function modelSpans(text: string, catalog: ModelCatalog, accounts: readonly Account[] = []): MentionSpan[] {
-  if (!catalog.pattern || !text.includes("@")) return [];
-  return Array.from(text.matchAll(catalog.pattern), (match) => {
-    const label = match[1] as string;
-    const listed = catalog.models.find((candidate) => candidate.names.includes(label)) as ModelMention;
-    // Shown as the message writes it, which another list of agents may name differently.
-    const model = { ...listed, label };
-    const named = match.index + match[0].length;
-    let end = named;
-    const agent = routePart(text, end, agentsOf(model));
-    if (agent) {
-      end += ROUTE_MARK.length + agent.length;
-      const provider = model.routes.find((route) => route.agent === agent)?.provider ?? "";
-      const labels = accounts.flatMap((account) => (account.provider === provider ? account.label : []));
-      const account = routePart(text, end, [USUAL_LOGIN_LABEL, ...labels]);
-      if (account) end += ROUTE_MARK.length + account.length;
-    }
-    return { start: match.index, end, model, route: text.slice(named, end) };
+/** The models `text` names. One with a route is found without the catalog, which may be old or not loaded yet. */
+export function modelSpans(text: string, catalog: ModelCatalog): MentionSpan[] {
+  if (!text.includes("@")) return [];
+  const spans = Array.from(text.matchAll(PLACED), (match): MentionSpan => {
+    const [whole, label = "", route = "", provider = ""] = match;
+    const key = modelNameKey(label);
+    const listed =
+      catalog.models.find((candidate) => candidate.names.includes(label)) ??
+      catalog.models.find((candidate) => candidate.names.some((name) => modelNameKey(name) === key));
+    return {
+      start: match.index,
+      end: match.index + whole.length,
+      // Shown as the message writes it, which another list of agents may name differently.
+      model: listed
+        ? { ...listed, label }
+        : { id: label, label, names: [label], provider, routes: [], isDefault: false },
+      route,
+    };
   });
+  for (const match of catalog.pattern ? text.matchAll(catalog.pattern) : []) {
+    const [whole, label = ""] = match;
+    const [start, end] = [match.index, match.index + whole.length];
+    const listed = catalog.models.find((candidate) => candidate.names.includes(label));
+    if (listed && !spans.some((span) => start < span.end && end > span.start))
+      spans.push({ start, end, model: { ...listed, label }, route: "" });
+  }
+  return spans.sort((a, b) => a.start - b.start);
 }
 
 /** A model a message names, and what start_agent takes to run it where the person picked. */
 export type PickedModel = {
-  /** As the message writes it, with its place. */
+  /** As the person knows it, such as "@Claude Opus 5.5 · Droid · Work". */
   text: string;
   label: string;
   /** Absent when the person left the place open. */
-  place?: { provider: ListedProviderKind; model: string; account?: { id: string; label: string } };
+  place?: { provider: ListedProviderKind; model: string; account: { id: string; label: string; removed: boolean } };
 };
 
+/** `accounts` is undefined when ZLI could not read them, which does not mean the picked one was removed. */
 export function pickedModels(
   text: string,
   providers: readonly ProviderDiscovery[] | undefined,
-  accounts: readonly Account[],
+  accounts: readonly Account[] | undefined,
 ): PickedModel[] {
   if (!text.includes("@")) return [];
-  const picks = modelSpans(text, buildModelCatalog(providers), accounts).map((span) => {
-    const { label } = span.model;
-    const [agent, login] = span.route.split(ROUTE_MARK).filter(Boolean);
-    const entry = providers?.find(
-      (candidate) =>
-        candidate.displayName === agent && span.model.routes.some((route) => route.provider === candidate.provider),
-    );
+  const picks = new Map<string, PickedModel>();
+  for (const { start, end, model, route } of modelSpans(text, buildModelCatalog(providers))) {
+    const { label } = model;
+    const written = text.slice(start, end);
+    const ids = ROUTE_IDS.exec(route);
+    const provider = ListedProviderKind.safeParse(ids?.[1]);
+    const id = ids?.[2];
+    if (!provider.success || !id) {
+      picks.set(written, { text: `@${label}`, label });
+      continue;
+    }
+    const entry = providers?.find((candidate) => candidate.provider === provider.data);
     const models = entry?.status === "found" ? (entry.models ?? []) : [];
-    const model =
-      models.find((option) => option.label.trim() === label) ??
-      models.find((option) => modelNameKey(option.label) === modelNameKey(label));
-    const account =
-      login === USUAL_LOGIN_LABEL
-        ? { id: USUAL_LOGIN_ACCOUNT_ID, label: login }
-        : accounts.find((candidate) => candidate.provider === entry?.provider && candidate.label === login);
-    return {
-      text: text.slice(span.start, span.end),
+    const option =
+      models.find((candidate) => candidate.label.trim() === label) ??
+      models.find((candidate) => modelNameKey(candidate.label) === modelNameKey(label));
+    const usual = id === USUAL_LOGIN_ACCOUNT_ID;
+    const saved = accounts?.find((account) => account.id === id && account.provider === provider.data);
+    picks.set(written, {
+      text: written.replace(ROUTE_IDS, ""),
       label,
-      ...(entry && model
-        ? {
-            place: {
-              provider: entry.provider,
-              model: model.id,
-              ...(account ? { account: { id: account.id, label: account.label } } : {}),
-            },
-          }
-        : {}),
-    };
-  });
-  return [...new Map(picks.map((pick) => [pick.text, pick])).values()];
+      place: {
+        provider: provider.data,
+        model: option?.id ?? label,
+        account: {
+          id,
+          label: usual ? USUAL_LOGIN_LABEL : (saved?.label ?? id),
+          removed: !usual && accounts !== undefined && !saved,
+        },
+      },
+    });
+  }
+  return [...picks.values()];
 }
 
 /** What to pass start_agent for a pick. */
 export function startArguments({ label, place }: PickedModel): string {
   if (!place) return `model "${label}"`;
-  const account =
-    place.account && (place.account.id === USUAL_LOGIN_ACCOUNT_ID ? place.account.id : place.account.label);
-  return `provider "${place.provider}", model "${place.model}"${account ? `, account "${account}"` : ""}`;
+  return `provider "${place.provider}", model "${place.model}", account "${place.account.id}"`;
 }
 
 /** What an agent reads after a message that names models, because to it "@Opus 5.6" is only a word. */
@@ -200,7 +227,11 @@ export function pickedModelsNote(picks: readonly PickedModel[]): string | undefi
   if (picks.length === 0) return undefined;
   return [
     "[Note from ZLI: the person picked these models from ZLI's list. Each is another agent for you to start, not a name for you.",
-    ...picks.map((pick) => `- ${pick.text}: ${startArguments(pick)}`),
+    ...picks.map((pick) =>
+      pick.place?.account.removed
+        ? `- ${pick.text}: this account was removed from ZLI, so it cannot start. Tell the person to pick again.`
+        : `- ${pick.text}: ${startArguments(pick)}`,
+    ),
     "Give each its part of the work with the start_agent tool of the zli MCP server, with exactly these values. If you do not see that tool, search your tools for it. Do not do its part yourself or answer for it. If it cannot start, tell the person why. If they only talk about the model and want nothing from it, start nothing.]",
   ].join("\n");
 }

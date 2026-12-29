@@ -3,12 +3,13 @@ import {
   buildModelCatalog,
   type MentionSpan,
   type ModelCatalog,
+  type ModelLogin,
   type ModelMention,
   modelSpans,
   NO_MODELS,
   type ProviderDiscovery,
-  ROUTE_MARK,
   type RuntimeProjection,
+  routeWords,
   USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
 import {
@@ -21,7 +22,7 @@ import {
   useRef,
 } from "react";
 
-import { accountsFor, savedAccounts, USUAL_LOGIN_LABEL, useAccounts, useSavedAccounts } from "../accounts/accounts.js";
+import { accountsFor, USUAL_LOGIN_LABEL, useAccounts } from "../accounts/accounts.js";
 import { agentStatus, agentUsable } from "../agent/agentStatus.js";
 import { loginOff, type OffList, pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
@@ -39,23 +40,25 @@ export {
   modelSpans,
 } from "@zli-v2/contracts";
 
-const ONE_LOGIN = [undefined];
-
 /**
- * The logins of an agent the person can send work to, by the names start_agent takes. The usual login is left out
- * while it cannot run, and one login on its own needs no name.
+ * The logins of an agent the person can send work to. The usual login is left out while it cannot run, and it needs no
+ * name when it is the only one. Logins with the same name get a number, in the order Settings lists them.
  */
 export function loginNames(
   entry: ProviderDiscovery,
   accounts: readonly Account[],
   off: OffList,
-): readonly (string | undefined)[] {
+): readonly ModelLogin[] {
   const saved = accountsFor(accounts, entry.provider)
     .filter((account) => !loginOff(off, entry.provider, account.id))
-    .map((account) => account.label);
+    .map((account) => ({ id: account.id, name: account.label }));
   const usual = agentUsable(agentStatus(entry)) && !loginOff(off, entry.provider, USUAL_LOGIN_ACCOUNT_ID);
-  if (saved.length === 0) return usual ? ONE_LOGIN : [];
-  return usual ? [USUAL_LOGIN_LABEL, ...saved] : saved;
+  if (saved.length === 0) return usual ? [{ id: USUAL_LOGIN_ACCOUNT_ID }] : [];
+  const logins = usual ? [{ id: USUAL_LOGIN_ACCOUNT_ID, name: USUAL_LOGIN_LABEL }, ...saved] : saved;
+  return logins.map(({ id, name }) => {
+    const alike = logins.filter((login) => login.name === name);
+    return { id, name: alike.length > 1 ? `${name} (${alike.findIndex((login) => login.id === id) + 1})` : name };
+  });
 }
 
 const catalogs = new WeakMap<readonly ProviderDiscovery[], ModelCatalog>();
@@ -64,8 +67,7 @@ const providersOf = (projection: RuntimeProjection | undefined) => projection?.p
 /** The models `text` names, among every model any agent lists. */
 export function useModelSpans(text: string): MentionSpan[] {
   const catalog = useModelCatalog();
-  const accounts = useSavedAccounts();
-  return useMemo(() => modelSpans(text, catalog, accounts), [text, catalog, accounts]);
+  return useMemo(() => modelSpans(text, catalog), [text, catalog]);
 }
 
 function useModelCatalog(): ModelCatalog {
@@ -120,12 +122,6 @@ export function matchModels(query: string, models: readonly ModelMention[], limi
     .slice(0, limit);
 }
 
-/** `text` with its model names but not where they run, for a chat's title. */
-export function withoutRoutes(text: string, providers: readonly ProviderDiscovery[] | undefined): string {
-  if (!text.includes(ROUTE_MARK.trim())) return text;
-  return replaceRoutes(text, modelSpans(text, catalogOf(providers), savedAccounts()), () => "");
-}
-
 function replaceRoutes(text: string, spans: readonly MentionSpan[], swap: (route: string) => string): string {
   let shown = "";
   let last = 0;
@@ -177,7 +173,7 @@ export function copyWithRoutes(event: ClipboardEvent<HTMLTextAreaElement>): void
 }
 
 /** Where a named model runs, in words: "Runs on Droid, Work". */
-const routeHint = (route: string) => `Runs on ${route.split(ROUTE_MARK).filter(Boolean).join(", ")}`;
+const routeHint = (route: string) => `Runs on ${routeWords(route)}`;
 
 /**
  * Backspace right after a model's name takes the whole name. Selecting it and leaving the key to the browser keeps
@@ -208,11 +204,10 @@ const mentionClass = (model: ModelMention) => `model-mention is-${modelMaker(mod
 /** A sent message's words, with its links, and the models it names as their logo and name. */
 export function MessageText({ text }: { text: string }) {
   const catalog = useModelCatalog();
-  const accounts = useSavedAccounts();
   let named = 0;
   return linkedText(text).flatMap((node) =>
     typeof node === "string"
-      ? withSpans(node, modelSpans(node, catalog, accounts), ({ model, route }) => {
+      ? withSpans(node, modelSpans(node, catalog), ({ model, route }) => {
           const space = model.label.search(/\s/u);
           const head = space === -1 ? model.label : model.label.slice(0, space);
           named += 1;
@@ -229,7 +224,7 @@ export function MessageText({ text }: { text: string }) {
                 {head}
               </span>
               {model.label.slice(head.length)}
-              {route ? <span className="sr-only">{route}</span> : null}
+              {route ? <span className="sr-only">, {routeHint(route)}</span> : null}
             </span>
           );
         })

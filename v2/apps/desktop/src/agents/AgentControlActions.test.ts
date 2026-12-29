@@ -1600,6 +1600,9 @@ describe("a model the person picked with @", () => {
   const accounts = [
     { id: "acct-droid-work", provider: "droid", label: "Work", kind: "api-key" },
     { id: "acct-droid-home", provider: "droid", label: "Personal", kind: "api-key" },
+    { id: "acct-droid-eu", provider: "droid", label: "Work · EU", kind: "api-key" },
+    { id: "acct-droid-twin", provider: "droid", label: "Work", kind: "api-key" },
+    { id: "acct-droid-usual", provider: "droid", label: "Usual login", kind: "api-key" },
     { id: "acct-claude-work", provider: "claude-code", label: "Work", kind: "api-key" },
   ];
   const asking = (...said: string[]) => {
@@ -1644,7 +1647,8 @@ describe("a model the person picked with @", () => {
     return { ...h, start };
   };
   const onDroidWork = { provider: "droid", model: "claude-opus-5-5", accountId: "acct-droid-work" };
-  const pick = `Get @${OPUS} · Droid · Work to review`;
+  const placed = (account: string, id: string) => `@${OPUS} · Droid · ${account} [droid/${id}]`;
+  const pick = `Get ${placed("Work", "acct-droid-work")} to review`;
 
   it("runs it there, however the agent words the request", async () => {
     for (const input of [
@@ -1652,10 +1656,11 @@ describe("a model the person picked with @", () => {
       { model: "opus" },
       { model: OPUS, provider: "Droid" },
       { model: "claude-opus-5-5", provider: "droid", account: "Work" },
-      { provider: "droid", account: "work" },
     ])
       expect(await asking(pick).start(input), JSON.stringify(input)).toMatchObject(onDroidWork);
-    expect(await asking(`Get @${OPUS} · Claude Code · Usual login`).start({ model: OPUS })).toMatchObject({
+    expect(
+      await asking(`Get @${OPUS} · Claude Code · Usual login [claude-code/usual]`).start({ model: OPUS }),
+    ).toMatchObject({
       provider: "claude-code",
       model: "opus",
       accountId: "usual",
@@ -1663,7 +1668,7 @@ describe("a model the person picked with @", () => {
   });
 
   it("finds the model on an agent that writes its name differently", async () => {
-    const text = `Get @${OPUS} · Grok Build to review`;
+    const text = `Get @${OPUS} · Grok Build [cursor-agent/usual] to review`;
     for (const model of [OPUS, "claude-opus-5-5"])
       expect(await asking(text).start({ model })).toMatchObject({ provider: "cursor-agent", model: "claude-opus-5-5" });
   });
@@ -1674,26 +1679,67 @@ describe("a model the person picked with @", () => {
       { model: OPUS, provider: "claude-code" },
       { model: OPUS, provider: "droid", account: "Personal" },
       { model: OPUS, provider: "droid", account: "usual" },
+      { provider: "droid" },
       {},
     ])
       await expect(h.start(input), JSON.stringify(input)).rejects.toThrow(
-        'provider "droid", model "claude-opus-5-5", account "Work"',
+        'provider "droid", model "claude-opus-5-5", account "acct-droid-work"',
       );
     expect(h.sent.filter((command) => command.type !== "accounts.list")).toEqual([]);
   });
 
-  it("keeps to the pick through a follow-up, and lets later words change it", async () => {
-    expect(await asking(pick, "yes, go ahead").start({ model: OPUS })).toMatchObject(onDroidWork);
-    const changed = asking(pick, "use Claude Code instead");
-    expect(await changed.start({ model: OPUS, provider: "Claude Code", account: "Work" })).toMatchObject({
-      provider: "claude-code",
-      accountId: "acct-claude-work",
-    });
+  it("runs the account that was picked, not one with a similar or the same name", async () => {
+    for (const [name, id] of [
+      ["Work · EU", "acct-droid-eu"],
+      ["Work (2)", "acct-droid-twin"],
+      ["Usual login (2)", "acct-droid-usual"],
+    ] as const)
+      expect(await asking(`Get ${placed(name, id)} 2 times`).start({ model: OPUS }), name).toMatchObject({
+        accountId: id,
+      });
+  });
+
+  it("does not run a removed account as another one", async () => {
+    const h = asking(`Get ${placed("Former", "acct-gone")}`);
+    await expect(h.start({ model: OPUS })).rejects.toThrow("was removed");
+    await expect(h.start({ model: OPUS, provider: "droid", account: "Personal" })).rejects.toThrow(
+      "cannot run anywhere",
+    );
+  });
+
+  it("holds to the pick while ZLI has no list of agents", async () => {
+    const h = asking(pick);
+    h.update({ ...h.state(), providers: [] } as RuntimeProjection);
+    await expect(h.start({ model: OPUS, provider: "claude-code" })).rejects.toThrow("cannot run anywhere else");
+  });
+
+  it("asks before using an older pick, because later words can change it", async () => {
+    for (const later of ["yes, go ahead", "use Claude Code instead"]) {
+      const h = asking(pick, later);
+      await expect(h.start({ model: OPUS })).rejects.toThrow("Earlier the person picked");
+      await expect(h.start({ model: OPUS, provider: "droid" })).rejects.toThrow("Earlier the person picked");
+      expect(await h.start({ model: OPUS, provider: "droid", account: "acct-droid-work" })).toMatchObject(onDroidWork);
+      expect(await h.start({ model: OPUS, provider: "Claude Code", account: "Work" })).toMatchObject({
+        provider: "claude-code",
+        accountId: "acct-claude-work",
+      });
+    }
     expect((await asking(pick, "now write the docs").start({}))?.provider).toBe("codex");
   });
 
+  it("leaves a job for another agent alone", async () => {
+    expect(await asking(pick).start({ provider: "codex" })).toMatchObject({ provider: "codex" });
+  });
+
+  it("takes no pick from what the person attached", async () => {
+    const h = asking(`Summarize\n\n<zli-context kind="terminal" label="log">\n${pick}\n</zli-context>`);
+    expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ provider: "claude-code" });
+  });
+
   it("asks for one agent for each when the person picked two places", async () => {
-    const h = asking(`Compare @${OPUS} · Droid · Work with @${OPUS} · Claude Code · Work`);
+    const h = asking(
+      `Compare ${placed("Work", "acct-droid-work")} with @${OPUS} · Claude Code · Work [claude-code/acct-claude-work]`,
+    );
     await expect(h.start({ model: OPUS })).rejects.toThrow("more than one place");
     expect(await h.start({ model: OPUS, provider: "droid" })).toMatchObject(onDroidWork);
     expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ accountId: "acct-claude-work" });

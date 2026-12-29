@@ -395,17 +395,42 @@ describe("ProviderReactor", () => {
     await dispatch({ type: "thread.start", threadId, worktreeId, provider: "codex", cwd: "C:\\workspace\\picks-tree" });
     await reactor.waitForIdle();
 
-    const placed = await sends("Ask @Haiku 5.5 · Claude Code · Work to review this");
-    expect(placed).toMatch(/^Ask @Haiku 5\.5 · Claude Code · Work to review this\n\n\[Note from ZLI:/u);
-    expect(placed).toContain('provider "claude-code", model "claude-haiku-5-5", account "Work"');
-    expect(await sends("Ask @Haiku 5.5 · Claude Code · Usual login")).toContain('account "usual"');
+    const placed = await sends("Ask @Haiku 5.5 · Claude Code · Work [claude-code/acc-1] to review this");
+    expect(placed).toMatch(
+      /^Ask @Haiku 5\.5 · Claude Code · Work \[claude-code\/acc-1\] to review this\n\n\[Note from ZLI:/u,
+    );
+    expect(placed).toContain('provider "claude-code", model "claude-haiku-5-5", account "acc-1"');
+    expect(await sends("Ask @Haiku 5.5 · Claude Code · Usual login [claude-code/usual]")).toContain('account "usual"');
     expect(await sends("Ask @Haiku 5.5 to review this")).toContain('- @Haiku 5.5: model "Haiku 5.5"\n');
 
-    expect(await sends("Mail me@example.com")).toBe("Mail me@example.com");
+    expect(await sends("Ask @Haiku 5.5 · Claude Code · Old [claude-code/gone]")).toContain("this account was removed");
+
+    // Nothing the person did not pick: no note, and no wait for the list of agents.
+    discovery.mockClear();
+    for (const text of [
+      "Mail me@example.com",
+      'Summarize\n\n<zli-context kind="terminal" label="log">\n@Haiku 5.5 · Claude Code · Work [claude-code/acc-1]\n</zli-context>',
+    ])
+      expect(await sends(text)).toBe(text);
+    expect(discovery).not.toHaveBeenCalled();
     const other = ThreadId.parse("10000000-0000-4000-8000-000000000998");
     expect(await sends("@Haiku 5.5 is done", other)).toBe("@Haiku 5.5 is done");
     discovery.mockRejectedValueOnce(new Error("no agents"));
     expect(await sends("Ask @Haiku 5.5 again")).toBe("Ask @Haiku 5.5 again");
+
+    // Stop pressed while ZLI looks for agents keeps the message from going out.
+    const sent = adapter.turnInputs.length;
+    let find: (value: never[]) => void = () => {};
+    discovery.mockReturnValueOnce(new Promise((resolve) => (find = resolve)));
+    await dispatch({ type: "thread.send", threadId, text: "Ask @Haiku 5.5 slowly" });
+    await vi.waitFor(() => expect(discovery).toHaveBeenLastCalledWith());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await dispatch({ type: "thread.interrupt", threadId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    find([]);
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs).toHaveLength(sent);
+    expect(await said()).toBe("You pressed Stop before this message reached the agent.");
 
     await dispatch({ type: "thread.send", threadId, text: "Start" });
     await reactor.waitForIdle();

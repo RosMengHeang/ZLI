@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 
-import { CommandId, type ProviderDiscovery, type RuntimeEventEnvelope, ThreadId } from "@zli-v2/contracts";
+import {
+  CommandId,
+  type ProviderDiscovery,
+  type RuntimeEventEnvelope,
+  ThreadId,
+  withoutRoutes,
+} from "@zli-v2/contracts";
 import { spawnCli } from "@zli-v2/shared";
 
 import type { Engine } from "../orchestration/Engine.js";
@@ -51,7 +57,7 @@ export class ChatTitler {
     );
     // Only the first message names the chat. After a restart, later messages never start a second attempt.
     if (users.length !== 1 || users[0]?.messageId !== event.message.messageId) return;
-    const text = event.message.text.trim();
+    const text = withoutRoutes(event.message.text).trim();
     if (!text) return;
     let title: string | undefined;
     try {
