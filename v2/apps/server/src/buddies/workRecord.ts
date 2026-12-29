@@ -7,7 +7,7 @@ import {
   type ThreadCheckpoint,
 } from "@zli-v2/contracts";
 
-import { checkPassed, runsCheck, shortCommand } from "./checkCommand.js";
+import { checkPassed, runsCheck, sameCheck, shortCommand } from "./checkCommand.js";
 
 /** What ZLI itself saw a chat do, for telling whether its work is really done. */
 export type WorkRecord = {
@@ -40,7 +40,7 @@ export function workRecord(
   const since = ordered
     .slice(Math.max(last + 1, turn))
     .filter((step) => step.kind === "command" && runsCheck(step.command ?? step.title));
-  const checks = checkRuns(since, MAX_CHECKS).flatMap((check) => {
+  const ran = checkRuns(since, MAX_CHECKS).flatMap((check) => {
     const run = since.findLast(
       (step) =>
         !step.background &&
@@ -59,6 +59,10 @@ export function workRecord(
       },
     ];
   });
+  // Run again, a check counts as it went last, also when its line was written another way.
+  const checks = ran.filter(
+    ({ command }, index) => !ran.slice(index + 1).some((later) => sameCheck(command, later.command)),
+  );
   const proof =
     files.length === 0 && edits.length === 0
       ? "none-needed"

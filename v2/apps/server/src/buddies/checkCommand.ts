@@ -159,6 +159,19 @@ export function checkPassed(command: string, printed: string): boolean | undefin
   return all.slice(from).some(isRun) || PRINTED_PASS.test(printed) || undefined;
 }
 
+/** Whether two lines run the same check. One that names no folder may have run in the other's. */
+export function sameCheck(left: string, right: string): boolean {
+  const [from, to] = [folderOf(left), folderOf(right)];
+  return shortCommand(left) === shortCommand(right) && (from === undefined || to === undefined || from === to);
+}
+
+function folderOf(command: string): string | undefined {
+  return /^cd\s+(.+)$/u
+    .exec(pieces(command)[0]?.text ?? "")?.[1]
+    ?.replace(/["']/gu, "")
+    .replace(/[\\/]+$/u, "");
+}
+
 /** The check itself, without the folder it ran in, what ran around it, or what caught its output. */
 export function shortCommand(command: string): string {
   const all = pieces(command);

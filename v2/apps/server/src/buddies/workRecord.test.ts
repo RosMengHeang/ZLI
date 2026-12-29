@@ -164,6 +164,19 @@ describe("workRecord", () => {
     expect(workRecord([edit("a.ts"), run("pnpm test &", { detail: "" })], []).proof).toBe("missing");
   });
 
+  it("goes by the last run of a check, however its line was written", () => {
+    const failed = (command: string) => run(command, { status: "failed", detail: "1 failed" });
+    const first = edit("a.ts");
+    const proof = (...steps: ThreadActivityProjection[]) => workRecord([first, ...steps], []);
+    const again = proof(failed("npm test 2>&1 | head -40; git diff"), run("cd /work/app && npm test"));
+    expect(again.proof).toBe("passed");
+    expect(again.checks).toHaveLength(1);
+    expect(proof(run("npm test"), failed("npm test | tail")).proof).toBe("failed");
+    // The same words in another folder are another check.
+    expect(proof(failed("cd api && npm test"), run("cd web && npm test")).proof).toBe("failed");
+    expect(proof(failed("npm test"), run("npm run lint")).proof).toBe("failed");
+  });
+
   it("hides a secret in the command of a check", () => {
     const { checks } = workRecord([edit("a.ts"), run("API_KEY=hunter2hunter2 pnpm test")], []);
     expect(checks).toHaveLength(1);
