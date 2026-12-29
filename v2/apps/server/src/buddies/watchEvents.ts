@@ -34,6 +34,11 @@ export type WatchCase = {
   lost?: "deleted" | "unwatched";
 };
 
+/** The id a finished turn is reported under. */
+export function finishedCaseId(threadId: string, turnId: string): string {
+  return caseId({ key: `watch:${threadId}:finished:${turnId}` });
+}
+
 /** Older than this is no news. It also covers reports that fell out of the Primary's kept messages. */
 const NEWS_MS = 24 * 60 * 60_000;
 const LINE_CHARS = 300;
@@ -84,6 +89,8 @@ export function findCases(
       cases.push({ ...entry, at: now - WATCH.groupMs });
       continue;
     }
+    // The turns of a chat the Primary runs are for it to follow up on. A follow-up waits until it lets go of the chat.
+    if (managed && entry.kind === "finished") continue;
     const at = happened + wait;
     if (happened < since || at > now || at < now - NEWS_MS) continue;
     const due =
@@ -99,8 +106,7 @@ export function findCases(
         follow,
         ...(index ? { key: `${entry.key}:${follow.followId}` } : {}),
       });
-    // The turns of a chat the Primary runs are its own to follow up on: see ManageReactor.
-    if (due.length === 0 && !short && !(managed && entry.kind === "finished")) cases.push({ ...entry, at });
+    if (due.length === 0 && !short) cases.push({ ...entry, at });
   }
   return cases.sort((left, right) => left.at - right.at);
 }

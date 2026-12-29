@@ -152,7 +152,9 @@ describe("findCases", () => {
     expect(kinds(given({ threads: [chat({ ...failed, failedAt: ago(200) })] }))).toEqual([]);
     expect(kinds(given({ turns: [turn(600)] }, {}))).toEqual([]);
     const follows = [{ followId: "f", watch: "t1", note: "", at: ago(50) }];
-    expect(kinds(given({ turns: [turn(600)], follows }))).toEqual(["follow"]);
+    // The follow-up runs once the Primary says the chat is done and lets go of it.
+    expect(kinds(given({ turns: [turn(600)], follows }, {}))).toEqual([]);
+    expect(kinds(state({ turns: [turn(600)], follows }))).toEqual(["follow"]);
     // Follow-ups on chats nobody watches now are kept, not given up.
     expect(kinds(given({ follows: [{ ...follows[0], watch: "t2" }], threads: [chat(), other] }))).toEqual([]);
   });

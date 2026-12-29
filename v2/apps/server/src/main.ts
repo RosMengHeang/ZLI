@@ -31,6 +31,7 @@ import { BuddyChatReactor } from "./buddies/BuddyChatReactor.js";
 import { GoalReactor } from "./buddies/GoalReactor.js";
 import { GroupReactor } from "./buddies/GroupReactor.js";
 import { BuddyHomes } from "./buddies/homes.js";
+import { ManageReactor } from "./buddies/ManageReactor.js";
 import { RoutineReactor } from "./buddies/RoutineReactor.js";
 import { TaskReactor } from "./buddies/TaskReactor.js";
 import { TeamReactor } from "./buddies/TeamReactor.js";
@@ -619,6 +620,12 @@ export async function startRuntime(options: {
     onError: (error) =>
       log("warn", "buddies.watch", { message: error instanceof Error ? error.message : String(error) }),
   });
+  const manageReactor = new ManageReactor(engine, {
+    decide: (state, primary, ask, signal) => watchJudge.decide(state, primary, ask, signal),
+    saving: (threadId) => providerReactor.savingChanges(threadId),
+    onError: (error) =>
+      log("warn", "buddies.manage", { message: error instanceof Error ? error.message : String(error) }),
+  });
   const groupReactor = new GroupReactor(engine, {
     onError: (error) =>
       log("warn", "buddies.group", { message: error instanceof Error ? error.message : String(error) }),
@@ -799,6 +806,7 @@ export async function startRuntime(options: {
       await legacyImportReactor.waitForIdle();
       routineReactor.stop();
       watchReactor.stop();
+      manageReactor.stop();
       groupReactor.stop();
       goalReactor.stop();
       teamReactor.stop();
@@ -806,6 +814,7 @@ export async function startRuntime(options: {
       buddyChatReactor.stop();
       await routineReactor.waitForIdle();
       await watchReactor.waitForIdle();
+      await manageReactor.waitForIdle();
       await groupReactor.waitForIdle();
       await goalReactor.waitForIdle();
       await teamReactor.waitForIdle();
