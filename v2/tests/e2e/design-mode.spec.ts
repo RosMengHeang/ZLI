@@ -27,7 +27,7 @@ const PAGE = [
   '<main style="padding: 24px">',
   '<h1 class="hero-title" style="margin: 0 0 12px">Checkout</h1>',
   '<button id="pay" autofocus style="padding: 8px 16px" onclick="document.title = \'clicked\'">Pay now</button>',
-  '<section style="height: 600px"></section>',
+  '<section style="height: 600px"><p style="position: absolute; top: 300px; margin: 0">Terms</p></section>',
   "</main>",
   // Keeps focus inside itself the way modal popups do.
   "<script>",
@@ -140,8 +140,9 @@ test("annotates the page, sends the annotations to a chat agent in one message, 
     // Annotate stays on after a pick, and the page never saw the click.
     await expect(annotate).toHaveAttribute("aria-pressed", "true");
     // Clicking something else while the note is still empty moves the pick there.
-    await clickInPage("section");
-    await expect(panel).toContainText("<section>", { timeout: 15_000 });
+    // This one is in view, so the page does not scroll, and its note stays clear of the heading.
+    await clickInPage("section p");
+    await expect(panel).toContainText('<p> "Terms"', { timeout: 15_000 });
     await clickInPage("h1");
     await expect(panel).toContainText('<h1> "Checkout"', { timeout: 15_000 });
     await expect(panel).toContainText("2 annotations");
