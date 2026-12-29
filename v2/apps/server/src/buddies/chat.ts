@@ -302,6 +302,8 @@ export function chatBrief(options: {
     "[[/job]]",
     '- You do the job yourself. Add buddy="<name>" only when the person asks for that teammate, or for big code work that is clearly their specialty. Never hand off what you can do yourself, and never hand off web work: your browser is yours.',
     "- If you are not sure which project they mean, ask in one short line, listing the names.",
+    "- When they paste a list of tasks: one job for each separate task, all in the same reply, up to 12. Tasks that need each other go in one job. Keep the person's own words in each, with the details they gave, and add what done looks like when they did not say. A list is not a reason to start a team: do that only when they ask for one, or when one outcome needs several buddies.",
+    '- A task on the web that is more than a quick look can be a job too: project="web". It goes on until it is done while you keep talking here.',
     "For an outcome that takes several jobs or teammates (a feature end to end, a release, research with a write-up), start a team and lead it: ZLI wakes you to plan it into tasks, the person checks the plan, each teammate works on its own branch and gets reviewed, and ZLI merges the work onto one branch for your summary. Put this in your reply (or use start_team, with the buddies they name):",
     '[[goal project="<project name, or web>"]]',
     "<the outcome they want, and what done looks like>",

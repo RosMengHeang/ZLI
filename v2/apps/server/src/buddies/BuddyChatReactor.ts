@@ -10,6 +10,7 @@ import {
   buddyTurns,
   CommandId,
   fenceTeammateText,
+  firstSentence,
   followUpOpen,
   groupMembers,
   guessProject,
@@ -68,8 +69,8 @@ export type BuddyChatReactorOptions = {
   checkEveryMs?: number;
 };
 
-/** The most jobs one reply may start. */
-const MAX_JOBS_PER_REPLY = 3;
+/** The most jobs one reply may start: enough for a pasted list, and no more than may be open at once. */
+const MAX_JOBS_PER_REPLY = 12;
 /** An unattended chat waiting on a prompt has nobody to answer it. */
 const STUCK_MS = 60_000;
 /** A chat that went quiet with no answer is given this long for the answer to land before ZLI says so. */
@@ -894,11 +895,12 @@ export class BuddyChatReactor {
       started.push("A teammate asked, so I only answered. Ask me yourself if you want me to start work on it.");
     // A cut-off answer may hold half of what it meant to ask for, so it starts nothing.
     const wordsOnly = fromTeammate || how.cut === true;
-    // One message starts a few jobs at most, so a confused or misled reply cannot fill the queue.
+    // One message starts a list of jobs at most, so a confused or misled reply cannot fill the queue.
     const jobs = wordsOnly ? [] : parsed.jobs.slice(0, MAX_JOBS_PER_REPLY);
-    if (parsed.jobs.length > jobs.length && !wordsOnly)
+    const over = wordsOnly ? [] : parsed.jobs.slice(MAX_JOBS_PER_REPLY);
+    if (over.length > 0)
       started.push(
-        `I started the first ${MAX_JOBS_PER_REPLY} jobs. Ask again for the other ${parsed.jobs.length - jobs.length} once these are done.`,
+        `I start ${MAX_JOBS_PER_REPLY} jobs at a time, so these did not start: ${over.map((job) => firstSentence(job.goal, 80)).join("; ")}. Ask again once some are done.`,
       );
     const remember = wordsOnly ? [] : parsed.remember;
     // Messages to teammates and jobs handed to them, each shown in this chat as its own note addressed to them.

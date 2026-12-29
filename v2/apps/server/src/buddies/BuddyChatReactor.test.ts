@@ -549,7 +549,7 @@ describe("BuddyChatReactor", () => {
     expect(state.tasks?.map((task) => task.buddyId)).toEqual(["b1"]);
   });
 
-  it("starts a few jobs from one reply at most", async () => {
+  it("starts every task of a pasted list, and names the one that did not fit", async () => {
     const { engine, settle, answer } = await setup();
     await send(engine, {
       type: "buddy.chat.send",
@@ -559,9 +559,24 @@ describe("BuddyChatReactor", () => {
     } as RuntimeCommand);
     await settle();
     const job = (goal: string) => `[[job]]\n${goal}\n[[/job]]`;
-    const state = await answer(["Starting.", ...["One", "Two", "Three", "Four", "Five"].map(job)].join("\n"));
-    expect(state.tasks).toHaveLength(3);
-    expect(state.buddyMessages?.at(-1)?.text).toContain("I started the first 3 jobs. Ask again for the other 2");
+    const goals = Array.from({ length: 13 }, (_, index) => `Fix page ${index + 1}.`);
+    const state = await answer(["Starting.", ...goals.map(job)].join("\n"));
+    expect(state.tasks?.map((task) => task.goal)).toEqual(goals.slice(0, 12));
+    expect(state.buddyMessages?.at(-1)?.text).toContain(
+      "I start 12 jobs at a time, so these did not start: Fix page 13. Ask again once some are done.",
+    );
+  });
+
+  it("tells the buddy how to split a pasted list into jobs", async () => {
+    const { settle } = await setup();
+    const state = await settle();
+    const buddy = state.buddies?.find((entry) => entry.buddyId === "b1") as BuddyProjection;
+    const brief = chatBrief({ buddy, state, guess: undefined });
+    expect(brief).toContain("one job for each separate task, all in the same reply");
+    expect(brief).toContain("Tasks that need each other go in one job");
+    expect(brief).toContain("Keep the person's own words");
+    expect(brief).toContain("what done looks like");
+    expect(brief).toContain("A list is not a reason to start a team");
   });
 
   it("tells the teammate who asked when the answer is not coming", async () => {
