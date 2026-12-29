@@ -53,6 +53,7 @@
 .group-doing-line { overflow: hidden; color: var(--zli-text); text-overflow: ellipsis; white-space: nowrap; }
 .group-doing-step { overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .group-doing-row.is-warn .group-doing-aside { color: var(--zli-amber-ink); font-weight: 600; }
+.group-doing-row.is-bad .group-doing-aside { color: var(--zli-red-ink); font-weight: 600; }
 /* A question is read whole, up to three lines. */
 .group-doing-row.is-warn .group-doing-line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; }
 .group-doing-row.is-idle .group-doing-line { color: var(--zli-muted); }

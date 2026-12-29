@@ -313,6 +313,22 @@ describe("Groups", () => {
     expect(document.querySelector('[role="log"]')?.textContent).not.toContain("Free");
   });
 
+  it("says when a member's work is ready to look at, or failed, instead of calling it free", async () => {
+    const job = (buddyId: string, goal: string, status: string): TaskProjection =>
+      ({
+        ...{ taskId: goal, buddyId, projectId: "p1", goal, kind: "job", status, createdAt: at, updatedAt: at },
+        ...{ origin: { kind: "chat", groupId: "g1" }, picks: [], questions: [], revisions: [], reviews: [] },
+      }) as unknown as TaskProjection;
+    const tasks = [job("b2", "Add `own.txt`", "ready"), job("b3", "Test the checkout", "failed")];
+    await render(projection({ buddyGroups: [checkout], tasks }), groupPageId("g1"));
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="What each is doing"] button')];
+    expect(rows.map((row) => [...row.querySelectorAll("[data-part]")].map((part) => part.textContent))).toEqual([
+      ["Builder", "Lead", "Needs you", "Add own.txt", "Ready to look at"],
+      ["Tester", "Failed", "Test the checkout"],
+    ]);
+    expect(rows.map((row) => row.disabled)).toEqual([false, false]);
+  });
+
   it("edits and deletes a group from its settings, behind the gear", async () => {
     const { commands } = await render(projection({ buddyGroups: [checkout] }), groupPageId("g1"));
     await act(async () => buttonNamed("Group settings").click());

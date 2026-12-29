@@ -29,7 +29,7 @@ import { duration } from "./team.js";
 import type { Run } from "./useRun.js";
 
 type Doing = {
-  tone: "" | "is-warn" | "is-working" | "is-idle";
+  tone: "" | "is-bad" | "is-warn" | "is-working" | "is-idle";
   /** The job, what it asks the person, or that it is free. */
   line: string;
   /** Said at the end of the name's row: how long, that it waits for the person, or that it comes next. */
@@ -49,12 +49,14 @@ function doingNow(projection: RuntimeProjection, groupId: string, buddy: BuddyPr
   const here = (task: TaskProjection) => jobGroup(projection, task) === groupId;
   // This group's before any other, and the newest of those.
   const pick = (tasks: readonly TaskProjection[]) => tasks.filter(here).at(-1) ?? tasks.at(-1);
-  const goal = (task: TaskProjection) => (here(task) ? firstSentence(task.goal) : "Other work");
+  const goal = (task: TaskProjection) => (here(task) ? plain(task.goal) : "Other work");
 
   const asked = conversationRequests(projection, { groupId }).find((entry) => entry.buddy.buddyId === buddy.buddyId);
   if (asked) return { tone: "is-warn", line: requestLine(asked.request), aside: "Needs you", goes: {} };
   const waiting = pick(needsYou(projection).filter((task) => task.buddyId === buddy.buddyId));
   if (waiting && here(waiting)) {
+    if (waiting.status === "ready")
+      return { tone: "is-warn", line: goal(waiting), aside: "Needs you", step: "Ready to look at", goes: waiting };
     const asks = openQuestion(waiting)?.text ?? waiting.needs?.text;
     return { tone: "is-warn", line: asks?.trim() || goal(waiting), aside: "Needs you", goes: waiting };
   }
@@ -82,7 +84,14 @@ function doingNow(projection: RuntimeProjection, groupId: string, buddy: BuddyPr
   if (status.tone === "is-working") return { tone: "is-working", line: "Answering in chat" };
   const next = pick(own.filter((task) => task.status === "queued"));
   if (next) return { tone: "", line: goal(next), aside: "Next", ...(here(next) ? { goes: next } : {}) };
+  const last = own.filter(here).at(-1);
+  if (last?.status === "failed") return { tone: "is-bad", line: goal(last), aside: "Failed", goes: last };
   return { tone: "is-idle", line: "Free" };
+}
+
+/** A goal's first sentence, without the marks around file names. */
+function plain(goal: string): string {
+  return firstSentence(goal.replaceAll("`", ""));
 }
 
 function requestLine(request: { requestId: string; payload: unknown }): string {
@@ -121,7 +130,7 @@ function doneToday(projection: RuntimeProjection, group: BuddyGroup, now: number
     if (!done || task.undone || !today(task.endedAt) || jobGroup(projection, task) !== group.groupId) return [];
     const buddy = buddyOf(task.buddyId);
     const by = [buddy?.name ?? "A former member", proofWord(task.result)].filter(Boolean).join(" · ");
-    return [{ key: task.taskId, title: firstSentence(task.goal), by, at: task.endedAt, buddy }];
+    return [{ key: task.taskId, title: plain(task.goal), by, at: task.endedAt, buddy }];
   });
   const work = groupWork(projection, group.groupId).flatMap((goal): Done[] =>
     goal.status === "done" && today(goal.endedAt)
