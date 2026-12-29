@@ -3,6 +3,7 @@ import {
   conversationHeadThread,
   type Follow,
   firstSentence,
+  managedOf,
   type ReportItem,
   type ReportKind,
   type RuntimeProjection,
@@ -10,6 +11,7 @@ import {
   type ThreadProjection,
   type ThreadRequestProjection,
   WATCH,
+  watchedSince,
   watches,
 } from "@zli-v2/contracts";
 
@@ -50,8 +52,6 @@ export function findCases(
   now: number,
   answered: ReadonlyMap<string, number> = new Map(),
 ): WatchCase[] {
-  const since = Date.parse(state.buddySettings?.watch?.since ?? "");
-  if (!state.buddySettings?.watch?.on || Number.isNaN(since)) return [];
   const requests = new Map((state.requests ?? []).map((request) => [request.threadId, request]));
   const queued = new Set((state.queuedMessages ?? []).map((message) => message.threadId));
   const lastTurn = new Map((state.turns ?? []).map((turn) => [turn.threadId, turn]));
@@ -64,18 +64,28 @@ export function findCases(
       follows.set(threadId, [...(follows.get(threadId) ?? []), follow]);
       continue;
     }
+    // Watching is off: they wait for it to be on again.
+    if (!state.buddySettings?.watch?.on) continue;
     const lost = thread ? "unwatched" : "deleted";
     const entry = { key: `follow:${follow.followId}:${lost}`, kind: "follow" as const, threadId: follow.watch };
     // Nothing more can happen to it, so it waits for no company.
     if (!seen.has(caseId(entry))) cases.push({ ...entry, at: now - WATCH.groupMs, follow, lost });
   }
   for (const thread of state.threads) {
-    if (!watches(state, thread) || conversationHeadThread(state.threads, thread.threadId) !== thread) continue;
+    const since = watchedSince(state, thread);
+    if (since === undefined || conversationHeadThread(state.threads, thread.threadId) !== thread) continue;
     const found = caseOf(thread, requests.get(thread.threadId), lastTurn.get(thread.threadId), queued, answered);
     if (!found) continue;
     const { happened, wait, short, ...entry } = found;
+    if (seen.has(caseId(entry))) continue;
+    const managed = managedOf(state, thread) !== undefined;
+    // The person gave this chat away, so its questions go to the Primary at once, however long they waited before.
+    if (managed && entry.kind === "question") {
+      cases.push({ ...entry, at: now - WATCH.groupMs });
+      continue;
+    }
     const at = happened + wait;
-    if (happened < since || at > now || at < now - NEWS_MS || seen.has(caseId(entry))) continue;
+    if (happened < since || at > now || at < now - NEWS_MS) continue;
     const due =
       entry.kind === "finished"
         ? (follows.get(thread.threadId) ?? []).filter((follow) => Date.parse(follow.at) < happened)
@@ -89,7 +99,8 @@ export function findCases(
         follow,
         ...(index ? { key: `${entry.key}:${follow.followId}` } : {}),
       });
-    if (due.length === 0 && !short) cases.push({ ...entry, at });
+    // The turns of a chat the Primary runs are its own to follow up on: see ManageReactor.
+    if (due.length === 0 && !short && !(managed && entry.kind === "finished")) cases.push({ ...entry, at });
   }
   return cases.sort((left, right) => left.at - right.at);
 }

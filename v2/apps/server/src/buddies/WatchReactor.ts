@@ -145,7 +145,7 @@ export class WatchReactor {
 
     // The person may have gone on with a chat meanwhile. A question they answered stays, and says so.
     const fresh = await this.engine.projection();
-    if (fresh.buddySettings?.paused || !fresh.buddySettings?.watch?.on) return;
+    if (fresh.buddySettings?.paused) return;
     if (!fresh.buddies?.some(({ buddyId, role }) => buddyId === primary.buddyId && role === "primary")) return;
     const still = new Set(findCases(fresh, reported(fresh), now, this.answered).map(caseId));
     const kept = shown.filter(({ found, item }) => {
@@ -231,8 +231,10 @@ export class WatchReactor {
     const advice = verdict.asks.find((entry) => entry.item === number);
     const answer = verdict.answers.find((entry) => entry.item === number);
     // Unsure enough to ask is not sure enough to answer.
-    if (advice) item.text = `${sentence(item.text)} ${plain(advice.text)}`;
-    else if (answer && mayAnswer(state, found)) await this.answer(state, primary, item, answer.text);
+    if (advice) {
+      item.advice = plain(advice.text);
+      item.text = `${sentence(item.text)} ${item.advice}`;
+    } else if (answer && mayAnswer(state, found)) await this.answer(state, primary, item, answer.text);
   }
 
   private async answer(state: RuntimeProjection, primary: BuddyProjection, item: ReportItem, text: string) {

@@ -141,4 +141,34 @@ describe("findCases", () => {
     expect(kinds(state({ turns: [turn(600)] }, { on: false }))).toEqual([]);
     expect(kinds(state({ turns: [turn(600)] }, { muted: ["t1"] }))).toEqual([]);
   });
+
+  it("looks after a chat the Primary was given, with watching off, and leaves its turns to the Primary", () => {
+    const given = (parts: object, watch: object = { on: false }) =>
+      state({ managed: [{ chat: "t1", at: ago(100) }], ...parts }, watch);
+    const failed = chat({ status: "failed", failedAt: ago(1), errorMessage: "Network error" });
+    const other = chat({ ...failed, threadId: "t2" });
+    expect(found(given({ threads: [failed, other] })).map(({ threadId }) => threadId)).toEqual(["t1"]);
+    // It failed before the Primary had it.
+    expect(kinds(given({ threads: [chat({ ...failed, failedAt: ago(200) })] }))).toEqual([]);
+    expect(kinds(given({ turns: [turn(600)] }, {}))).toEqual([]);
+    const follows = [{ followId: "f", watch: "t1", note: "", at: ago(50) }];
+    expect(kinds(given({ turns: [turn(600)], follows }))).toEqual(["follow"]);
+    // Follow-ups on chats nobody watches now are kept, not given up.
+    expect(kinds(given({ follows: [{ ...follows[0], watch: "t2" }], threads: [chat(), other] }))).toEqual([]);
+  });
+
+  it("brings a question from a chat the Primary was given at once, also one from before", () => {
+    const asked = (seconds: number, parts: object = { managed: [{ chat: "t1", at: ago(100) }] }) =>
+      state({
+        threads: [chat({ status: "waiting", updatedAt: ago(seconds) })],
+        requests: [{ requestId: "r1", threadId: "t1", kind: "user-input", payload: {} }],
+        ...parts,
+      });
+    for (const seconds of [1, 200, 90_000]) {
+      const [question] = found(asked(seconds));
+      expect(question?.kind).toBe("question");
+      expect(NOW - (question?.at ?? NOW)).toBeGreaterThanOrEqual(60_000);
+    }
+    expect(found(asked(1, {}))).toEqual([]);
+  });
 });

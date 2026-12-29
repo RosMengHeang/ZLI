@@ -445,8 +445,30 @@ describe("WatchReactor and Primary's judgment", () => {
     await reactor.tick();
     expect(answers).toEqual([]);
     expect((await reports(engine))[0]?.report?.items).toMatchObject([
-      { text: "asks: Keep the old results? I'd keep them.", choices: ["Keep", "Hide"] },
+      { text: "asks: Keep the old results? I'd keep them.", advice: "I'd keep them.", choices: ["Keep", "Hide"] },
     ]);
+  });
+
+  it("answers at once in a chat it was given, with watching off, and restarts it", async () => {
+    const { engine, reactor } = await setup({
+      on: false,
+      judge: async () => verdict({ answers: [{ item: "1", text: "Keep" }] }),
+    });
+    listen(engine);
+    const other = await question(engine, "Other", keepOrNot());
+    const search = await resumable(engine, "Search");
+    await send(engine, { type: "buddies.manage.set", threadId: search.threadId });
+    const request = { requestId: "r", threadId: search.threadId, kind: "user-input", payload: keepOrNot() };
+    await send(engine, { type: "thread.request", request });
+    await search.status("waiting");
+    await reactor.tick();
+    expect(answers).toEqual([{ q1: "Keep" }]);
+    await search.status("failed", "1", { errorMessage: "Network error" });
+    later(61);
+    await reactor.tick();
+    expect(await told(engine, search.threadId)).toEqual(["Carry on where you stopped."]);
+    const items = (await reports(engine)).flatMap(({ report }) => report?.items ?? []);
+    expect(items.some(({ threadId }) => threadId === other.threadId)).toBe(false);
   });
 
   it("leaves the question to the person when the answer is not one it may give", async () => {
