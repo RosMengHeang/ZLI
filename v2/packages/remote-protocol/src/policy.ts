@@ -61,6 +61,7 @@ export const PHONE_COMMANDS = [
   "buddies.pause",
   "buddies.resume",
   "buddies.quality",
+  "buddies.jobs.set",
   "buddies.watch.set",
   "buddies.watch.offered",
   "buddies.watch.mute",

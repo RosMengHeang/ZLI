@@ -1145,8 +1145,13 @@ describe("a job that runs until it is done", () => {
         status: "ready",
       } as RuntimeCommand);
     const job = async () => (await settle()).tasks?.find((entry) => entry.taskId === "t1");
-    const threadId = async () => (await job())?.threadId as string;
+    let started = "";
+    const threadId = async () => {
+      started = (await job())?.threadId as string;
+      return started;
+    };
     const sent: string[] = [];
+    const seen: string[] = [];
     /** The agent takes what waits for it. */
     const take = async () => {
       const chat = await threadId();
@@ -1155,6 +1160,7 @@ describe("a job that runs until it is done", () => {
     };
     cleanup.push(
       engine.subscribe(({ event }) => {
+        seen.push(event.type);
         if (event.type === "thread.send.requested") sent.push(event.text);
       }),
     );
@@ -1170,7 +1176,7 @@ describe("a job that runs until it is done", () => {
         return job();
       };
     };
-    const turn = async (id: string, steps: object[] = [], finish?: string) => {
+    const turn = async (id: string, steps: object[] = [], finish?: string, ends = true) => {
       const end = await begin(id);
       const chat = await threadId();
       for (const [index, step] of steps.entries())
@@ -1183,9 +1189,10 @@ describe("a job that runs until it is done", () => {
         message: { messageId: `said-${id}`, threadId: chat, role: "assistant", text: `Turn ${id} is over.` },
       } as RuntimeCommand);
       if (finish) await send(engine, { type: "task.finish", taskId: "t1", summary: finish });
-      return end();
+      return ends ? end() : job();
     };
-    return { ...made, asked, sent, job, turn };
+    const chat = () => started;
+    return { ...made, asked, sent, seen, job, chat, turn };
   }
 
   it("goes on after it stopped early, and ends with what proves it", async () => {
@@ -1355,6 +1362,62 @@ describe("a job that runs until it is done", () => {
     await expect
       .poll(async () => (await engine.projection()).tasks?.find((task) => task.taskId === "t2")?.status)
       .toBe("preparing");
+  });
+
+  /** Its agent stops at the plan's usage limit. */
+  const limited = (resetsAt?: string) => ({ status: "failed", usageLimit: resetsAt ? { resetsAt } : {} });
+  const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
+  it("waits for a usage limit to reset when no other agent can take over, and then goes on", async () => {
+    const { engine, turn, job, chat, seen, reactor } = await start(["[[done]]Done.[[/done]]"]);
+    await turn("1", [], undefined, false);
+    await send(engine, { type: "thread.provider-session", threadId: chat(), providerSessionId: "s" } as RuntimeCommand);
+    const status = (extra: object) =>
+      send(engine, { type: "thread.status", threadId: chat(), providerTurnId: "1", ...extra } as RuntimeCommand);
+    const until = inHours(3);
+    await status(limited(until));
+    expect(await job()).toMatchObject({ status: "working", waitsUntil: until });
+    await send(engine, { type: "buddies.jobs.set", keepAwake: true });
+    await job();
+    expect(seen.filter((type) => type === "thread.limit.resume.changed")).toHaveLength(1);
+    await status({ status: "working", providerTurnId: "2" });
+    expect(await job()).not.toHaveProperty("waitsUntil");
+  });
+
+  it("needs the person when nobody knows when the limit resets, or it did not go on after", async () => {
+    for (const resetsAt of [undefined, inHours(-1)]) {
+      const { engine, turn, job, chat } = await start([]);
+      await turn("1", [], undefined, false);
+      await send(engine, { type: "thread.status", threadId: chat(), ...limited(resetsAt) } as RuntimeCommand);
+      expect(await job()).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
+    }
+  });
+
+  it("stops at the job budget, and gives it as much again on Keep going", async () => {
+    const { engine, turn, chat, job } = await start(["[[next]]Write a test.[[/next]]"]);
+    await send(engine, { type: "buddies.jobs.set", budgetUsd: 1 } as RuntimeCommand);
+    const spend = (turnId: string, costUsd: number) =>
+      send(engine, {
+        type: "thread.usage",
+        threadId: chat(),
+        turnId,
+        usage: { inputTokens: 1, outputTokens: 1, costUsd },
+      } as RuntimeCommand);
+    await turn("1", [], undefined, false);
+    await spend("1", 1.2);
+    await send(engine, {
+      type: "thread.status",
+      threadId: chat(),
+      status: "idle",
+      providerTurnId: "1",
+    } as RuntimeCommand);
+    const stopped = await job();
+    expect(stopped).toMatchObject({ status: "needs_you", needs: { kind: "budget" } });
+    expect(stopped?.needs?.text).toBe(
+      "Spent $1.20 of its $1.00 budget, so I stopped it. Keep going gives it $1.00 more",
+    );
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Keep going" });
+    expect(await turn("2")).toMatchObject({ status: "working", tries: [{ note: "Write a test." }] });
   });
 
   it("keeps the one reminder for routines and hand-offs", async () => {

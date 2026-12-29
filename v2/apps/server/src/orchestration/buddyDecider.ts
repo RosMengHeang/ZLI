@@ -281,6 +281,10 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       return projection.buddySettings?.paused ? [] : [{ type: "buddies.paused" }];
     case "buddies.resume":
       return projection.buddySettings?.paused ? [{ type: "buddies.resumed" }] : [];
+    case "buddies.jobs.set": {
+      const { type: _, ...change } = command;
+      return [{ type: "buddies.jobs.changed", ...change }];
+    }
     case "buddies.quality":
       return [{ type: "buddies.quality.changed", quality: command.quality }];
     case "buddies.watch.set":

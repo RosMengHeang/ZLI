@@ -87,6 +87,7 @@ const WRITE_FULL_SNAPSHOT: readonly string[] = [
   "buddies.paused",
   "buddies.resumed",
   "buddies.quality.changed",
+  "buddies.jobs.changed",
   "buddies.about.added",
   "buddies.about.removed",
   "task.assigned",

@@ -851,6 +851,20 @@ export const AboutNote = z.object({
 });
 export type AboutNote = z.infer<typeof AboutNote>;
 
+/** How single jobs run. */
+export const JobSettings = z.object({
+  /** What one job may cost before it stops and asks. Left out: no limit. */
+  budgetUsd: z.number().positive().max(MAX_TASK_BUDGET).optional(),
+  /** Whether the computer stays awake while a job runs. Left out: it does. */
+  keepAwake: z.boolean().optional(),
+});
+export type JobSettings = z.infer<typeof JobSettings>;
+/** A budget of 0 takes the limit away. */
+const JobSettingsChange = {
+  budgetUsd: z.number().nonnegative().max(MAX_TASK_BUDGET).optional(),
+  keepAwake: z.boolean().optional(),
+};
+
 export const BuddySettings = z.object({
   /** Pause all: no job starts and no routine fires. Running jobs keep going. */
   paused: z.boolean(),
@@ -858,6 +872,7 @@ export const BuddySettings = z.object({
   quality: BuddyQuality,
   /** About the person: what every buddy knows about them. */
   aboutMe: z.array(AboutNote).max(MAX_ABOUT_NOTES).optional(),
+  jobs: JobSettings.optional(),
   /** How new teams run. Left out: DEFAULT_TEAM_DEFAULTS. */
   team: TeamDefaults.optional(),
   /** The Primary's watch over the person's chats. Left out: DEFAULT_WATCH. */
@@ -1021,6 +1036,7 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddies.pause") }),
   z.object({ type: z.literal("buddies.resume") }),
   z.object({ type: z.literal("buddies.quality"), quality: BuddyQuality }),
+  z.object({ type: z.literal("buddies.jobs.set"), ...JobSettingsChange }),
   z.object({ type: z.literal("buddies.watch.set"), on: z.boolean() }),
   z.object({ type: z.literal("buddies.watch.offered") }),
   z.object({ type: z.literal("buddies.watch.mute"), threadId: Id, muted: z.boolean() }),
@@ -1240,6 +1256,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddies.paused") }),
   z.object({ type: z.literal("buddies.resumed") }),
   z.object({ type: z.literal("buddies.quality.changed"), quality: BuddyQuality }),
+  z.object({ type: z.literal("buddies.jobs.changed"), ...JobSettingsChange }),
   z.object({ type: z.literal("buddies.watch.changed"), on: z.boolean() }),
   z.object({ type: z.literal("buddies.watch.offer.made") }),
   z.object({ type: z.literal("buddies.watch.muted"), threadId: Id, muted: z.boolean() }),
@@ -1885,6 +1902,14 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
     case "buddies.resumed":
       buddySettings = { ...buddySettings, paused: false };
       break;
+    case "buddies.jobs.changed": {
+      const jobs: JobSettings = { ...buddySettings.jobs };
+      if (event.budgetUsd) jobs.budgetUsd = event.budgetUsd;
+      else if (event.budgetUsd === 0) delete jobs.budgetUsd;
+      if (event.keepAwake !== undefined) jobs.keepAwake = event.keepAwake;
+      buddySettings = { ...buddySettings, jobs };
+      break;
+    }
     case "buddies.quality.changed":
       buddySettings = { ...buddySettings, quality: event.quality };
       break;

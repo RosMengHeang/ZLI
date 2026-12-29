@@ -107,6 +107,8 @@ export type TaskReactorOptions = {
 const SAVE_LIMIT_MS = 5 * 60_000;
 /** One turn of a job's agent past this is stuck or looping, not working. */
 const TURN_LIMIT_MS = 90 * 60_000;
+/** How long after a usage limit's reset a job's agent has to go on before the person is asked. */
+const RESET_GRACE_MS = 10 * 60_000;
 
 /** A chat in these states has no turn going. */
 const ENDED_TURN: ReadonlySet<string> = new Set(["idle", "failed", "stopped"]);
@@ -736,7 +738,10 @@ export class TaskReactor {
         return;
       }
     }
+    if (task.waitsUntil && !thread.usageLimit)
+      await this.dispatch({ type: "task.wait", taskId: task.taskId }, `task:${task.taskId}:waited:${task.waitsUntil}`);
     if (thread.usageLimit) {
+      if (task.waitsUntil === thread.usageLimit.resetsAt && this.resetsLater(task.waitsUntil)) return;
       await this.switchAway(state, task, `${task.pick?.model ?? thread.provider} hit its usage limit`);
       return;
     }
@@ -824,7 +829,7 @@ export class TaskReactor {
   }
 
   /**
-   * Stops a team task that spent past the limit the person set for it, and asks them how to go on. Spending is
+   * Stops a team task or a job that spent past the limit the person set for it, and asks them how to go on. Spending is
    * known only as the agent reports it, at the end of a turn or as it goes, so a turn can run past the limit
    * before it is stopped. A job that already handed in its work, or was nudged for its summary, is left to
    * finish: stopping it would only throw the work away.
@@ -834,7 +839,13 @@ export class TaskReactor {
     task: TaskProjection,
     thread: RuntimeProjection["threads"][number],
   ): Promise<boolean> {
-    const limit = teamOf(state, task)?.team.plan.find((entry) => entry.taskId === task.taskId)?.budgetUsd;
+    const team = teamOf(state, task);
+    const budget = runsUntilDone(task) ? state.buddySettings?.jobs?.budgetUsd : undefined;
+    // Each time the person says to keep going, the job gets as much again.
+    const legs = 1 + task.revisions.filter((revision) => revision.note === KEEP_GOING).length;
+    const limit = team
+      ? team.team.plan.find((entry) => entry.taskId === task.taskId)?.budgetUsd
+      : budget && budget * legs;
     if (limit === undefined) return false;
     const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
     if (!busy && (thread.status !== "idle" || task.finished || task.nudged)) return false;
@@ -847,7 +858,9 @@ export class TaskReactor {
       );
     await this.setStatus(task, "needs_you", {
       kind: "budget",
-      text: `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} limit, so I stopped it. Raise the limit, use the work as it is, or drop it`,
+      text: team
+        ? `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} limit, so I stopped it. Raise the limit, use the work as it is, or drop it`
+        : `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} budget, so I stopped it. Keep going gives it $${(budget ?? 0).toFixed(2)} more`,
     });
     return true;
   }
@@ -1119,6 +1132,11 @@ export class TaskReactor {
     await this.fail(task, error ? firstSentence(error, 200) : "Its agent stopped with an error.");
   }
 
+  /** Whether a usage limit still has to reset, or did so just now, so its chat is about to go on. */
+  private resetsLater(until: string | undefined): boolean {
+    return until !== undefined && this.now().getTime() < Date.parse(until) + RESET_GRACE_MS;
+  }
+
   private async switchAway(state: RuntimeProjection, task: TaskProjection, why: string): Promise<void> {
     const buddy = findBuddy(state, task.buddyId);
     const from = task.pick?.provider;
@@ -1140,6 +1158,16 @@ export class TaskReactor {
         }))
       )
         return;
+    }
+    const thread = state.threads.find((entry) => entry.threadId === task.threadId);
+    const until = thread?.usageLimit?.resetsAt;
+    if (thread && until && runsUntilDone(task) && thread.providerSessionId && this.resetsLater(until)) {
+      await this.dispatch(
+        { type: "thread.limit.resume", threadId: thread.threadId, autoResume: true },
+        `task:${task.taskId}:resume:${thread.threadId}:${until}`,
+      );
+      await this.dispatch({ type: "task.wait", taskId: task.taskId, until }, `task:${task.taskId}:wait:${until}`);
+      return;
     }
     await this.setStatus(task, "needs_you", { kind: "stuck", text: `${why}; no other agent can take over` });
   }

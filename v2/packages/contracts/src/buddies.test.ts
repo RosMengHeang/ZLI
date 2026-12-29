@@ -305,6 +305,15 @@ describe("a job that runs until it is done", () => {
   });
 });
 
+describe("how jobs run", () => {
+  it("keeps the budget and the awake switch apart, and drops a budget of none", () => {
+    const set = (change: object) => ({ type: "buddies.jobs.changed", ...change }) as BuddyEvent;
+    const state = fold([set({ budgetUsd: 5 }), set({ keepAwake: false })]);
+    expect(state.buddySettings?.jobs).toEqual({ budgetUsd: 5, keepAwake: false });
+    expect(fold([set({ budgetUsd: 0 })], state).buddySettings?.jobs).toEqual({ keepAwake: false });
+  });
+});
+
 describe("buddyChatRule", () => {
   it("tells a buddy's earlier chats from a chat of the same name that a person started", () => {
     const isBuddyChat = buddyChatRule({ buddies: [{ name: "Nova", chatThreadId: "now" }] } as never);
