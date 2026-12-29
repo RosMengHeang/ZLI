@@ -96,6 +96,21 @@ describe("workRecord", () => {
       expect(workRecord([edit("a.ts"), run(command)], []).proof, command).toBe("passed");
   });
 
+  it("goes by what a check printed when the shell reports on another command", () => {
+    const proof = (command: string, detail: string) => workRecord([edit("a.ts"), run(command, { detail })], []).proof;
+    const hidden = "cat package.json; node --test 2>&1 | tail -20; echo done; grep -c help CONTACT.md";
+    expect(proof(hidden, "\u2139 pass 0\n\u2139 fail 1\ndone\n1")).toBe("failed");
+    expect(proof(hidden, "\u2139 pass 3\n\u2139 fail 0\ndone\n1")).toBe("passed");
+    expect(proof(hidden, "done\n1")).toBe("missing");
+    expect(proof("pnpm test | tail -5", "Tests  2 failed | 9 passed (11)")).toBe("failed");
+    expect(proof("pnpm test || true", "Test Files  1 failed (1)")).toBe("failed");
+    expect(proof("npx tsc | head", "src/a.ts(3,1): error TS2304: Cannot find name")).toBe("failed");
+    expect(proof("pnpm lint; pnpm test", "Found 2 errors.\n12 passed")).toBe("failed");
+    expect(proof("pnpm lint; pnpm test", "12 passed")).toBe("passed");
+    // The shell stops at the first command that fails, so its word is enough.
+    expect(proof("pnpm test && echo done", "done")).toBe("passed");
+  });
+
   it("says the proof in a few words", () => {
     const record = workRecord([edit("a.ts", "b.ts"), run("pnpm test"), run("pnpm lint")], [saved(["a.ts", "b.ts"])]);
     expect(proofLine(record)).toBe("pnpm test and pnpm lint passed, 2 files changed.");
@@ -106,6 +121,7 @@ describe("workRecord", () => {
   it("names a check without the folder it ran in or what caught its output", () => {
     const line = (command: string) => proofLine(workRecord([edit("a.ts"), run(command)], []));
     expect(line('cd "C:/work/a folder" && node --test 2>&1 | tail -20')).toBe("node --test passed, 1 file changed.");
+    expect(line("cat package.json; node --test 2>&1 | tail; grep ok a.ts")).toBe("node --test passed, 1 file changed.");
     expect(line("cd /work/app; pnpm test > out.txt")).toBe("pnpm test passed, 1 file changed.");
     expect(line("pnpm lint || pnpm test")).toBe("pnpm lint || pnpm test passed, 1 file changed.");
   });

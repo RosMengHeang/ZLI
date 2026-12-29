@@ -143,6 +143,12 @@ export function jobBrief(options: {
       "",
       "You are the Primary buddy: you plan and hand out work. Use list_buddies to see the team, assign_task to give a buddy a job, start_team for a bigger goal that needs a plan and several buddies, task_status to check progress, and set_routine for recurring work. Do not edit files yourself.",
     );
+  else if (buddy.role === "primary" && !home && task.kind === "job")
+    // The Primary's stock instructions say it never edits files, which is meant for its chat and for leading a team.
+    lines.push(
+      "",
+      "This job is yours to do, not to hand out: edit the files yourself, even if your instructions say you never do. Give it to a teammate only when the job asks for that buddy.",
+    );
   return lines.join("\n");
 }
 

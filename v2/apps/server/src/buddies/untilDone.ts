@@ -126,6 +126,7 @@ export function stoppedJobBrief(
       // Each in a fence of its own, so no text can pass itself off as the next one who speaks.
       return `${writer}:\n${fence(clean.length > MESSAGE_CHARS ? `…${clean.slice(-MESSAGE_CHARS)}` : clean)}`;
     });
+  const parts = (state.tasks ?? []).filter(({ parentTaskId, kind }) => parentTaskId === task.taskId && kind === "job");
   const answers = task.questions.filter(({ answer }) => answer !== undefined);
   return [
     `You are ${reader.name}. A job stopped, and you decide how it goes on. You have no tools here: decide from what is below.`,
@@ -147,6 +148,10 @@ export function stoppedJobBrief(
       ? `It called itself finished:\n${fence(redactSecrets(task.finished.summary).text)}`
       : "It stopped without calling itself finished.",
     ...(task.finished?.remaining ? [`It left open:\n${fence(redactSecrets(task.finished.remaining).text)}`] : []),
+    ...parts.map(
+      ({ status, goal, result }) =>
+        `A teammate's part, ${[status.replace("_", " "), result?.proof].filter(Boolean).join(", ")}:\n${fence(redactSecrets([goal, result?.summary].filter(Boolean).join("\n")).text)}`,
+    ),
     `This was try ${tryNumber(task)} of ${MAX_TRIES}.`,
     "",
     "What was said there last:",

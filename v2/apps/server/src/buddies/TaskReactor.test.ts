@@ -1226,6 +1226,40 @@ describe("a job that runs until it is done", () => {
     return { ...made, asked, sent, seen, job, chat, turn };
   }
 
+  it("shows the checks that count as proof, not every command that names a test", async () => {
+    const { turn } = await start(["[[done]]Fixed.[[/done]]"]);
+    const read = { kind: "command", command: "cat login.test.ts", detail: "test(...)", status: "completed" };
+    const piped = { ...check(true), command: "cd app && pnpm test 2>&1 | tail -5" };
+    expect((await turn("1", [EDIT, piped, read], "Fixed."))?.result).toMatchObject({
+      proof: "checked",
+      ran: [{ command: "pnpm test", passed: true }],
+    });
+  });
+
+  it("waits for the teammate it gave a part to, and then goes on with what came of it", async () => {
+    const { engine, projectId, turn, job, settle, asked } = await start(["[[done]]The docs are written.[[/done]]"]);
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "part",
+        buddyId: "b2",
+        projectId,
+        kind: "job",
+        goal: "Write the docs",
+        origin: { kind: "primary" },
+        parentTaskId: "t1",
+      },
+    });
+    expect(await turn("1")).toMatchObject({ status: "working" });
+    expect(asked).toEqual([]);
+    await send(engine, { type: "task.status", taskId: "part", status: "failed" });
+    await settle();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("A teammate's part, failed");
+    expect(asked[0]).toContain("Write the docs");
+    expect((await job())?.tries).toBeUndefined();
+  });
+
   it("goes on after it stopped early, and ends with what proves it", async () => {
     const { turn, sent, asked } = await start([
       "[[next]]Now fix the logout page too.[[/next]]",

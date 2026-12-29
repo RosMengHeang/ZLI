@@ -32,6 +32,25 @@ function runsCheck(command: string): boolean {
     .some((part) => !NO_CHECK.test(part.trim()) && isCheckCommand(part));
 }
 
+const PRINTED_FAILURE =
+  /\b[1-9]\d*\s+(?:failed|failing|failures?)\b|\bfail(?:ed|ures?|s)?:?\s+[1-9]\d*\b|\bfound [1-9]\d* errors?\b|\b[1-9]\d* problems?\b|^\s*(?:not ok|FAIL|FAILED)\b|\berror TS\d+|\bELIFECYCLE\b|npm ERR!/imu;
+const PRINTED_PASS = /\b[1-9]\d*\s+(?:passed|passing)\b|\bpass(?:ed)?:?\s+[1-9]\d*\b|^\s*ok\b/imu;
+
+/**
+ * Whether a run the shell called a success really shows its check passed. In "pnpm test | tail; echo done" the shell
+ * only says how the last command went, so there what the check printed decides, and undefined means it cannot be told.
+ */
+function checkPassed(command: string, printed: string): boolean | undefined {
+  // Only what is joined with && to the last command has its failure reported.
+  const parts = command
+    .trim()
+    .replace(SHELL, "")
+    .split(/\|\||[;|\n]/u);
+  const reported = runsCheck(parts.pop() ?? "");
+  if (parts.some(runsCheck) && PRINTED_FAILURE.test(printed)) return false;
+  return reported || PRINTED_PASS.test(printed) || undefined;
+}
+
 const MAX_CHECKS = 8;
 const LINE_CHARS = 300;
 const OUTPUT_CHARS = 600;
@@ -52,15 +71,17 @@ export function workRecord(
   const since = ordered
     .slice(Math.max(last + 1, turn))
     .filter((step) => step.kind === "command" && runsCheck(step.command ?? step.title));
-  const checks = checkRuns(since, MAX_CHECKS).map((check) => {
+  const checks = checkRuns(since, MAX_CHECKS).flatMap((check) => {
     const run = since.findLast(
       (step) =>
         !step.background &&
         step.status !== "running" &&
         oneLine((step.command ?? step.title).trim(), LINE_CHARS) === check.command,
     );
+    const passed = check.passed && checkPassed(run?.command ?? run?.title ?? "", run?.detail ?? "");
+    if (passed === undefined) return [];
     const output = redactSecrets(run?.detail ?? "").text.trim();
-    return { ...check, ...(output ? { output: output.slice(-OUTPUT_CHARS) } : {}) };
+    return [{ ...check, passed, ...(output ? { output: output.slice(-OUTPUT_CHARS) } : {}) }];
   });
   const proof =
     files.length === 0 && edits.length === 0
@@ -74,9 +95,10 @@ export function workRecord(
   return { files, added: sum("additions"), removed: sum("deletions"), checks, proof };
 }
 
-/** The command itself, without the folder it ran in or what caught its output. */
-function shortCommand(command: string): string {
-  const own = command.replace(/^cd (?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*/u, "");
+/** The check itself, without the folder it ran in, what ran around it, or what caught its output. */
+export function shortCommand(command: string): string {
+  const line = command.replace(/^cd (?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*/u, "");
+  const own = line.split(/[;\n]/u).findLast(runsCheck)?.trim() ?? line;
   return own.split(/\s+(?:\d?>|\|(?!\|))/u)[0]?.trim() || command;
 }
 

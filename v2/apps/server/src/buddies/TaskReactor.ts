@@ -1,4 +1,5 @@
 import {
+  ACTIVE_TASK_STATUSES,
   agentNameTaken,
   type BuddyProjection,
   CommandId,
@@ -73,7 +74,7 @@ import { type Decision, parseDecision } from "./manageBrief.js";
 import { stableId } from "./stableId.js";
 import type { TeamGit } from "./teamGit.js";
 import { BIG_STEP_ANSWERS, checkedMove, firstMove, jobProof, type Move, stoppedJobBrief } from "./untilDone.js";
-import { type WorkRecord, workRecord } from "./workRecord.js";
+import { shortCommand, type WorkRecord, workRecord } from "./workRecord.js";
 
 export type TaskReactorOptions = {
   git?: TeamGit;
@@ -775,6 +776,9 @@ export class TaskReactor {
     }
     if (!answered || this.helping(state, thread.threadId)) return;
     if (this.options.decide && runsUntilDone(task)) {
+      // What it gave to a teammate is part of the job. The end of that part starts another pass.
+      const parts = (state.tasks ?? []).filter((entry) => entry.parentTaskId === task.taskId);
+      if (!task.finished && parts.some((entry) => ACTIVE_TASK_STATUSES.includes(entry.status))) return;
       if (await this.keepGoing(state, task, thread.threadId, this.options.decide)) return;
     } else if (task.finished) {
       const failedCheck = task.finished.checks?.find((check) => !check.passed);
@@ -1001,7 +1005,7 @@ export class TaskReactor {
       const summary = task.finished?.summary ?? move.text;
       const screenshots = task.finished?.screenshots ?? [];
       const proof = jobProof({ finished: { summary, screenshots } }, record, home);
-      await this.recordResult(state, task, summary, screenshots, proof);
+      await this.recordResult(state, task, summary, screenshots, { proof, checks: record.checks });
     }
     return true;
   }
@@ -1033,7 +1037,7 @@ export class TaskReactor {
     task: TaskProjection,
     summary: string,
     screenshots: readonly string[],
-    proof?: TaskProof,
+    shown?: { proof: TaskProof; checks: WorkRecord["checks"] },
   ): Promise<void> {
     const checkpoints = (state.checkpoints ?? []).filter((checkpoint) => checkpoint.threadId === task.threadId);
     const paths = new Set<string>();
@@ -1047,7 +1051,9 @@ export class TaskReactor {
     const cost = (state.usage ?? [])
       .filter((record) => record.threadId === task.threadId)
       .reduce((sum, record) => sum + (record.usage.costUsd ?? 0), 0);
-    const ran = await this.ranChecks(state, task);
+    const ran =
+      shown?.checks.map(({ command, passed }) => ({ command: shortCommand(command), passed })) ??
+      (await this.ranChecks(state, task));
     const overlaps: TaskResult["overlaps"] = [];
     for (const other of state.tasks ?? []) {
       if (other.taskId === task.taskId || other.projectId !== task.projectId || !isOpenTask(other) || !other.threadId)
@@ -1083,7 +1089,7 @@ export class TaskReactor {
         taskId: task.taskId,
         result: {
           summary: summary.slice(0, 2_000) || "Finished.",
-          ...(proof ? { proof } : {}),
+          ...(shown ? { proof: shown.proof } : {}),
           ...(task.finished?.checks ? { checks: task.finished.checks } : {}),
           ...(task.finished?.remaining ? { remaining: task.finished.remaining } : {}),
           ...(ran.length > 0 ? { ran: ran.map(({ command, passed }) => ({ command, passed })) } : {}),

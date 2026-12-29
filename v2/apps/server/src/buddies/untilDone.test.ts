@@ -143,12 +143,13 @@ describe("checkedMove", () => {
 
 describe("stoppedJobBrief", () => {
   const reader = { buddyId: "p", name: "Pip", memory: [], pendingMemory: [] } as unknown as BuddyProjection;
-  const brief = (task: TaskProjection, messages: object[] = []) =>
+  const brief = (task: TaskProjection, messages: object[] = [], tasks: TaskProjection[] = []) =>
     stoppedJobBrief(
       {
         threads: [{ threadId: "c1", worktreeId: "w1", status: "idle", provider: "codex" }],
         worktrees: [],
         projects: [{ projectId: "w", name: "App", path: "/repo" }],
+        tasks: [task, ...tasks],
         messages: messages.map((message, index) => ({ messageId: `${index}`, threadId: "c1", ...message })),
       } as unknown as RuntimeProjection,
       reader,
@@ -166,6 +167,13 @@ describe("stoppedJobBrief", () => {
     );
     for (const part of ["Fix the login", "Keep the old URL", "Which port?", "8080", "pnpm test", "try 2 of 8"])
       expect(text).toContain(part);
+  });
+
+  it("says what came of the parts a teammate did", () => {
+    const part = job({ taskId: "part", parentTaskId: "t1", buddyId: "b2", goal: "Fix cart.js" });
+    const result = { summary: "The test passes now.", proof: "checked" };
+    const text = brief(job(), [], [{ ...part, status: "ready", result } as unknown as TaskProjection]);
+    expect(text).toMatch(/A teammate's part, ready, checked:\n<<<[^\n]*\nFix cart\.js\nThe test passes now\./u);
   });
 
   it("says when the job called itself finished, and what it left open", () => {
