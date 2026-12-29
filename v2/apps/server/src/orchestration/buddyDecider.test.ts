@@ -195,6 +195,53 @@ describe("watching the person's chats", () => {
     expect(run([command({ type: "buddies.follow.remove", followId: "f0" })], twenty).follows).toHaveLength(19);
   });
 
+  const give = (threadId: string, goal?: string) =>
+    command({ type: "buddies.manage.set", threadId, ...(goal ? { goal } : {}) });
+
+  it("gives a chat to the Primary, and takes it back when asked or muted", () => {
+    const [first, second] = chats.threads;
+    const state = { ...chats, threads: [{ ...first, sessionId: "s" }, second] } as RuntimeProjection;
+    const at = "2026-11-15T09:00:00.000Z";
+    const mute = (muted: boolean) => command({ type: "buddies.watch.mute", threadId: "a", muted });
+    const given = run([primary, mute(true), give("a", "Get it ready"), give("b")], state);
+    expect(given.managed).toEqual([
+      { chat: "s", goal: "Get it ready", at },
+      { chat: "b", at },
+    ]);
+    expect(given.buddySettings?.watch?.muted).toEqual([]);
+    expect(run([command({ type: "buddies.manage.remove", threadId: "a" })], given).managed).toEqual([
+      { chat: "b", at },
+    ]);
+    expect(run([mute(true)], given).managed).toEqual([{ chat: "b", at }]);
+    expect(decide(state, command({ type: "buddies.manage.remove", threadId: "a" }))).toEqual([]);
+  });
+
+  it("notes the step it saw to, and starts over with a new goal", () => {
+    const step = command({ type: "buddies.manage.step", chat: "a", step: "turn:1", waiting: "Which one?" });
+    const state = run([primary, give("a", "One"), step], chats);
+    expect(state.managed).toMatchObject([{ chat: "a", goal: "One", step: "turn:1", waiting: "Which one?" }]);
+    const on = run([command({ type: "buddies.manage.step", chat: "a", step: "turn:2" })], state);
+    expect(on.managed?.[0]).not.toHaveProperty("waiting");
+    const again = run([give("a", "Two")], state);
+    expect(again.managed).toEqual([{ chat: "a", goal: "Two", at: "2026-11-15T09:00:00.000Z" }]);
+    expect(decide(chats, step)).toEqual([]);
+  });
+
+  it("takes only the person's own chats, 10 at most", () => {
+    const many = {
+      ...chats,
+      threads: [
+        ...Array.from({ length: 11 }, (_, index) => ({ ...chats.threads[0], threadId: `c${index}` })),
+        { ...chats.threads[0], threadId: "helper", startedBy: "c0" },
+      ],
+    } as unknown as RuntimeProjection;
+    const ten = run([primary, ...Array.from({ length: 10 }, (_, index) => give(`c${index}`))], many);
+    expect(() => decide(ten, give("c10"))).toThrow("Primary has 10 chats already. Take one back first.");
+    expect(decide(ten, give("c0", "Another goal"))).toHaveLength(1);
+    expect(() => decide(many, give("helper"))).toThrow(DomainError);
+    expect(() => decide(many, give("gone"))).toThrow(DomainError);
+  });
+
   it("posts a report in the Primary's chat once, and settles each line once", () => {
     const items = [
       { itemId: "i", threadId: "a", title: "Search", kind: "question", text: "asks something.", choices: ["Keep"] },

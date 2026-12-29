@@ -30,7 +30,7 @@ import {
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalProjection } from "./terminal.js";
-import { Follow, mutedAs } from "./watch.js";
+import { Follow, Managed, mutedAs } from "./watch.js";
 
 export const EnvironmentCapabilities = z.object({
   worktrees: z.boolean().optional(),
@@ -163,6 +163,7 @@ export const RuntimeProjection = z.object({
   goals: z.array(GoalProjection).optional(),
   buddyGroups: z.array(BuddyGroup).optional(),
   follows: z.array(Follow).optional(),
+  managed: z.array(Managed).optional(),
 });
 export type RuntimeProjection = z.infer<typeof RuntimeProjection>;
 
@@ -244,6 +245,7 @@ export function removeSession(
   const deleted = new Set(projection.threads.filter((thread) => threads.has(thread.threadId)).map(mutedAs));
   return {
     ...dropHuddleMembers(projection, [...terminalIds, ...threadIds]),
+    ...(projection.managed ? { managed: projection.managed.filter(({ chat }) => !deleted.has(chat)) } : {}),
     ...(settings && watch
       ? {
           buddySettings: {

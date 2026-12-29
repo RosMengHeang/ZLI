@@ -309,6 +309,10 @@ describe("checkPeerMessage", () => {
       { type: "buddies.watch.mute", threadId: THREAD_A, muted: true },
       { type: "buddies.follow.set", follow: { followId: "f", watch: THREAD_A, note: "" } },
       { type: "buddies.follow.remove", followId: "f" },
+      { type: "buddies.manage.set", threadId: THREAD_A },
+      { type: "buddies.manage.remove", threadId: THREAD_A },
+      { type: "buddies.manage.stop" },
+      { type: "buddies.manage.step", chat: THREAD_A, step: "turn:1" },
       { type: "buddy.report.post", buddyId: "p", messageId: "m", text: "x", report: { items: [] } },
       { type: "buddy.report.settle", messageId: "m", itemId: "i", settled: "Done" },
       { type: "buddy.report.pass", messageId: "m", itemId: "i", send: true },
@@ -320,8 +324,14 @@ describe("checkPeerMessage", () => {
         expect(checkPeerMessage(message, grant, proj).kind, command.type).toBe("reject");
       }
     const follows = [{ followId: "f", watch: THREAD_A, note: "", at: "2026-12-28T09:00:00Z" }];
+    const managed = [{ chat: THREAD_A, at: "2026-12-28T09:00:00Z" }];
     for (const grant of [...grants, { mode: "full" as const }])
-      expect(filterProjectionForGrant({ ...proj, follows }, grant).follows ?? []).toEqual([]);
+      expect(filterProjectionForGrant({ ...proj, follows, managed }, grant)).toMatchObject(
+        grant.mode === "full" ? { follows: [], managed: [] } : {},
+      );
+    expect(filterProjectionForGrant({ ...proj, follows, managed }, grants[0] as PeerGrant)).not.toHaveProperty(
+      "managed",
+    );
   });
 
   it("reads steps only of chats the grant covers, and refuses a list that names any other", () => {

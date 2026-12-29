@@ -13,6 +13,7 @@ import {
   isBuddyCommand,
   isWorktreeSetupBlocking,
   isZliCard,
+  mutedAs,
   type PermissionMode,
   ProjectId,
   type ProjectProjection,
@@ -65,6 +66,8 @@ export type DomainErrorCode =
   | "buddy_missing"
   | "buddy_limit"
   | "follow_limit"
+  | "manage_chat"
+  | "manage_limit"
   | "follow_target"
   | "report_settled"
   | "buddy_name_taken"
@@ -1072,6 +1075,16 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       return decideSetupRetry(projection, command);
     case "worktree.setup.continue":
       return decideSetupContinue(projection, command);
+    case "buddies.manage.stop":
+      return (projection.managed ?? []).flatMap(({ chat }) => {
+        const [thread] = projection.threads.filter((entry) => mutedAs(entry) === chat);
+        const head = thread && conversationHeadThread(projection.threads, thread.threadId);
+        const live = head && ["starting", "working", "waiting"].includes(head.status);
+        return [
+          ...(live ? decide(projection, { type: "thread.stop", threadId: head.threadId }) : []),
+          { type: "buddies.manage.removed" as const, chat },
+        ];
+      });
     case "buddy.report.pass": {
       const { messageId, itemId } = command;
       const report = projection.buddyMessages?.find((message) => message.messageId === messageId)?.report;

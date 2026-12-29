@@ -3,7 +3,7 @@ import { keepNotes } from "./memoryGuard.js";
 
 import { PermissionMode, ProviderKind, ThreadAttachmentUpload, type ThreadProjection } from "./provider.js";
 import { jobSpend } from "./teamWork.js";
-import { DEFAULT_WATCH, Follow, Report, Watch } from "./watch.js";
+import { DEFAULT_WATCH, Follow, Managed, Report, Watch } from "./watch.js";
 
 /**
  * Buddies are named helpers that take jobs. Each job runs as its own chat in its own worktree; the
@@ -929,6 +929,8 @@ export const RoutineChanges = z
   .object({ goal: z.string().trim().min(1).max(MAX_GOAL), trigger: RoutineTrigger, buddyId: Id, projectId: Id })
   .partial();
 
+const ManageStep = { chat: Id, step: Id, waiting: Managed.shape.waiting };
+
 export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddy.create"), buddy: NewBuddy }),
   z.object({ type: z.literal("buddy.update"), buddyId: Id, changes: BuddyChanges }),
@@ -1008,6 +1010,12 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddies.watch.mute"), threadId: Id, muted: z.boolean() }),
   z.object({ type: z.literal("buddies.follow.set"), follow: Follow.omit({ at: true }) }),
   z.object({ type: z.literal("buddies.follow.remove"), followId: Id }),
+  z.object({ type: z.literal("buddies.manage.set"), threadId: Id, goal: Managed.shape.goal }),
+  z.object({ type: z.literal("buddies.manage.remove"), threadId: Id }),
+  /** Stops every chat the Primary was given and takes them all back. */
+  z.object({ type: z.literal("buddies.manage.stop") }),
+  /** Internal: the Primary saw to a step of a chat. */
+  z.object({ type: z.literal("buddies.manage.step"), ...ManageStep }),
   z.object({
     type: z.literal("buddy.report.post"),
     buddyId: Id,
@@ -1213,6 +1221,9 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddies.watch.muted"), threadId: Id, muted: z.boolean() }),
   z.object({ type: z.literal("buddies.follow.added"), follow: Follow.omit({ at: true }) }),
   z.object({ type: z.literal("buddies.follow.removed"), followId: Id }),
+  z.object({ type: z.literal("buddies.manage.added"), managed: Managed.pick({ chat: true, goal: true }) }),
+  z.object({ type: z.literal("buddies.manage.removed"), chat: Id }),
+  z.object({ type: z.literal("buddies.manage.stepped"), ...ManageStep }),
   z.object({
     type: z.literal("buddy.report.posted"),
     buddyId: Id,
@@ -1361,6 +1372,7 @@ export type BuddyState = {
   goals?: GoalProjection[] | undefined;
   buddyGroups?: BuddyGroup[] | undefined;
   follows?: Follow[] | undefined;
+  managed?: Managed[] | undefined;
 };
 
 /** The jobs that belong to a goal: the lead's planning turns and every job it gave out. */
@@ -1663,6 +1675,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
   let goals = state.goals ?? [];
   let buddyGroups = state.buddyGroups ?? [];
   let follows = state.follows ?? [];
+  let managed = state.managed ?? [];
   const updateWatch = (change: (watch: Watch) => Watch) => {
     buddySettings = { ...buddySettings, watch: change(buddySettings.watch ?? DEFAULT_WATCH) };
   };
@@ -1854,6 +1867,19 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       break;
     case "buddies.follow.removed":
       follows = follows.filter((follow) => follow.followId !== event.followId);
+      break;
+    case "buddies.manage.added":
+      managed = [...managed.filter(({ chat }) => chat !== event.managed.chat), { ...event.managed, at }];
+      break;
+    case "buddies.manage.removed":
+      managed = managed.filter(({ chat }) => chat !== event.chat);
+      break;
+    case "buddies.manage.stepped":
+      managed = managed.map(({ waiting: _waiting, ...entry }) =>
+        entry.chat === event.chat
+          ? { ...entry, step: event.step, ...(event.waiting ? { waiting: event.waiting } : {}) }
+          : { ...entry, ...(_waiting ? { waiting: _waiting } : {}) },
+      );
       break;
     case "buddy.report.posted":
       say({ ...saidIn(event), role: "buddy" });
@@ -2277,7 +2303,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       });
     }
   }
-  return { buddies, tasks, routines, buddySettings, buddyMessages, goals, buddyGroups, follows };
+  return { buddies, tasks, routines, buddySettings, buddyMessages, goals, buddyGroups, follows, managed };
 }
 
 /* ---------- Which project a message is about ---------- */

@@ -27,6 +27,15 @@ export const WATCH = {
   items: 12,
 } as const;
 
+/** Limits on the chats the person gave to the Primary to run. */
+export const MANAGE = {
+  chats: 10,
+  /** Messages the Primary may send one chat before the person takes part again. */
+  messages: 8,
+  /** How often in a day the Primary's agent may be started to decide the next step. */
+  readsPerDay: 60,
+} as const;
+
 export const ReportKind = z.enum(["finished", "failed", "question", "approval", "quiet", "limit", "follow"]);
 export type ReportKind = z.infer<typeof ReportKind>;
 
@@ -41,6 +50,10 @@ export const ReportItem = z.object({
   text: z.string().min(1).max(1_000),
   /** The question or approval it is about. */
   requestId: Id.optional(),
+  /** What the Primary would answer. The text says it too, for apps that do not know this field. */
+  advice: z.string().min(1).max(500).optional(),
+  /** The chat was given to the Primary just now, so the line offers to take it back. */
+  given: z.literal(true).optional(),
   /** Answers the person can pick with one click. */
   choices: z.array(z.string().min(1).max(300)).max(8).optional(),
   /** A message for another project's chat, which goes out only when the person says so. */
@@ -86,21 +99,57 @@ export const Follow = z.object({
 });
 export type Follow = z.infer<typeof Follow>;
 
+/** A chat the person gave to the Primary, which runs it until it is done. */
+export const Managed = z.object({
+  /** The chat, by `mutedAs`. */
+  chat: Id,
+  /** What the person wants from it. Left out: what they asked for in the chat. */
+  goal: z.string().min(1).max(2_000).optional(),
+  at: Time,
+  /** The last step of the chat the Primary saw to. */
+  step: Id.optional(),
+  /** What the person has to settle before that step goes on. */
+  waiting: z.string().min(1).max(1_000).optional(),
+});
+export type Managed = z.infer<typeof Managed>;
+
 /** What a mute is kept under: the chat, which goes on under the same session when it moves to another model. */
 export function mutedAs(thread: Pick<ThreadProjection, "threadId" | "sessionId">): string {
   return thread.sessionId ?? thread.threadId;
 }
 
-/** Whether the Primary looks after this chat: one of the person's own, watching on, and not taken out. */
-export function watches(
-  state: { buddySettings?: Pick<BuddySettings, "watch"> | undefined },
-  thread: ThreadProjection,
-): boolean {
-  const watch = state.buddySettings?.watch;
-  if (!watch?.on || watch.muted.includes(mutedAs(thread))) return false;
-  // Buddies, and whoever started or forked a chat, already look after these.
+type Looked = {
+  buddySettings?: Pick<BuddySettings, "watch"> | undefined;
+  managed?: readonly Managed[] | undefined;
+};
+
+/** Whether the person runs this chat themselves. Buddies, and whoever started or forked a chat, look after the rest. */
+export function ownChat(thread: ThreadProjection): boolean {
   if (thread.unattended || thread.buddyChat || thread.forBuddy || thread.startedBy) return false;
   return !thread.joins && !thread.forkOf && !thread.move;
+}
+
+export function managedOf(state: Pick<Looked, "managed">, thread: ThreadProjection): Managed | undefined {
+  return state.managed?.find(({ chat }) => chat === mutedAs(thread));
+}
+
+/** Whether the Primary looks after this chat: one of the person's own, given to it, or watched and not muted. */
+export function watches(state: Looked, thread: ThreadProjection): boolean {
+  if (!ownChat(thread)) return false;
+  if (managedOf(state, thread)) return true;
+  const watch = state.buddySettings?.watch;
+  return watch?.on === true && !watch.muted.includes(mutedAs(thread));
+}
+
+/** From when on the Primary looks after this chat. Nothing for a chat it leaves alone. */
+export function watchedSince(state: Looked, thread: ThreadProjection): number | undefined {
+  if (!watches(state, thread)) return undefined;
+  const watch = state.buddySettings?.watch;
+  const starts = [
+    managedOf(state, thread)?.at,
+    watch?.on && !watch.muted.includes(mutedAs(thread)) ? watch.since : undefined,
+  ].flatMap((at) => (at === undefined ? [] : [Date.parse(at)]));
+  return starts.length > 0 ? Math.min(...starts) : undefined;
 }
 
 /** The report as plain text, for phones and PCs that do not draw report cards. `more` counts what was left out. */

@@ -104,6 +104,7 @@ export function filterProjectionForGrant(projection: RuntimeProjection, grant: P
       goals: [],
       buddyGroups: [],
       follows: [],
+      managed: [],
     };
   }
 

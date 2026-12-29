@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { type RuntimeProjection, removeSession } from "./projections.js";
 import type { ThreadProjection } from "./provider.js";
-import { type ReportItem, reportText, WATCH, watches } from "./watch.js";
+import { managedOf, type ReportItem, reportText, WATCH, watchedSince, watches } from "./watch.js";
 
 const chat = (extra: object = {}) =>
   ({ threadId: "t1", worktreeId: "w1", status: "idle", ...extra }) as ThreadProjection;
@@ -26,6 +26,24 @@ describe("watches", () => {
     expect(watches(on, chat({ threadId: "t9", sessionId: "quiet" }))).toBe(false);
     expect(watches({}, chat())).toBe(false);
     expect(watches({ buddySettings: { ...on.buddySettings, watch: { on: false, muted: [] } } }, chat())).toBe(false);
+  });
+});
+
+describe("a chat the Primary was given", () => {
+  const managed = [{ chat: "s", at: "2026-12-29T09:00:00Z" }];
+  const given = chat({ sessionId: "s" });
+  it("is looked after with watching off, from when it was given, on whatever model it runs", () => {
+    expect(watches({ managed }, given)).toBe(true);
+    expect(watches({ managed }, chat({ threadId: "t2", sessionId: "s" }))).toBe(true);
+    expect(watches({ managed }, chat())).toBe(false);
+    expect(watchedSince({ managed }, given)).toBe(Date.parse("2026-12-29T09:00:00Z"));
+    expect(managedOf({ managed }, given)).toBe(managed[0]);
+  });
+  it("keeps the earlier start when all chats are watched", () => {
+    const watch = { on: true, since: "2026-12-28T09:00:00Z", muted: [] };
+    const state = { managed, buddySettings: { watch } };
+    expect(watchedSince(state, given)).toBe(Date.parse(watch.since));
+    expect(watchedSince(state, chat({ startedBy: "t0" }))).toBeUndefined();
   });
 });
 
@@ -62,10 +80,15 @@ describe("a deleted chat", () => {
       browserTabs: [],
       attention: [],
       follows: [follow],
+      managed: [
+        { chat: "quiet", at: "2026-12-28T09:00:00Z" },
+        { chat: "other", at: "2026-12-28T09:00:00Z" },
+      ],
       ...on,
     };
     const next = removeSession(state as unknown as RuntimeProjection, [], ["t9"]);
     expect(next.buddySettings?.watch).toEqual({ on: true, muted: [] });
     expect(next.follows).toEqual([follow]);
+    expect(next.managed?.map(({ chat }) => chat)).toEqual(["other"]);
   });
 });

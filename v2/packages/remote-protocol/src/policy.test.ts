@@ -160,11 +160,14 @@ describe("phone message policy", () => {
       "buddies.watch.offered",
       "buddies.watch.mute",
       "buddies.follow.remove",
+      "buddies.manage.set",
+      "buddies.manage.remove",
+      "buddies.manage.stop",
       "buddy.report.pass",
     ])
       expect(isPhoneCommand(type), type).toBe(true);
     // Only ZLI itself writes reports, and only the Primary's turn sets a follow-up.
-    for (const type of ["buddy.report.post", "buddy.report.settle", "buddies.follow.set"])
+    for (const type of ["buddy.report.post", "buddy.report.settle", "buddies.follow.set", "buddies.manage.step"])
       expect(isPhoneCommand(type), type).toBe(false);
     expect(isPhoneCommand("thread.status")).toBe(false);
   });
