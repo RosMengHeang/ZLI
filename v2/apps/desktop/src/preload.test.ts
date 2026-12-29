@@ -356,6 +356,7 @@ describe("preload API", () => {
         },
       ],
       previewTunnel: true,
+      otherMachines: false,
       relay: { available: true, enabled: true, state: "online", remoteTerminalInput: false },
       pairingRequest: { id: "req-1", deviceName: "Pixel 9", code: "042917", expiresAt: "2026-01-02T03:06:05.000Z" },
     };

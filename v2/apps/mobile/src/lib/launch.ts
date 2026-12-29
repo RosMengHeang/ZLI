@@ -74,6 +74,29 @@ export function waitForWorktree(
   });
 }
 
+/** The project once this phone's list has it, since the desktop's answer can arrive before the list does. */
+export function waitForProject(
+  link: Pick<RemoteLink, "getSnapshot" | "subscribe">,
+  projectId: string,
+  timeoutMs = 10_000,
+): Promise<ProjectProjection | undefined> {
+  const listed = () => link.getSnapshot().projection?.projects.find((entry) => entry.projectId === projectId);
+  const now = listed();
+  if (now) return Promise.resolve(now);
+  return new Promise((resolve) => {
+    const finish = (project: ProjectProjection | undefined) => {
+      clearTimeout(timer);
+      stop();
+      resolve(project);
+    };
+    const timer = setTimeout(() => finish(undefined), timeoutMs);
+    const stop = link.subscribe(() => {
+      const project = listed();
+      if (project) finish(project);
+    });
+  });
+}
+
 /** Creates a worktree or adds the project's checkout when needed, waits for it, then starts a chat agent in it. */
 export async function launchAgent(
   link: CommandLink,

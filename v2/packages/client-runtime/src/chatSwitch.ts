@@ -210,8 +210,8 @@ export class ChatSwitches {
     }));
   }
 
-  /** Does what a phone asked for. `context` is not about a waiting switch, so whoever has the chats answers it. */
-  act(action: Exclude<ChatSwitchAction, { action: "context" }>): ChatSwitchAnswer {
+  /** Does what a phone asked for. The rest is not about a waiting switch, so whoever has the chats answers it. */
+  act(action: Exclude<ChatSwitchAction, { action: "context" | "prompts" }>): ChatSwitchAnswer {
     if (action.action === "set") {
       if (this.isRunning(action.change.threadId)) return { error: "The chat is switching already." };
       this.set(action.change);

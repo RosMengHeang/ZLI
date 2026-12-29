@@ -4,6 +4,7 @@ import { Alert, KeyboardAvoidingView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { chatName } from "../lib/chatName.js";
 import { addToDraft, chatDraftKey } from "../lib/drafts.js";
 import {
   askSideChat,
@@ -13,11 +14,12 @@ import {
   sideChatOf,
   startSideChat,
 } from "../lib/sideChat.js";
-import { agentTitle, pendingRequests, queuedMessages } from "../lib/views.js";
+import { pendingRequests, queuedMessages } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import { space, usePalette } from "../theme.js";
 import { EmptyState, Header, IconButton, Notice } from "../ui/components.js";
+import { useKeyboardOpen } from "../ui/keyboard.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { ChatLog } from "./ChatLog.js";
 import { Composer } from "./Composer.js";
@@ -37,6 +39,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
   const snapshot = useLinkSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const typing = useKeyboardOpen();
   const [error, setError] = useState<string>();
   const [starting, setStarting] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -75,7 +78,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
     );
   }
 
-  const name = agentTitle(main, projection.providers);
+  const name = chatName(projection, main);
   const online = snapshot.state.kind === "online";
   const blocked = side ? undefined : sideChatBlocked(projection, main);
   const running = side?.status === "working";
@@ -136,6 +139,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
         liveLabel={running ? liveLabel : "Reading the conversation"}
         turnId={side?.activeTurnId}
         nameOf={() => undefined}
+        onEdit={(text) => addToDraft(`side:${mainId}`, text)}
         useReply={{
           label: "Use in chat",
           onPress: (text) => {
@@ -170,13 +174,14 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
           </>
         }
       />
-      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+      <View style={[local.dock, { paddingBottom: (typing ? 0 : insets.bottom) + space.sm }]}>
         {error ? <Notice tone="error" message={error} /> : null}
         {blocked ? null : (
           <Composer
             draftKey={`side:${mainId}`}
             thread={side ?? pending}
             name={name}
+            projectId={projection.worktrees.find((entry) => entry.worktreeId === main.worktreeId)?.projectId}
             placeholder="Ask a side question"
             provider={projection.providers?.find((entry) => entry.provider === main.provider)}
             hasMessages={items.length > 0}

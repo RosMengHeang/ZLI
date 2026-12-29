@@ -1,10 +1,11 @@
 import { memo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { useMachine } from "../LinkContext.js";
 import { type SubAgent, subAgentsLabel } from "../lib/subAgents.js";
 import { useNavigation } from "../navigation.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
-import { StatusText, Tappable } from "../ui/components.js";
+import { StatusDot, StatusText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 
@@ -12,11 +13,11 @@ import { ProviderMark } from "../ui/ProviderMark.js";
 const SHOWN = 3;
 
 /**
- * The agents one prompt led to, after its reply. Each row says what that agent is doing and opens it on its own
- * screen: its own chat, its terminal, or its task transcript.
+ * The agents one prompt led to, after its reply: one line that opens the list. Each row says what that agent is doing
+ * and opens it on its own screen: its own chat, its terminal, or its task transcript.
  */
 export const SubAgentsCard = memo(function SubAgentsCard({
-  agents,
+  agents: listed,
   worktreeId,
 }: {
   agents: readonly SubAgent[];
@@ -25,6 +26,9 @@ export const SubAgentsCard = memo(function SubAgentsCard({
   const palette = usePalette();
   const navigation = useNavigation();
   const [all, setAll] = useState(false);
+  const [picked, setPicked] = useState<boolean>();
+  // A terminal on another machine cannot be opened from the phone.
+  const agents = useMachine() ? listed.filter((agent) => agent.kind !== "terminal") : listed;
   const open = (agent: SubAgent) => {
     if (agent.kind === "chat") navigation.push({ name: "agent", threadId: agent.id });
     else if (agent.kind === "terminal") navigation.push({ name: "terminal", terminalId: agent.id });
@@ -38,15 +42,31 @@ export const SubAgentsCard = memo(function SubAgentsCard({
   };
   const shown = all ? agents : agents.filter((agent, index) => agent.active || index < SHOWN);
   const hidden = agents.length - shown.length;
+  if (agents.length === 0) return null;
+  // One that waits on the person opens the list by itself, until they close it.
+  const waits = agents.some((agent) => agent.status.tone === "amber");
+  const expanded = picked ?? waits;
+  const label = subAgentsLabel(agents);
   return (
     <View style={[local.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-      <View style={local.head}>
+      <Tappable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={label}
+        accessibilityHint={expanded ? "Hides them" : "Lists them"}
+        accessibilityLiveRegion="polite"
+        onPress={() => setPicked(!expanded)}
+        focusRadius={radius.island}
+        style={({ pressed }) => [local.head, pressed ? { backgroundColor: palette.raised } : null]}
+      >
         <Icon name="bot" size={15} color={palette.muted} />
-        <Text style={[local.headText, { color: palette.muted }]} accessibilityLiveRegion="polite">
-          {subAgentsLabel(agents)}
+        <Text style={[local.headText, local.text, { color: palette.muted }]} numberOfLines={1}>
+          {label}
         </Text>
-      </View>
-      {shown.map((agent) => (
+        {agents.some((agent) => agent.active) ? <StatusDot tone={waits ? "amber" : "blue"} /> : null}
+        <Icon name={expanded ? "chevronUp" : "chevronDown"} size={15} color={palette.dim} />
+      </Tappable>
+      {(expanded ? shown : []).map((agent) => (
         <Tappable
           key={agent.id}
           accessibilityRole="button"
@@ -78,7 +98,7 @@ export const SubAgentsCard = memo(function SubAgentsCard({
           <Icon name="chevronRight" size={15} color={palette.dim} />
         </Tappable>
       ))}
-      {hidden > 0 || all ? (
+      {expanded && (hidden > 0 || all) ? (
         <Tappable
           accessibilityRole="button"
           onPress={() => setAll((value) => !value)}
@@ -101,8 +121,8 @@ const local = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
+    minHeight: TAP,
     paddingHorizontal: space.md,
-    paddingVertical: space.sm + 2,
   },
   headText: { ...type.meta, fontWeight: "500" },
   row: {

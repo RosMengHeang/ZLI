@@ -4,7 +4,7 @@ import { Alert, FlatList, ScrollView, StyleSheet, Text, TextInput, View } from "
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
-import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
+import { fileName, splitAttachedFiles, withAttachedFiles } from "../lib/attachedFiles.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { listTime } from "../lib/buddies.js";
 import {
@@ -15,6 +15,8 @@ import {
   memberNow,
   waitingJobs,
 } from "../lib/buddyTeam.js";
+import { FILES_ONLY, PHOTOS_ONLY, saidText } from "../lib/composerChips.js";
+import { addToDraft, returnDraft, takeDraft, useDraft } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
@@ -38,9 +40,6 @@ import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { WaitingJob } from "./WaitingJob.js";
 
-/** What a message with only photos says, as a buddy chat words it. */
-const PHOTOS_ONLY = "Look at these photos.";
-
 /**
  * A group's chat: floating circular top bar with horizontal overlapping member avatars in the center capsule,
  * an active pulse strip when members are working or need you (never "Free"), and a floating rounded composer.
@@ -52,14 +51,15 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const palette = usePalette();
   const chatText = useChatText();
   const insets = useSafeAreaInsets();
-  const [draft, setDraft] = useState("");
+  const draftKey = `group:${groupId}`;
+  const [draft, setDraft] = useDraft(draftKey);
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
   const [menu, setMenu] = useState(false);
   const [error, setError] = useState<string>();
   const [topHeight, setTopHeight] = useState(0);
   const [dockHeight, setDockHeight] = useState(0);
-  const drafts = usePhotoDrafts(setError);
+  const drafts = usePhotoDrafts(setError, draftKey);
   const clipboardImage = useClipboardImage(focused);
   const projection = snapshot.projection;
   const entry = groupRows(projection).find((row) => row.group.groupId === groupId);
@@ -89,10 +89,14 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const canSend = online && !paused && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
 
   const send = async () => {
-    const text = draft.trim() || (hasPhotos ? PHOTOS_ONLY : "");
-    if (!text) return;
+    if (!draft.trim() && !hasPhotos) return;
     setSending(true);
     setError(undefined);
+    // The box empties now, so what is typed while this goes out stays for the next message.
+    const taken = takeDraft(draftKey);
+    const paths = taken.photos.flatMap((photo) => (photo.path ? [photo.path] : []));
+    const text = withAttachedFiles(paths, saidText(taken.text, taken.photos));
+    const uploads = attachmentUploads(taken.photos);
     const outcome = await sendCommand(
       link,
       {
@@ -100,15 +104,13 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
         messageId: newId(),
         text,
         groupId,
-        ...(hasPhotos ? { attachments: attachmentUploads(drafts.photos) } : {}),
+        ...(uploads.length > 0 ? { attachments: uploads } : {}),
       },
       "The message did not reach the group.",
     );
     setSending(false);
-    if (outcome.ok) {
-      setDraft("");
-      drafts.clear();
-    } else {
+    if (!outcome.ok) {
+      returnDraft(draftKey, taken);
       setError(outcome.error);
     }
   };
@@ -293,6 +295,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
             draft={draft}
             online={online}
             onDraftSent={() => setDraft("")}
+            onDraftBack={(text) => addToDraft(draftKey, text)}
             onError={setError}
           />
         ) : null}
@@ -316,7 +319,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           <View style={local.row}>
             <IconButton
               icon="attach"
-              label="Attach photos"
+              label="Add photos or files"
               variant="plain"
               busy={drafts.attaching}
               disabled={!online || drafts.room === 0}
@@ -333,7 +336,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
                 paused
                   ? `${group.name} is paused`
                   : hasPhotos
-                    ? "Say what to do with the photos"
+                    ? "Say what to do with them"
                     : members.length > 1
                       ? `Message ${group.name}, @ a member, or @all`
                       : `Message ${group.name}`
@@ -451,13 +454,13 @@ function Line({ line, older }: { line: GroupChatLine; older: GroupChatLine | und
   const stamp = !older || Date.parse(line.at) - Date.parse(older.at) > TIME_GAP ? listTime(line.at) : undefined;
   if (line.kind === "you") {
     const { text, paths } = splitAttachedFiles(line.text);
-    const shown = text === PHOTOS_ONLY && paths.length > 0 ? "" : text;
+    const shown = (text === PHOTOS_ONLY || text === FILES_ONLY) && paths.length > 0 ? "" : text;
     return (
       <View style={local.entry}>
         {stamp ? <Text style={[local.stamp, { color: palette.muted }]}>{stamp}</Text> : null}
         <View style={local.you}>
           {shown ? (
-            <View style={[local.pill, { backgroundColor: palette.overlay }]}>
+            <View style={[local.pill, { backgroundColor: palette.raised }]}>
               <Text selectable style={[chatText, { color: palette.text }]}>
                 {shown}
               </Text>
@@ -598,7 +601,7 @@ const local = StyleSheet.create({
   empty: { flexGrow: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl },
   emptyFaces: { flexDirection: "row", alignItems: "center", gap: space.md },
   emptyRequests: { alignSelf: "stretch" },
-  emptyName: { ...type.headline, fontWeight: "700" },
+  emptyName: { ...type.headline, fontWeight: "600" },
   emptyText: { ...type.footnote, textAlign: "center", maxWidth: 300 },
   dock: {
     position: "absolute",

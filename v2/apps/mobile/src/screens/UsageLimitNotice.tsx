@@ -2,7 +2,7 @@ import type { ThreadProjection } from "@zli-v2/contracts";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useMachine } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { CONTINUE_MESSAGE, type UsageLimit, usageLimitCopy } from "../lib/usageLimit.js";
 import { newId } from "../platform.js";
@@ -34,6 +34,8 @@ export function UsageLimitNotice({
   onError: (message: string | undefined) => void;
 }) {
   const link = useLink();
+  // Another machine takes messages from a phone, but not when to resume.
+  const elsewhere = useMachine() !== undefined;
   const palette = usePalette();
   const [busy, setBusy] = useState(false);
   const now = useMinuteClock(Boolean(limit.resetsAt));
@@ -48,22 +50,24 @@ export function UsageLimitNotice({
   };
 
   const button =
-    action === "resume"
-      ? {
-          label: "Resume at reset",
-          command: { type: "thread.limit.resume", threadId: thread.threadId, autoResume: true },
-        }
-      : action === "cancel"
+    elsewhere && action !== "continue"
+      ? undefined
+      : action === "resume"
         ? {
-            label: "Cancel auto-resume",
-            command: { type: "thread.limit.resume", threadId: thread.threadId, autoResume: false },
+            label: "Resume at reset",
+            command: { type: "thread.limit.resume", threadId: thread.threadId, autoResume: true },
           }
-        : action === "continue"
+        : action === "cancel"
           ? {
-              label: "Continue",
-              command: { type: "thread.queue", threadId: thread.threadId, queueId: newId(), text: CONTINUE_MESSAGE },
+              label: "Cancel auto-resume",
+              command: { type: "thread.limit.resume", threadId: thread.threadId, autoResume: false },
             }
-          : undefined;
+          : action === "continue"
+            ? {
+                label: "Continue",
+                command: { type: "thread.queue", threadId: thread.threadId, queueId: newId(), text: CONTINUE_MESSAGE },
+              }
+            : undefined;
 
   return (
     <Card edge={palette.tones.amber.ink}>

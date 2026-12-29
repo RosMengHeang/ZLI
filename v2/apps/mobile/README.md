@@ -1,8 +1,27 @@
 # ZLI Remote
 
 The phone app for ZLI. It pairs with the ZLI desktop app and lets you
-follow agents, answer their approvals and questions, send them messages, start new ones, and use a
-shell in a worktree.
+follow agents, answer their approvals and questions, send them messages, start new ones, follow the
+chats on the desktop's other machines, and use a shell in a worktree.
+
+The Chats list groups chats by what they need: Needs you, Working, then Done, which folds behind a
+count until you open it. A chat goes by the name you gave it, else the title ZLI made, else its
+first message, with its agent's current step on a second line. A swipe or a long press shows its
+actions. A chat stopped at a usage limit is under Needs you until its agent runs again or another
+agent takes the chat over, or under **Resumes later** when the desktop will resume it by itself.
+Terminals, and the chats on each of the desktop's other machines, sit under their own headings. A
+chat on another machine opens through the desktop and allows the commands that machine accepts:
+messages, answers, and stop.
+
+With a message typed, the + button also offers **Send to several agents**: the message runs in two
+to four agents at once, each in its own worktree, like the desktop's Best of N. One line under the
+chat shows each run's agent and how it did, and opens Compare: a column per run with time, cost,
+tokens, files, lines and checks, the best of each in bold, and the reviewer's verdict when the
+desktop has one. Tap a column to read that run's answer, open its diff or chat, stop it, or **Keep**
+it, which deletes the rest after naming the branches that go. Previews, running the same check in
+every run, and starting the reviewer stay on the desktop. New chat can also start with **No
+project**: the agent then works in a folder ZLI keeps on the desktop, away from your code, which
+needs a desktop that offers it.
 
 The phone never talks to the runtime directly. It connects to the desktop's Phone access gateway,
 which is off until you turn it on, over a channel encrypted with keys that stay on the two devices.
@@ -60,7 +79,8 @@ try it.
 
 Set `EXPO_PUBLIC_ZLI_DEMO=1` to run the app against a demo desktop inside it
 (`src/lib/demoDesktop.ts`) instead of a paired one. It shows the sample agents and accepts every
-command. The flag is read at build time, so never set it for a build people install.
+command. `EXPO_PUBLIC_ZLI_DEMO=states` fills Chats with a chat in every state, on the desktop, another
+computer and in the cloud (`src/lib/demoStates.ts`). The flag is read at build time, so never set it for a build people install.
 
 ## Builds and updates
 
@@ -78,7 +98,7 @@ counts up from there. Settings → About shows the new number once the phone has
 
 `eas update` sends new JavaScript and images to installed builds on that channel. The app looks for an
 update each time it comes to the screen and switches to it the next time it leaves the screen
-(`src/useAppUpdates.ts`). An update only reaches builds with the same native code: a new native module,
+(`src/useAppUpdates.ts`). Settings → About has a button that checks, downloads and restarts at once. An update only reaches builds with the same native code: a new native module,
 a changed plugin or permission in `app.json`, or a new app icon needs a new build, which people
 install over the old one.
 
@@ -164,6 +184,10 @@ asks for approval, asks a question, finishes a turn, fails, or stops. Nothing is
 conversation already on screen, and an answered request removes its notification. Tapping one opens
 that agent.
 
+Chats on the desktop's other computers and sandboxes alert the same way, with the machine's name, while
+"Chats on other computers" is on in the desktop's Settings > Phone access. The "Tell me when" switches
+choose which alerts arrive. The phone gives them to the desktop, so pushes follow them too.
+
 ### Push notifications
 
 While the app is not connected, or on iPhone once it leaves the screen, the desktop sends the same
@@ -235,6 +259,13 @@ phone's own X25519 key, and the device credential the desktop issued.
   the Live Activity then says to open the app, and a button press reconnects for a few seconds to
   send the answer. If iOS has already closed the app, the press is lost and nothing says so.
 - The Android `specialUse` foreground service has to be explained in the Play Console before release.
-- Pictures and pasted text open in the chat, and Markdown is drawn. Interactive pages an agent shows are named, and open on the desktop only.
+- Markdown, pictures, videos, pasted text, and the pages an agent shows all open in the chat. Pages run in a
+  sandboxed frame with no network, as on the desktop. Videos in chats on other computers are only named.
+- A video is read from the desktop in parts and kept in the cache folder while the app runs. Small ones load by
+  themselves; larger ones wait for a tap, and very large ones stay on the desktop.
+- Site icons come from Google's icon service, as on the desktop. The app never asks it about a local or
+  private address.
+- Videos and their files use native modules (`expo-video`, `expo-file-system`), so they need a new build of the
+  app, not only an update.
 - The terminal shows recent output as text and sends typed lines and a few keys. Full-screen
   programs such as editors do not render on the phone.
