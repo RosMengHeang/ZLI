@@ -1,7 +1,7 @@
 import type { BuddyProjection, RuntimeProjection, TaskProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { CHECK_ORDER, checkedMove, firstMove, jobBrief, jobProof } from "./untilDone.js";
+import { CHECK_ORDER, checkedMove, firstMove, jobProof, stoppedJobBrief } from "./untilDone.js";
 import type { WorkRecord } from "./workRecord.js";
 
 const record = (extra: Partial<WorkRecord> = {}): WorkRecord => ({
@@ -141,10 +141,10 @@ describe("checkedMove", () => {
   });
 });
 
-describe("jobBrief", () => {
+describe("stoppedJobBrief", () => {
   const reader = { buddyId: "p", name: "Pip", memory: [], pendingMemory: [] } as unknown as BuddyProjection;
   const brief = (task: TaskProjection, messages: object[] = []) =>
-    jobBrief(
+    stoppedJobBrief(
       {
         threads: [{ threadId: "c1", worktreeId: "w1", status: "idle", provider: "codex" }],
         worktrees: [],

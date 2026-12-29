@@ -15,6 +15,7 @@ import {
   isWorktreeSetupBlocking,
   jobAccess,
   jobSpend,
+  KEEP_GOING,
   MAX_ACTIVE_JOBS,
   MAX_GOAL_ROUNDS,
   overBudget,
@@ -26,7 +27,10 @@ import {
   type RuntimeEvent,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
+  redactSecrets,
+  runsUntilDone,
   type TaskProjection,
+  type TaskProof,
   type TaskResult,
   taskGroup,
   taskSpend,
@@ -52,6 +56,7 @@ import {
 } from "./autopick.js";
 import {
   answerText,
+  continueText,
   handbackText,
   handoffGoal,
   jobBrief,
@@ -64,8 +69,11 @@ import {
 import type { BuddyHomes } from "./homes.js";
 import { Lanes } from "./lanes.js";
 import { lessonFromAnswer, lessonFromRevision } from "./lessons.js";
+import { type Decision, parseDecision } from "./manageBrief.js";
 import { stableId } from "./stableId.js";
 import type { TeamGit } from "./teamGit.js";
+import { BIG_STEP_ANSWERS, checkedMove, firstMove, jobProof, type Move, stoppedJobBrief } from "./untilDone.js";
+import { type WorkRecord, workRecord } from "./workRecord.js";
 
 export type TaskReactorOptions = {
   git?: TeamGit;
@@ -81,6 +89,16 @@ export type TaskReactorOptions = {
   checkEveryMs?: number;
   /** Where web jobs run: each buddy's home. Without it, web jobs fail. */
   homes?: BuddyHomes;
+  /**
+   * A buddy's words on how a stopped job goes on. "limit" says it was asked often enough today, nothing that it gave
+   * none. Without this, a job that stops early gets one reminder and ends with what it has.
+   */
+  decide?: (
+    state: RuntimeProjection,
+    reader: BuddyProjection,
+    ask: { key: string; text: string },
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
   /** Whether a chat's ended turn is still having its files saved, and when that is over. */
   changes?: Pick<ProviderReactor, "savingChanges" | "onChangesSaved">;
 };
@@ -92,6 +110,9 @@ const TURN_LIMIT_MS = 90 * 60_000;
 
 /** A chat in these states has no turn going. */
 const ENDED_TURN: ReadonlySet<string> = new Set(["idle", "failed", "stopped"]);
+
+/** One look at a stopped job by a buddy, for the step the job was on. */
+type Reading = { step: string; over: boolean; decision?: Decision | undefined };
 
 function isRunning(task: TaskProjection): boolean {
   return task.status === "working" || task.status === "needs_you";
@@ -154,6 +175,10 @@ export class TaskReactor {
   private readonly reactions: RuntimeEventEnvelope[] = [];
   /** Each buddy's jobs in order, the buddies side by side: one slow start holds up nobody else. */
   private readonly lanes: Lanes;
+  /** The stopped jobs a buddy reads, by job. They run outside the lanes, since one can take minutes. */
+  private readonly readings = new Map<string, Reading>();
+  private readonly reads = new Set<Promise<void>>();
+  private readonly closing = new AbortController();
   /** Chats with a turn going. */
   private readonly working = new Set<string>();
   private readonly now: () => Date;
@@ -179,15 +204,17 @@ export class TaskReactor {
   }
 
   stop(): void {
+    this.closing.abort();
     this.unsubscribe();
     this.unsubscribeSaved?.();
     clearInterval(this.timer);
   }
 
   async waitForIdle(): Promise<void> {
-    while (this.running || this.lanes.busy) {
+    while (this.running || this.lanes.busy || this.reads.size > 0) {
       await this.running;
       await this.lanes.idle();
+      await Promise.all(this.reads);
     }
   }
 
@@ -750,7 +777,9 @@ export class TaskReactor {
       return;
     }
     if (!answered || this.helping(state, thread.threadId)) return;
-    if (task.finished) {
+    if (this.options.decide && runsUntilDone(task)) {
+      if (await this.keepGoing(state, task, thread.threadId, this.options.decide)) return;
+    } else if (task.finished) {
       const failedCheck = task.finished.checks?.find((check) => !check.passed);
       if (failedCheck && teamOf(state, task)) {
         await this.fail(task, firstSentence(`Check failed: ${failedCheck.command}`, 200));
@@ -862,6 +891,127 @@ export class TaskReactor {
     return now - since <= SAVE_LIMIT_MS;
   }
 
+  /**
+   * Takes a stopped job on until its work is proven or it needs the person. False when it should get the reminder:
+   * nobody could say what is next, and it never called itself finished.
+   */
+  private async keepGoing(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    threadId: string,
+    decide: NonNullable<TaskReactorOptions["decide"]>,
+  ): Promise<boolean> {
+    if (state.buddySettings?.paused) return true;
+    const last = (state.turns ?? []).findLast((entry) => entry.threadId === threadId);
+    const turn = last?.turnId ?? "";
+    const home = isBuddyHome(state.projects.find((entry) => entry.projectId === task.projectId));
+    const record = await this.recordOf(state, task);
+    const first = firstMove(task, record, home);
+    if (first.kind === "next") return this.make(state, task, first, { turn, record, home });
+
+    const answered = task.questions.filter((question) => question.answer !== undefined).length;
+    const step = [
+      threadId,
+      turn,
+      task.revisions.length,
+      answered,
+      task.tries?.length ?? 0,
+      Boolean(task.finished),
+    ].join();
+    const reading = this.readings.get(task.taskId);
+    if (reading?.step !== step) {
+      this.read(state, task, record, step, decide);
+      return true;
+    }
+    if (!reading.over) return true;
+    if (!reading.decision && !task.finished && !task.nudged) return false;
+    return this.make(state, task, checkedMove(task, reading.decision, record, home), { turn, record, home });
+  }
+
+  /** Asks the Primary, or the job's own buddy without one, how the job goes on. Its answer starts another pass. */
+  private read(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    record: WorkRecord,
+    step: string,
+    decide: NonNullable<TaskReactorOptions["decide"]>,
+  ): void {
+    const reading: Reading = { step, over: false };
+    this.readings.set(task.taskId, reading);
+    const { signal } = this.closing;
+    const ask = async () => {
+      const primary = state.buddies?.find((buddy) => buddy.role === "primary" && !buddy.archived);
+      const reader = primary ?? findBuddy(state, task.buddyId);
+      if (!reader) return;
+      const text = stoppedJobBrief(state, reader, task, record);
+      for (const attempt of [1, 2]) {
+        // Each start of ZLI asks anew: the chat it asked in before may have ended without an answer.
+        const key = `job-read:${task.taskId}:${step}:${attempt}:${Date.now()}`;
+        const said = await decide(state, reader, { key, text }, signal);
+        if (said === "limit" || signal.aborted) return;
+        reading.decision = said ? parseDecision(said) : undefined;
+        if (reading.decision) return;
+      }
+    };
+    const stopped = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    const job = Promise.race([ask(), stopped])
+      .catch((error) => this.options.onError?.(error))
+      .finally(() => {
+        reading.over = true;
+        this.reads.delete(job);
+        if (!signal.aborted) this.schedule();
+      });
+    this.reads.add(job);
+  }
+
+  private async make(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    move: Move,
+    { turn, record, home }: { turn: string; record: WorkRecord; home: boolean },
+  ): Promise<true> {
+    this.readings.delete(task.taskId);
+    const key = `${task.revisions.length}:${task.questions.length}:${task.tries?.length ?? 0}:${turn}`;
+    if (move.kind === "next") {
+      // Noted after it is sent. A crash in between sends it again under the same id, which ZLI takes only once.
+      await this.followUp(state, task, continueText(move.text), `buddy:${task.taskId}:go:${key}`);
+      await this.dispatch(
+        { type: "task.continue", taskId: task.taskId, note: move.text.slice(0, 2_000) },
+        `task:${task.taskId}:go:${key}`,
+      );
+    } else if (move.kind === "ask")
+      await this.dispatch(
+        {
+          type: "task.question.ask",
+          taskId: task.taskId,
+          questionId: stableId(`task-ask:${task.taskId}:${key}`),
+          text: redactSecrets(move.text).text,
+          ...(move.options ? { options: move.options } : {}),
+        },
+        `task:${task.taskId}:ask:${key}`,
+      );
+    else if (move.kind === "stuck")
+      await this.setStatus(task, "needs_you", { kind: "stuck", text: move.text.slice(0, 300) });
+    else {
+      const summary = task.finished?.summary ?? move.text;
+      const screenshots = task.finished?.screenshots ?? [];
+      const proof = jobProof({ finished: { summary, screenshots } }, record, home);
+      await this.recordResult(state, task, summary, screenshots, proof);
+    }
+    return true;
+  }
+
+  /** What ZLI recorded of the job's work, across the chats it ran in and their helpers. */
+  private async recordOf(state: RuntimeProjection, task: TaskProjection): Promise<WorkRecord> {
+    const own = new Set<string>(taskThreadIds(state, task));
+    for (const thread of state.threads) if (thread.startedBy && own.has(thread.startedBy)) own.add(thread.threadId);
+    const { activities } = await this.engine.threadSteps([...own]);
+    return workRecord(
+      activities,
+      (state.checkpoints ?? []).filter((checkpoint) => own.has(checkpoint.threadId)),
+    );
+  }
+
   /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */
   private async ranChecks(state: RuntimeProjection, task: TaskProjection) {
     // Asked for, not read from the state: it leaves out the steps of chats that went quiet, like a failed attempt's.
@@ -878,6 +1028,7 @@ export class TaskReactor {
     task: TaskProjection,
     summary: string,
     screenshots: readonly string[],
+    proof?: TaskProof,
   ): Promise<void> {
     const checkpoints = (state.checkpoints ?? []).filter((checkpoint) => checkpoint.threadId === task.threadId);
     const paths = new Set<string>();
@@ -927,6 +1078,7 @@ export class TaskReactor {
         taskId: task.taskId,
         result: {
           summary: summary.slice(0, 2_000) || "Finished.",
+          ...(proof ? { proof } : {}),
           ...(task.finished?.checks ? { checks: task.finished.checks } : {}),
           ...(task.finished?.remaining ? { remaining: task.finished.remaining } : {}),
           ...(ran.length > 0 ? { ran: ran.map(({ command, passed }) => ({ command, passed })) } : {}),
@@ -1050,14 +1202,16 @@ export class TaskReactor {
             `buddy:${task.taskId}:answer:${event.questionId}`,
           );
         // The person's own answer is kept, so the buddy does not ask the same thing on its next job.
-        if (question) await this.learn(task, lessonFromAnswer(task, question.text, event.answer), event.questionId);
+        // A yes to one step is no standing permission.
+        if (question && question.options?.[0] !== BIG_STEP_ANSWERS[0])
+          await this.learn(task, lessonFromAnswer(task, question.text, event.answer), event.questionId);
         return;
       }
       case "task.revised":
         if (task.threadId)
           await this.followUp(state, task, reviseText(event.note), `buddy:${task.taskId}:revise:${envelope.sequence}`);
         // A change the person asked for is kept at once. A reviewer's notes wait for the daily look-back.
-        if (!isReviewNote(event.note))
+        if (!isReviewNote(event.note) && event.note !== KEEP_GOING)
           await this.learn(task, lessonFromRevision(task, event.note), `revise:${envelope.sequence}`);
         return;
       case "task.result.recorded":

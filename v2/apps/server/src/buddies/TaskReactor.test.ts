@@ -1105,3 +1105,264 @@ describe("budgetReserved", () => {
     expect(budgetReserved(cheap, buddy, 2, now)).toBe(true);
   });
 });
+
+describe("a job that runs until it is done", () => {
+  const EDIT = { kind: "file-edit", files: ["src/login.ts"] };
+  const check = (passed: boolean) => ({
+    kind: "command",
+    command: "pnpm test",
+    detail: passed ? "12 passed" : "1 failed",
+    status: passed ? "completed" : "failed",
+  });
+
+  /** A job in its first turn, a reader that gives these replies in turn, and the turns its agent takes. */
+  async function start(replies: (string | undefined)[], options: Partial<TaskReactorOptions> = {}, extra: object = {}) {
+    const asked: string[] = [];
+    const made = await setup({
+      decide: async (_state, _reader, ask) => {
+        asked.push(ask.text);
+        return replies.shift();
+      },
+      ...options,
+    });
+    const { engine, projectId, settle } = made;
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "t1",
+        buddyId: "b1",
+        projectId,
+        kind: "job",
+        goal: "Fix the login",
+        origin: { kind: "buddy" },
+        ...extra,
+      },
+    } as RuntimeCommand);
+    for (const worktree of (await settle()).worktrees)
+      await send(engine, {
+        type: "worktree.status",
+        worktreeId: worktree.worktreeId,
+        status: "ready",
+      } as RuntimeCommand);
+    const job = async () => (await settle()).tasks?.find((entry) => entry.taskId === "t1");
+    const threadId = async () => (await job())?.threadId as string;
+    const sent: string[] = [];
+    /** The agent takes what waits for it. */
+    const take = async () => {
+      const chat = await threadId();
+      for (const { threadId: to, queueId } of (await engine.projection()).queuedMessages ?? [])
+        if (to === chat) await send(engine, { type: "thread.queue.remove", threadId: chat, queueId } as RuntimeCommand);
+    };
+    cleanup.push(
+      engine.subscribe(({ event }) => {
+        if (event.type === "thread.send.requested") sent.push(event.text);
+      }),
+    );
+    /** Takes what waits in the queue, does these steps and ends the turn. */
+    const begin = async (turn: string) => {
+      await take();
+      const chat = await threadId();
+      const status = (value: string) =>
+        send(engine, { type: "thread.status", threadId: chat, status: value, providerTurnId: turn } as RuntimeCommand);
+      await status("working");
+      return async () => {
+        await status("idle");
+        return job();
+      };
+    };
+    const turn = async (id: string, steps: object[] = [], finish?: string) => {
+      const end = await begin(id);
+      const chat = await threadId();
+      for (const [index, step] of steps.entries())
+        await send(engine, {
+          type: "thread.activity",
+          activity: { activityId: `${id}-${index}`, threadId: chat, title: "step", status: "completed", ...step },
+        } as RuntimeCommand);
+      await send(engine, {
+        type: "thread.message",
+        message: { messageId: `said-${id}`, threadId: chat, role: "assistant", text: `Turn ${id} is over.` },
+      } as RuntimeCommand);
+      if (finish) await send(engine, { type: "task.finish", taskId: "t1", summary: finish });
+      return end();
+    };
+    return { ...made, asked, sent, job, turn };
+  }
+
+  it("goes on after it stopped early, and ends with what proves it", async () => {
+    const { turn, sent, asked } = await start([
+      "[[next]]Now fix the logout page too.[[/next]]",
+      "[[done]]Both pages work.[[/done]]",
+    ]);
+    const stopped = await turn("1", [EDIT]);
+    expect(stopped).toMatchObject({ status: "working", tries: [{ note: "Now fix the logout page too." }] });
+    const ended = await turn("2", [EDIT, check(true)], "Fixed login and logout.");
+    expect(sent.at(-1)).toContain("Now fix the logout page too.");
+    expect(ended).toMatchObject({
+      status: "ready",
+      result: { summary: "Fixed login and logout.", proof: "checked" },
+    });
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("Turn 1 is over.");
+  });
+
+  it("sends a failed or missing check back without asking the reader", async () => {
+    const { turn, sent, asked } = await start(["[[done]]Works.[[/done]]"]);
+    await turn("1", [EDIT, check(false)], "Fixed it.");
+    expect(sent.at(-1)).toContain("The last check failed: pnpm test");
+    await turn("2", [EDIT], "Fixed it now.");
+    expect(sent.at(-1)).toContain("Run the tests or checks");
+    expect(await turn("3", [check(true)], "Fixed and tested.")).toMatchObject({ status: "ready" });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("asks the person what only they can settle, and goes on with the answer", async () => {
+    const { engine, turn, job, sent, asked } = await start(["[[ask]]Which port?[[/ask]]", "[[done]]Done.[[/done]]"]);
+    const waits = await turn("1");
+    expect(waits).toMatchObject({
+      status: "needs_you",
+      needs: { kind: "question" },
+      questions: [{ text: "Which port?" }],
+    });
+    const questionId = waits?.questions[0]?.questionId as string;
+    await send(engine, { type: "task.question.answer", taskId: "t1", questionId, answer: "8080" });
+    expect(await job()).toMatchObject({ status: "working" });
+    expect(asked).toHaveLength(1);
+    expect(await turn("2", [], "Uses 8080.")).toMatchObject({ status: "ready", result: { proof: "unchecked" } });
+    expect(sent.at(-1)).toContain("8080");
+  });
+
+  it("asks before a big step, gives the whole step on a yes, and keeps no lesson from it", async () => {
+    const step = `Push the branch. ${"Then look at the page again. ".repeat(12)}Last word.`;
+    const { engine, turn, settle, sent } = await start([`[[next]]${step}[[/next]]`, "[[done]]Done.[[/done]]"]);
+    const waits = await turn("1");
+    expect(waits?.questions[0]).toMatchObject({ options: ["Yes, do it", "No, leave that out"] });
+    const questionId = waits?.questions[0]?.questionId as string;
+    await send(engine, { type: "task.question.answer", taskId: "t1", questionId, answer: "Yes, do it" });
+    await settle();
+    await turn("2", [], "Pushed.");
+    expect(sent.at(-1)).toContain("Last word.");
+    expect((await engine.projection()).buddies?.find((buddy) => buddy.buddyId === "b1")?.memory).toEqual([]);
+  });
+
+  it("stops after 8 tries until the person says to keep going", async () => {
+    const replies = Array.from({ length: 12 }, (_, index) => `[[next]]Write test ${index + 1}.[[/next]]`);
+    const { engine, turn, job, settle } = await start(replies);
+    for (let id = 1; id <= 8; id += 1) expect(await turn(`${id}`)).toMatchObject({ status: "working" });
+    expect(await turn("9")).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
+    expect((await job())?.needs?.text).toMatch(/^I tried 8 times/u);
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Keep going" });
+    expect(await job()).toMatchObject({ status: "working" });
+    expect((await turn("10"))?.tries).toHaveLength(1);
+    expect((await settle()).buddies?.find((buddy) => buddy.buddyId === "b1")?.memory).toEqual([]);
+  });
+
+  it("goes by what it knows when the reader cannot be asked", async () => {
+    const finished = await start(["limit"]);
+    expect(await finished.turn("1", [EDIT, check(true)], "Fixed.")).toMatchObject({
+      status: "ready",
+      result: { proof: "checked" },
+    });
+    const open = await start(["limit", "limit"]);
+    expect(await open.turn("1")).toMatchObject({ status: "working", nudged: true });
+    expect(await open.turn("2")).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
+  });
+
+  it("asks the reader once more when its first reply says nothing", async () => {
+    const { turn, asked } = await start(["Hm.", "[[done]]Done.[[/done]]"]);
+    expect(await turn("1", [], "Looked it up.")).toMatchObject({ status: "ready" });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("drops a decision that the person wrote past", async () => {
+    let answer: (reply: string) => void = () => {};
+    const asked: string[] = [];
+    const { turn, engine, reactor, job } = await start([], {
+      decide: (_state, _reader, ask) => {
+        asked.push(ask.text);
+        return asked.length === 1
+          ? new Promise((resolve) => {
+              answer = resolve;
+            })
+          : Promise.resolve("[[done]]Done.[[/done]]");
+      },
+    });
+    const first = turn("1");
+    await expect.poll(() => asked.length).toBe(1);
+    // The person writes in the job's chat, and its agent starts on that.
+    const chat = (await engine.projection()).tasks?.[0]?.threadId as string;
+    await send(engine, {
+      type: "thread.status",
+      threadId: chat,
+      status: "working",
+      providerTurnId: "2",
+    } as RuntimeCommand);
+    answer("[[next]]Delete nothing, add a test.[[/next]]");
+    await first;
+    await reactor.waitForIdle();
+    expect((await job())?.tries).toBeUndefined();
+    await send(engine, {
+      type: "thread.status",
+      threadId: chat,
+      status: "idle",
+      providerTurnId: "2",
+    } as RuntimeCommand);
+    expect(await job()).toBeDefined();
+    expect(asked).toHaveLength(2);
+  });
+
+  it("sends nothing while buddies are paused, and goes on after", async () => {
+    const { engine, turn, job, asked } = await start(["[[next]]Add a test.[[/next]]"]);
+    await send(engine, { type: "buddies.pause" });
+    expect(await turn("1")).toMatchObject({ status: "working" });
+    expect(asked).toEqual([]);
+    await send(engine, { type: "buddies.resume" });
+    expect((await job())?.tries).toHaveLength(1);
+  });
+
+  it("sends a step once when ZLI closed before it was noted", async () => {
+    const { engine, reactor, turn, job, sent } = await start(["[[next]]Add a test.[[/next]]"]);
+    const dispatch = engine.dispatchPromise.bind(engine);
+    engine.dispatchPromise = (request) =>
+      request.command.type === "task.continue" ? Promise.reject(new Error("closed")) : dispatch(request);
+    await turn("1");
+    reactor.stop();
+    engine.dispatchPromise = dispatch;
+    const again = new TaskReactor(engine, {
+      providers: async () => providers,
+      decide: async () => "[[done]]Done.[[/done]]",
+    });
+    cleanup.push(() => again.stop());
+    await turn("2", [], "Added it.");
+    await again.waitForIdle();
+    expect(await job()).toMatchObject({ status: "ready" });
+    expect(sent.filter((text) => text.includes("Add a test."))).toHaveLength(1);
+  });
+
+  it("does not hold up another job while a reader thinks", async () => {
+    const asked: string[] = [];
+    const { engine, projectId, turn } = await start([], {
+      decide: (_state, _reader, ask) => {
+        asked.push(ask.key);
+        return new Promise(() => {});
+      },
+    });
+    void turn("1");
+    await expect.poll(() => asked.length).toBe(1);
+    await send(engine, {
+      type: "task.assign",
+      task: { taskId: "t2", buddyId: "b1", projectId, kind: "job", goal: "Other", origin: { kind: "chat" } },
+    });
+    await expect
+      .poll(async () => (await engine.projection()).tasks?.find((task) => task.taskId === "t2")?.status)
+      .toBe("preparing");
+  });
+
+  it("keeps the one reminder for routines and hand-offs", async () => {
+    for (const extra of [{ origin: { kind: "handoff" } }, { origin: { kind: "routine" } }]) {
+      const { turn, asked } = await start(["[[next]]More.[[/next]]"], {}, extra);
+      expect(await turn("1")).toMatchObject({ nudged: true });
+      expect(await turn("2")).toMatchObject({ status: "ready" });
+      expect(asked).toEqual([]);
+    }
+  });
+});

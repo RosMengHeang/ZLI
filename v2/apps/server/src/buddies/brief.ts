@@ -5,6 +5,7 @@ import {
   type HandoffAction,
   isBuddyHome,
   isTeam,
+  KEEP_GOING,
   type ProjectProjection,
   playbooksFor,
   type RuntimeProjection,
@@ -283,15 +284,22 @@ export function nudgeText(): string {
 }
 
 export function reviseText(note: string): string {
+  if (note === KEEP_GOING)
+    return "The person says to keep going. Carry on until all of the job is done, then call task_done.";
   return `Change request from the person: ${note}\nMake the change, then call task_done again with an updated summary.`;
 }
 
 export function answerText(question: string, answer: string): string {
-  return `The person answered your question "${question.slice(0, 200)}": ${answer}`;
+  return `The person answered your question "${question}": ${answer}`;
 }
 
 export function reviewNotesText(reviewer: string, notes: readonly string[]): string {
   return `${reviewer} checked your work and has notes:\n${notes.map((note) => `- ${note}`).join("\n")}\nFix them, then call task_done again.`;
+}
+
+/** What ZLI sends a job that stopped before it was done. */
+export function continueText(text: string): string {
+  return `${text}\nWhen all of the job is done, call task_done with a summary.`;
 }
 
 export function stepUpText(previous: TaskProjection): string {

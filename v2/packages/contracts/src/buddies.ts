@@ -117,6 +117,8 @@ export const MAX_PLAYBOOKS = 24;
 export const MAX_PLAYBOOK_STEPS = 12;
 /** How often ZLI sends a job on by itself before the person has their say. */
 export const MAX_TRIES = 8;
+/** What the button on a job that stopped for the person sends it. */
+export const KEEP_GOING = "Keep going";
 export const MAX_TASKS_KEPT = 500;
 export const MAX_GOAL = 4_000;
 export const ROUTINE_FAILURES_BEFORE_PAUSE = 3;
@@ -1092,7 +1094,11 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.review.attach"), taskId: Id, review: TaskReview }),
   z.object({ type: z.literal("task.revise"), taskId: Id, note: z.string().trim().min(1).max(2_000) }),
   /** Internal: the job stopped before it was done and is sent on. */
-  z.object({ type: z.literal("task.continue"), taskId: Id, note: z.string().trim().min(1).max(2_000) }),
+  z.object({
+    type: z.literal("task.continue"),
+    taskId: Id,
+    note: z.string().trim().min(1).max(2_000),
+  }),
   /** Internal: the job waits for a usage limit to reset. Without a time it no longer waits. */
   z.object({ type: z.literal("task.wait"), taskId: Id, until: Time.optional() }),
   z.object({ type: z.literal("task.ship"), taskId: Id, prUrl: z.string().url().max(2_000).optional() }),
@@ -1300,7 +1306,11 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.result.recorded"), taskId: Id, result: TaskResult }),
   z.object({ type: z.literal("task.review.attached"), taskId: Id, review: TaskReview }),
   z.object({ type: z.literal("task.revised"), taskId: Id, note: z.string().min(1).max(2_000) }),
-  z.object({ type: z.literal("task.continued"), taskId: Id, note: z.string().min(1).max(2_000) }),
+  z.object({
+    type: z.literal("task.continued"),
+    taskId: Id,
+    note: z.string().min(1).max(2_000),
+  }),
   z.object({ type: z.literal("task.waiting"), taskId: Id, until: Time.optional() }),
   z.object({ type: z.literal("task.shipped"), taskId: Id, prUrl: z.string().url().max(2_000).optional() }),
   z.object({ type: z.literal("task.cancelled"), taskId: Id }),

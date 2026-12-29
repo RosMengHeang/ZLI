@@ -41,7 +41,7 @@ const LINK = /https?:\/\/[^\s)]+/u;
 const OWN_NOTES = /(?:^|[\\/])notes\.md$/iu;
 
 /** `home` is a web job, which works in the buddy's home and has nothing to test. */
-export function jobProof({ finished }: Job, record: WorkRecord, home: boolean): TaskProof {
+export function jobProof({ finished }: Pick<Job, "finished">, record: WorkRecord, home: boolean): TaskProof {
   if (!home && record.proof === "passed") return "checked";
   if (!home && record.proof !== "none-needed") return "unchecked";
   const made = record.files.some((file) => !OWN_NOTES.test(file));
@@ -105,7 +105,12 @@ function short(text: string): string {
 }
 
 /** What the reader gets before it says how a stopped job goes on. */
-export function jobBrief(state: RuntimeProjection, reader: BuddyProjection, task: Job, record: WorkRecord): string {
+export function stoppedJobBrief(
+  state: RuntimeProjection,
+  reader: BuddyProjection,
+  task: Job,
+  record: WorkRecord,
+): string {
   const project = state.projects.find((entry) => entry.projectId === task.projectId);
   const threads = new Set<string>(taskThreadIds(state, task));
   const said = (state.messages ?? [])

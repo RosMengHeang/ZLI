@@ -574,7 +574,13 @@ export async function startRuntime(options: {
     }
     return used;
   };
+  const watchJudge = new WatchJudge(engine, {
+    homes: buddyHomes,
+    providers: () => providerService.discoverProviders(),
+    usage: providerUsage,
+  });
   const taskReactor = new TaskReactor(engine, {
+    decide: (state, reader, ask, signal) => watchJudge.decide(state, reader, ask, signal),
     changes: providerReactor,
     git: new TeamGit(new GitProcess()),
     homes: buddyHomes,
@@ -609,11 +615,6 @@ export async function startRuntime(options: {
   const routineReactor = new RoutineReactor(engine, {
     onError: (error) =>
       log("warn", "buddies.routine", { message: error instanceof Error ? error.message : String(error) }),
-  });
-  const watchJudge = new WatchJudge(engine, {
-    homes: buddyHomes,
-    providers: () => providerService.discoverProviders(),
-    usage: providerUsage,
   });
   const watchReactor = new WatchReactor(engine, {
     judge: (state, primary, items, signal) => watchJudge.judge(state, primary, items, signal),

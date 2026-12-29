@@ -489,7 +489,13 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
     case "task.continue": {
       const task = requireTask(projection, command.taskId);
       if (task.status !== "working") return [];
-      return [{ type: "task.continued", taskId: task.taskId, note: command.note }];
+      return [
+        {
+          type: "task.continued",
+          taskId: task.taskId,
+          note: command.note,
+        },
+      ];
     }
     case "task.wait": {
       const task = requireTask(projection, command.taskId);
