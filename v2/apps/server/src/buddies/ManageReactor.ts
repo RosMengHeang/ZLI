@@ -29,6 +29,7 @@ import {
   MANAGE_PREFIX,
   manageBrief,
   parseDecision,
+  sameWords,
 } from "./manageBrief.js";
 import { stableId } from "./stableId.js";
 import { chatNames, finishedCaseId, plain } from "./watchEvents.js";
@@ -235,7 +236,7 @@ export class ManageReactor {
   private async next(state: RuntimeProjection, primary: BuddyProjection, turn: Turn, said: string): Promise<void> {
     const { thread } = turn;
     const text = redactSecrets(said).text;
-    if (ownMessages(state, turn).some((message) => same(message.text, signed(primary, text))))
+    if (ownMessages(state, turn).some((message) => sameWords(message.text, signed(primary, text))))
       return this.wait(state, primary, turn, `goes in circles. I would tell it again: "${plain(text)}"`);
     if (isBigStep(text))
       return this.wait(state, primary, turn, "needs your yes before I send it a message.", {
@@ -264,7 +265,7 @@ export class ManageReactor {
     const failed = record.checks.findLast((check) => !check.passed)?.command;
     if (record.proof === "missing" || record.proof === "failed") {
       const order = failed ? `The last check failed: ${failed}. Fix that and run it again.` : CHECK;
-      const asked = ownMessages(state, turn).some((message) => same(message.text, signed(primary, order)));
+      const asked = ownMessages(state, turn).some((message) => sameWords(message.text, signed(primary, order)));
       if (!asked) return this.next(state, primary, turn, order);
       const why = failed ? `its last check failed: ${plain(failed)}` : "no check ran since its last edit";
       return this.wait(state, primary, turn, `says it is finished, but ${why}. ${text}`);
@@ -392,15 +393,6 @@ function soFar(state: RuntimeProjection, thread: ThreadProjection): string | und
 
 function signed(primary: BuddyProjection, text: string): string {
   return `From ${primary.name}, not from the person:\n\n${text}`;
-}
-
-function same(left: string, right: string): boolean {
-  const flat = (text: string) =>
-    text
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, " ")
-      .trim();
-  return flat(left) === flat(right);
 }
 
 function sentence(text: string): string {

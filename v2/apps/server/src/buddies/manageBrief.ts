@@ -78,6 +78,16 @@ export function isBigStep(text: string): boolean {
   return !isEnglish(text) || BIG_STEPS.some((pattern) => pattern.test(asked) || pattern.test(words));
 }
 
+/** Whether two messages say the same, apart from case and punctuation. */
+export function sameWords(left: string, right: string): boolean {
+  const flat = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  return flat(left) === flat(right);
+}
+
 export type ManageAsk = { thread: ThreadProjection; title: string; goal?: string; record: WorkRecord };
 
 /** The chat's messages across its model switches, with who wrote each. */
@@ -157,7 +167,7 @@ export function manageBrief(
   ].join("\n");
 }
 
-function recordLines({ files, added, removed, checks, proof }: WorkRecord): string[] {
+export function recordLines({ files, added, removed, checks, proof }: WorkRecord): string[] {
   if (proof === "none-needed") return ["It changed no files."];
   const more = files.length - LISTED_FILES;
   return [
