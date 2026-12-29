@@ -203,7 +203,7 @@ describe("taskThreadIds", () => {
       ...extra,
     });
     const task = { taskId: "web", threadId: "now", worktreeId: "home" };
-    const threads = [thread("before"), thread("now"), thread("chat", { buddyChat: "b1" })];
+    const threads = [thread("before"), thread("now"), thread("chat", { buddyChat: "b1" })] as never[];
     expect(taskThreadIds({ threads, tasks: [] }, task)).toEqual(["now", "before"]);
   });
 });
