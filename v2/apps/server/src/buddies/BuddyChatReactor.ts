@@ -533,20 +533,27 @@ export class BuddyChatReactor {
   }
 
   /** The folder the buddy's chat runs in: its own home, or, without homes, a project checkout. */
-  private async place(state: RuntimeProjection, buddy: BuddyProjection, first: BuddyMessage) {
+  private async place(state: RuntimeProjection, buddy: BuddyProjection, waiting: readonly BuddyMessage[]) {
+    const key = waiting[0]?.messageId;
     if (this.options.homes) {
       const home = await this.options.homes.home(state, buddy);
-      if (!home) await this.reply(buddy, `no-home:${first.messageId}`, "I could not open my home folder.");
+      if (!home) await this.giveUp(state, buddy, waiting, `no-home:${key}`, "I could not open my home folder.");
       return home;
     }
     const last = (state.tasks ?? []).findLast((task) => task.buddyId === buddy.buddyId);
     const project = state.projects.find((entry) => entry.projectId === last?.projectId) ?? state.projects[0];
     if (!project) {
-      await this.reply(buddy, `no-project:${first.messageId}`, "Add a project in the sidebar first, then I can help.");
+      await this.giveUp(
+        state,
+        buddy,
+        waiting,
+        `no-project:${key}`,
+        "Add a project in the sidebar first, then I can help.",
+      );
       return undefined;
     }
     const checkout = await this.checkout(state, project);
-    if (!checkout) await this.reply(buddy, `no-checkout:${first.messageId}`, `I could not open ${project.name}.`);
+    if (!checkout) await this.giveUp(state, buddy, waiting, `no-checkout:${key}`, `I could not open ${project.name}.`);
     return checkout;
   }
 
@@ -560,7 +567,7 @@ export class BuddyChatReactor {
   ): Promise<string | undefined> {
     const first = waiting[0] as BuddyMessage;
     const looking = Promise.all([this.providers.get(), this.usage.get()]);
-    const checkout = await this.place(before, buddy, first);
+    const checkout = await this.place(before, buddy, waiting);
     if (!checkout) return undefined;
     const [recent, used] = await looking;
     const state = await this.engine.projection();
@@ -618,8 +625,10 @@ export class BuddyChatReactor {
         );
         return undefined;
       }
-      await this.reply(
+      await this.giveUp(
+        state,
         buddy,
+        waiting,
         `no-agent:${first.messageId}`,
         "No agent is set up to answer. Sign in to one in Settings.",
       );
@@ -645,8 +654,10 @@ export class BuddyChatReactor {
       `buddy-chat-thread:${threadId}`,
     );
     if (receipt.status === "rejected") {
-      await this.reply(
+      await this.giveUp(
+        state,
         buddy,
+        waiting,
         `start-failed:${first.messageId}`,
         `I could not start: ${receipt.error?.message ?? "the agent did not open"}.`,
       );

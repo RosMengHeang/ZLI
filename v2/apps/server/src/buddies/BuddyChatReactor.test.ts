@@ -13,6 +13,7 @@ import {
   type RuntimeCommand,
   type RuntimeProjection,
   ThreadId,
+  waitingMessages,
 } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1187,6 +1188,32 @@ describe("BuddyChatReactor edge cases", () => {
 });
 
 describe("BuddyChatReactor in a group", () => {
+  it.each([
+    ["no agent is set up", { providers: async () => [] }, "No agent is set up"],
+    ["its home does not open", { homes: { home: async () => undefined } }, "could not open my home folder"],
+  ])("says in the group, not in its own chat, when %s", async (_why, options, text) => {
+    const { engine, projectId, settle } = await setup(options as unknown as Partial<BuddyChatReactorOptions>);
+    await send(engine, {
+      type: "buddies.group.create",
+      group: { groupId: "g1", name: "Checkout", buddyIds: ["b1"], leadId: "b1", projectId },
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "buddies.team.send",
+      messageId: "gm-1",
+      text: "Start",
+      groupId: "g1",
+    } as RuntimeCommand);
+    const state = await settle();
+    expect(state.buddyMessages?.at(-1)).toMatchObject({
+      role: "buddy",
+      team: "gm-1",
+      text: expect.stringContaining(text),
+    });
+    // The group stops waiting.
+    const buddy = state.buddies?.find((entry) => entry.buddyId === "b1");
+    expect(waitingMessages(state, buddy as BuddyProjection)).toEqual([]);
+  });
+
   it("marks help a teammate gives as the group's, question and answer, so its own chat stays its own", async () => {
     const { engine, projectId, settle, answer } = await setup();
     await send(engine, {
