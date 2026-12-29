@@ -101,9 +101,11 @@ function placedNames(text: string): PlacedName[] {
   return found;
 }
 
+/** A model id start_agent takes, or undefined when this only looks like one. */
 function decoded(id: string): string | undefined {
   try {
-    return decodeURIComponent(id);
+    const model = decodeURIComponent(id);
+    return model.length <= 200 && model.trim() === model && !/\p{Cc}/u.test(model) ? model : undefined;
   } catch {
     return undefined;
   }

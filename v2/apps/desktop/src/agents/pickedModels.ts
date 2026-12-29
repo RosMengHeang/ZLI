@@ -11,7 +11,13 @@ import {
 
 import { BrowserControlError } from "../browser/BrowserControlActions.js";
 
-type Asked = { provider?: string | undefined; model?: string | undefined; account?: string | undefined };
+type Asked = {
+  provider?: string | undefined;
+  model?: string | undefined;
+  account?: string | undefined;
+  /** `model` is the id the person picked, so no other id may stand in for it. */
+  exactModel?: boolean;
+};
 type Providers = RuntimeProjection["providers"];
 type Placed = PickedModel & Required<Pick<PickedModel, "place">>;
 
@@ -63,7 +69,7 @@ export function withPersonsPick<T extends Asked>(
   }
 
   for (const [age, text] of messages.entries()) {
-    const named = pickedModels(text, providers, accounts).filter((pick) => isModel(model, pick, providers));
+    const named = forModel(pickedModels(text, providers, accounts), asked, model, providers);
     if (named.length === 0) continue;
     const picks = named.filter(isPlaced);
     // Named without a place, the model may run anywhere.
@@ -71,7 +77,7 @@ export function withPersonsPick<T extends Asked>(
     const matches = matching(picks, asked);
     if (age > 0) {
       const saysWhere = asked.provider !== undefined && (asked.account !== undefined || matches.length === 0);
-      if (saysWhere) return asked;
+      if (saysWhere) return matches.some(({ place }) => place.model === model) ? { ...asked, exactModel: true } : asked;
       throw new BrowserControlError(
         `Earlier the person picked ${texts(picks)}. If they still want that, start it again with ${howTo(picks)}. If they changed their mind, pass the provider and account they want now.`,
       );
@@ -89,6 +95,13 @@ export function withPersonsPick<T extends Asked>(
     );
   }
   return asked;
+}
+
+/** The picks a start of `model` is about. An agent can list one name under several ids, so an exact id decides first. */
+function forModel(picks: readonly PickedModel[], asked: Asked, model: string, providers: Providers): PickedModel[] {
+  const named = picks.filter((pick) => isModel(model, pick, providers));
+  const exact = named.some(({ place }) => place?.provider === asked.provider && place?.model === model);
+  return exact ? named.filter(({ place }) => !place || place.model === model) : named;
 }
 
 /** Whether `asked` is this model by its name or by the id any agent gives it. */
@@ -119,5 +132,5 @@ function filled<T extends Asked>(asked: T, { text, place }: Placed): T {
       `The person picked ${text}, but that account was removed from ZLI. Tell them to pick again.`,
       409,
     );
-  return { ...asked, provider: place.provider, model: place.model, account: place.account.id };
+  return { ...asked, provider: place.provider, model: place.model, account: place.account.id, exactModel: true };
 }

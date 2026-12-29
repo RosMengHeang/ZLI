@@ -16,9 +16,9 @@ import { accountChoices, otherAgents, ownLogin } from "../chat/agentModels.js";
 import { useComposerMenu } from "../chat/ComposerMenu.js";
 import {
   copyWithRoutes,
+  draftInBox,
   hideRoutes,
   MentionLayer,
-  revealRoutes,
   selectNameBeforeCaret,
   useModelSpans,
   useOfferedModels,
@@ -251,7 +251,7 @@ function StartChat({
             onCopy={copyWithRoutes}
             onCut={copyWithRoutes}
             onChange={(event) => {
-              setText(revealRoutes(event.target.value));
+              setText(draftInBox(event.target));
               menu.trackCaret(event);
             }}
             onSelect={menu.trackCaret}

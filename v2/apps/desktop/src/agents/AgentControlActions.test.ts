@@ -1760,6 +1760,40 @@ describe("a model the person picked with @", () => {
     expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ accountId: "acct-claude-work" });
   });
 
+  describe("when one agent lists a model through two services", () => {
+    const direct = { id: "anthropic/claude-opus-5-6", label: "Claude Opus 5.6" };
+    const routed = { id: "openrouter/anthropic/claude-opus-5-6", label: "Anthropic: Claude Opus 5.6" };
+    const picked = ({ id, label }: typeof direct) =>
+      `@${label} · OpenCode · Usual login [opencode/usual/${encodeURIComponent(id)}]`;
+    const listing = (models: unknown[], ...said: string[]) => {
+      const h = asking(...said);
+      const opencode = {
+        provider: "opencode",
+        displayName: "OpenCode",
+        status: "found",
+        path: "/bin/opencode",
+        models,
+      };
+      h.update({ ...h.state(), providers: [opencode] } as unknown as RuntimeProjection);
+      return h;
+    };
+    const exactly = ({ id }: typeof direct) => ({ provider: "opencode", model: id, account: "usual" });
+
+    it("starts each one that was picked", async () => {
+      const h = listing([direct, routed], `Compare ${picked(direct)} and ${picked(routed)}`);
+      for (const option of [direct, routed])
+        expect(await h.start(exactly(option))).toMatchObject({ model: option.id, accountId: "usual" });
+    });
+
+    it("never runs the other one when the picked one is no longer listed", async () => {
+      for (const said of [[picked(routed)], [picked(routed), "yes, go ahead"]]) {
+        const h = listing([direct], ...said);
+        await expect(h.start(exactly(routed))).rejects.toThrow("does not list it now");
+        expect(h.sent.filter((command) => command.type !== "accounts.list")).toEqual([]);
+      }
+    });
+  });
+
   it("leaves other models alone, and a model named without a place", async () => {
     expect(await asking(pick).start({ model: "Claude Sonnet 5" })).toMatchObject({ provider: "claude-code" });
     const free = asking(`Get @${OPUS} to review`);

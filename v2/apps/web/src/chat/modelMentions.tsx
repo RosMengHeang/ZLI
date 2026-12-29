@@ -126,18 +126,27 @@ export function matchModels(query: string, models: readonly ModelMention[], limi
     .slice(0, limit);
 }
 
-function replaceRoutes(text: string, spans: readonly MentionSpan[], swap: (route: string) => string): string {
+function replaceRoutes(
+  text: string,
+  spans: readonly MentionSpan[],
+  swap: (route: string, name: string) => string,
+): string {
   let shown = "";
   let last = 0;
-  for (const { end, route } of spans) {
-    shown += text.slice(last, end - route.length) + swap(route);
+  for (const { start, end, route } of spans) {
+    const nameEnd = end - route.length;
+    shown += text.slice(last, nameEnd) + swap(route, text.slice(start, nameEnd));
     last = end;
   }
   return shown + text.slice(last);
 }
 
-/** Every route the message box has hidden in this window. A hidden route is its index here, so undo can restore it. */
-const hiddenRoutes: string[] = [];
+/**
+ * Every route the message box has hidden in this window, with the name it was picked for. A hidden route is its index
+ * here, so undo can restore it, and it counts only behind that name: "@Claude Opus" edited to "@Claude Sonnet" must not
+ * keep starting Opus.
+ */
+const hiddenRoutes: { name: string; route: string }[] = [];
 const HIDDEN_ROUTE = /[\ufe00-\ufe0f]{4,}/gu;
 
 /**
@@ -145,23 +154,36 @@ const HIDDEN_ROUTE = /[\ufe00-\ufe0f]{4,}/gu;
  * passes as part of the letter before them. The length stays the same, so a position in one is a position in the other.
  */
 export function hideRoutes(draft: string, spans: readonly MentionSpan[]): string {
-  return replaceRoutes(draft, spans, (route) => {
+  return replaceRoutes(draft, spans, (route, name) => {
     if (!route) return "";
-    let index = hiddenRoutes.indexOf(route);
-    if (index === -1) index = hiddenRoutes.push(route) - 1;
+    let index = hiddenRoutes.findIndex((hidden) => hidden.route === route && hidden.name === name);
+    if (index === -1) index = hiddenRoutes.push({ name, route }) - 1;
     return Array.from(index.toString(16).padStart(route.length, "0"), (digit) =>
       String.fromCharCode(0xfe00 + Number.parseInt(digit, 16)),
     ).join("");
   });
 }
 
+function routeBehind(run: string, before: string): string {
+  const index = Array.from(run, (char) => (char.charCodeAt(0) - 0xfe00).toString(16)).join("");
+  const hidden = hiddenRoutes[Number.parseInt(index, 16)];
+  return hidden?.route.length === run.length && before.endsWith(hidden.name) ? hidden.route : "";
+}
+
 /** The draft behind the message box's text. */
 export function revealRoutes(shown: string): string {
-  return shown.replace(HIDDEN_ROUTE, (run) => {
-    const index = Array.from(run, (char) => (char.charCodeAt(0) - 0xfe00).toString(16)).join("");
-    const route = hiddenRoutes[Number.parseInt(index, 16)];
-    return route?.length === run.length ? route : "";
-  });
+  return shown.replace(HIDDEN_ROUTE, (run, at: number) => routeBehind(run, shown.slice(0, at)));
+}
+
+/**
+ * The draft after the person changed the box. The route of an edited name is taken out of the box here, because a new
+ * value from React would send the caret to the end while they type.
+ */
+export function draftInBox(box: HTMLTextAreaElement): string {
+  const { value } = box;
+  for (const { 0: run, index } of [...value.matchAll(HIDDEN_ROUTE)].reverse())
+    if (!routeBehind(run, value.slice(0, index))) box.setRangeText("", index, index + run.length, "preserve");
+  return revealRoutes(box.value);
 }
 
 /** Copy and Cut take the words of a hidden route, so they still mean something outside this box. */

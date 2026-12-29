@@ -586,6 +586,21 @@ describe("chips in the message box", () => {
     expect(revealRoutes(box().value)).toBe("Ask @Claude Opus 5.5 · Droid · Work [droid/acct-work/opus] ");
   });
 
+  it("forgets where a picked model runs when its name is edited, and leaves the caret there", async () => {
+    await renderComposer(vi.fn(async () => true));
+    await type("Ask @Claude Opus 5.6 · Droid · Work [droid/acct-work/opus] to check");
+    const field = box();
+    const shown = field.value;
+    expect(shown).not.toContain("Droid");
+    const at = shown.indexOf("Opus");
+    await act(async () => {
+      field.setRangeText("S", at, at + "Opus".length, "end");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(field.value).toBe("Ask @Claude S 5.6 to check");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([at + 1, at + 1]);
+  });
+
   it("asks which agent and account when a picked model has several, and lets the person skip it", async () => {
     accounts = [{ id: "acct-work", provider: "droid", label: "Work", kind: "api-key" }];
     const models = [{ id: "opus", label: "Claude Opus 5.5" }];

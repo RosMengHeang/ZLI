@@ -188,6 +188,24 @@ describe("model names in messages", () => {
     expect(revealRoutes("ok \u2764\ufe0f")).toBe("ok \u2764\ufe0f");
   });
 
+  it("drops the route of a name that was edited, and keeps the others", () => {
+    const text =
+      "Ask @Claude Opus 5.6 · Claude Code [claude-code/usual/opus] and @GPT-6.3 · Codex [codex/usual/gpt-6.3] now";
+    const shown = hideRoutes(text, modelSpans(text, catalog));
+    const edited = shown.replace("Opus", "Sonnet");
+    const draft = "Ask @Claude Sonnet 5.6 and @GPT-6.3 · Codex [codex/usual/gpt-6.3] now";
+    expect(revealRoutes(edited)).toBe(draft);
+    // Undo brings the name back, and its route with it.
+    expect(revealRoutes(shown)).toBe(text);
+  });
+
+  it("leaves a tag alone when its model id is not one an agent could be given", () => {
+    for (const id of ["%20", "%0Aopus", "opus%20", "a".repeat(201), "%zz"]) {
+      const text = `Ask @Something · Droid [droid/usual/${id}]`;
+      expect(withoutRoutes(text), id).toBe(text);
+    }
+  });
+
   it("leaves where a model runs out of a title", () => {
     expect(withoutRoutes("Get @Claude Opus 5.6 · Cursor [cursor-agent/usual/claude-opus-5-6] to review")).toBe(
       "Get @Claude Opus 5.6 to review",

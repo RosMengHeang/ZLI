@@ -73,9 +73,9 @@ import "./composerChips.css";
 import { ComposerLinks } from "./LinkedText.js";
 import {
   copyWithRoutes,
+  draftInBox,
   hideRoutes,
   MentionLayer,
-  revealRoutes,
   selectNameBeforeCaret,
   useModelSpans,
   useOfferedModels,
@@ -1408,7 +1408,7 @@ export function Composer({
               ref={textareaRef}
               value={shownDraft}
               onChange={(event) => {
-                setDraft(revealRoutes(event.target.value));
+                setDraft(draftInBox(event.target));
                 menu.trackCaret(event);
               }}
               onSelect={menu.trackCaret}
