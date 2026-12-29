@@ -281,7 +281,7 @@ not cover, add it to the primitives instead of styling it locally.
   row per agent and account. The sentence shows only the model, in the box, the
   sent message, and the chat's title; resting on the name says "Runs on Droid,
   Work", and the agent still gets "@Claude Opus 5.5 · Droid · Work" with the ids
-  of both in brackets, so accounts with the same name never mix. A model with one
+  of all three in brackets, so accounts with the same name never mix. A model with one
   place to run takes it without asking. A line the
   chat does not show tells the agent which provider, model and account to start, and ZLI
   refuses a start that goes against the pick. The start

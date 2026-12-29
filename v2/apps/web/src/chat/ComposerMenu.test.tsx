@@ -540,7 +540,7 @@ describe("chips in the message box", () => {
     expect(layer()).toBeNull();
     await press("Enter");
     expect(chipLabels()).toEqual([]);
-    const only = "@Claude Opus 5.6 · Claude Code [claude-code/usual]";
+    const only = "@Claude Opus 5.6 · Claude Code [claude-code/usual/opus]";
     expect(revealRoutes(box().value)).toBe(`Get ${only} `);
     expect(layer()?.textContent?.replace(/[\ufe00-\ufe0f]/gu, "")).toBe("Get @Claude Opus 5.6 \u200b");
     expect(layer()?.querySelector(".model-mention.is-claude-code svg")).not.toBeNull();
@@ -583,7 +583,7 @@ describe("chips in the message box", () => {
     await vi.waitFor(() => expect(options()[0]).toContain("Claude Opus 5.5"));
     await press("Enter");
     expect(listbox()).toBeNull();
-    expect(revealRoutes(box().value)).toBe("Ask @Claude Opus 5.5 · Droid · Work [droid/acct-work] ");
+    expect(revealRoutes(box().value)).toBe("Ask @Claude Opus 5.5 · Droid · Work [droid/acct-work/opus] ");
   });
 
   it("asks which agent and account when a picked model has several, and lets the person skip it", async () => {
@@ -631,12 +631,12 @@ describe("chips in the message box", () => {
     await press("Enter");
     // The box shows the model only; the choice stays behind it, on hover and in what is sent.
     expect(box().value).not.toContain("Droid");
-    expect(revealRoutes(box().value)).toBe("Get @Claude Opus 5.5 · Droid · Work [droid/acct-work] ");
+    expect(revealRoutes(box().value)).toBe("Get @Claude Opus 5.5 · Droid · Work [droid/acct-work/opus] ");
     expect(listbox()).toBeNull();
     const layer = document.querySelector<HTMLElement>(".composer-mentions .model-mention");
     expect(layer?.dataset.route).toBe("Runs on Droid, Work");
     expect(layer?.textContent).not.toContain("Droid");
-    const named = "Get @Claude Opus 5.5 · Droid · Work [droid/acct-work]";
+    const named = "Get @Claude Opus 5.5 · Droid · Work [droid/acct-work/opus]";
     await type(named);
     await press("Backspace");
     expect([box().selectionStart, box().selectionEnd]).toEqual([4, named.length]);

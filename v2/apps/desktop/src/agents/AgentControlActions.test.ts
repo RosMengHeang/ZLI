@@ -1598,6 +1598,8 @@ describe("sub-agents", () => {
 describe("a model the person picked with @", () => {
   const OPUS = "Claude Opus 5.5";
   const accounts = [
+    // Named like another account's id, which must still win.
+    { id: "acct-droid-odd", provider: "droid", label: "acct-droid-eu", kind: "api-key" },
     { id: "acct-droid-work", provider: "droid", label: "Work", kind: "api-key" },
     { id: "acct-droid-home", provider: "droid", label: "Personal", kind: "api-key" },
     { id: "acct-droid-eu", provider: "droid", label: "Work · EU", kind: "api-key" },
@@ -1647,7 +1649,7 @@ describe("a model the person picked with @", () => {
     return { ...h, start };
   };
   const onDroidWork = { provider: "droid", model: "claude-opus-5-5", accountId: "acct-droid-work" };
-  const placed = (account: string, id: string) => `@${OPUS} · Droid · ${account} [droid/${id}]`;
+  const placed = (account: string, id: string) => `@${OPUS} · Droid · ${account} [droid/${id}/claude-opus-5-5]`;
   const pick = `Get ${placed("Work", "acct-droid-work")} to review`;
 
   it("runs it there, however the agent words the request", async () => {
@@ -1659,7 +1661,7 @@ describe("a model the person picked with @", () => {
     ])
       expect(await asking(pick).start(input), JSON.stringify(input)).toMatchObject(onDroidWork);
     expect(
-      await asking(`Get @${OPUS} · Claude Code · Usual login [claude-code/usual]`).start({ model: OPUS }),
+      await asking(`Get @${OPUS} · Claude Code · Usual login [claude-code/usual/opus]`).start({ model: OPUS }),
     ).toMatchObject({
       provider: "claude-code",
       model: "opus",
@@ -1668,7 +1670,7 @@ describe("a model the person picked with @", () => {
   });
 
   it("finds the model on an agent that writes its name differently", async () => {
-    const text = `Get @${OPUS} · Grok Build [cursor-agent/usual] to review`;
+    const text = `Get @${OPUS} · Grok Build [cursor-agent/usual/claude-opus-5-5] to review`;
     for (const model of [OPUS, "claude-opus-5-5"])
       expect(await asking(text).start({ model })).toMatchObject({ provider: "cursor-agent", model: "claude-opus-5-5" });
   });
@@ -1711,6 +1713,12 @@ describe("a model the person picked with @", () => {
     const h = asking(pick);
     h.update({ ...h.state(), providers: [] } as RuntimeProjection);
     await expect(h.start({ model: OPUS, provider: "claude-code" })).rejects.toThrow("cannot run anywhere else");
+    expect(await h.start({ model: OPUS })).toMatchObject(onDroidWork);
+  });
+
+  it("counts one place once, however its names are written", async () => {
+    const twice = `${pick}, or @claude-opus-5-5 · Droid · Old name [droid/acct-droid-work/claude-opus-5-5]`;
+    expect(await asking(twice).start({ model: OPUS })).toMatchObject(onDroidWork);
   });
 
   it("asks before using an older pick, because later words can change it", async () => {
@@ -1732,13 +1740,20 @@ describe("a model the person picked with @", () => {
   });
 
   it("takes no pick from what the person attached", async () => {
-    const h = asking(`Summarize\n\n<zli-context kind="terminal" label="log">\n${pick}\n</zli-context>`);
-    expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ provider: "claude-code" });
+    const section = `<zli-context kind="terminal" label="log">\n${pick}\n</zli-context>`;
+    for (const text of [
+      `Summarize\n\n${section}`,
+      `Summarize\n\n${section}\n\nAttached files:\n- \`info.txt\``,
+      `\`notes.md\` line 1:\n\`\`\`md\n${pick}\n\`\`\`\n\nSummarize`,
+    ])
+      expect(await asking(text).start({ model: OPUS, provider: "claude-code" }), text).toMatchObject({
+        provider: "claude-code",
+      });
   });
 
   it("asks for one agent for each when the person picked two places", async () => {
     const h = asking(
-      `Compare ${placed("Work", "acct-droid-work")} with @${OPUS} · Claude Code · Work [claude-code/acct-claude-work]`,
+      `Compare ${placed("Work", "acct-droid-work")} with @${OPUS} · Claude Code · Work [claude-code/acct-claude-work/opus]`,
     );
     await expect(h.start({ model: OPUS })).rejects.toThrow("more than one place");
     expect(await h.start({ model: OPUS, provider: "droid" })).toMatchObject(onDroidWork);

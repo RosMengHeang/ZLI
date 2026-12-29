@@ -42,7 +42,7 @@ export {
 
 /**
  * The logins of an agent the person can send work to. The usual login is left out while it cannot run, and it needs no
- * name when it is the only one. Logins with the same name get a number, in the order Settings lists them.
+ * name when it is the only one. Logins with the same name get a number that no other login is called by.
  */
 export function loginNames(
   entry: ProviderDiscovery,
@@ -55,9 +55,13 @@ export function loginNames(
   const usual = agentUsable(agentStatus(entry)) && !loginOff(off, entry.provider, USUAL_LOGIN_ACCOUNT_ID);
   if (saved.length === 0) return usual ? [{ id: USUAL_LOGIN_ACCOUNT_ID }] : [];
   const logins = usual ? [{ id: USUAL_LOGIN_ACCOUNT_ID, name: USUAL_LOGIN_LABEL }, ...saved] : saved;
+  const taken = new Set(logins.map((login) => login.name));
   return logins.map(({ id, name }) => {
-    const alike = logins.filter((login) => login.name === name);
-    return { id, name: alike.length > 1 ? `${name} (${alike.findIndex((login) => login.id === id) + 1})` : name };
+    if (logins.filter((login) => login.name === name).length === 1) return { id, name };
+    let number = 1;
+    while (taken.has(`${name} (${number})`)) number += 1;
+    taken.add(`${name} (${number})`);
+    return { id, name: `${name} (${number})` };
   });
 }
 

@@ -1,4 +1,4 @@
-import { splitAttachedContext } from "@zli-v2/client-runtime";
+import { authoredText } from "@zli-v2/client-runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { freemem, totalmem } from "node:os";
 
@@ -960,11 +960,11 @@ ${prompt}`
   /** Tells the agent how to start the models the person's message names. */
   private async pickNote({ text, fromThreadId }: SendIntent): Promise<string | undefined> {
     // A quote or a log the person attached can hold names nobody picked.
-    const said = splitAttachedContext(text).body;
+    const said = authoredText(text);
     if (fromThreadId || !MENTION.test(said)) return undefined;
     try {
       const [providers, accounts] = await Promise.all([
-        this.service.knownProviders(),
+        this.service.knownProviders().catch(() => undefined),
         this.options.accounts?.().catch(() => undefined),
       ]);
       return pickedModelsNote(pickedModels(said, providers, accounts));

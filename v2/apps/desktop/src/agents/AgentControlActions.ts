@@ -837,7 +837,9 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         const accounts = await savedAccounts();
         const forProvider = accounts.filter((account) => account.provider === input.provider);
         const key = requested.toLowerCase();
-        let match = forProvider.find((account) => account.id === requested || account.label.toLowerCase() === key);
+        let match =
+          forProvider.find((account) => account.id === requested) ??
+          forProvider.find((account) => account.label.toLowerCase() === key);
         if (!match) {
           const partials = forProvider.filter((account) => account.label.toLowerCase().includes(key));
           const [only] = partials;

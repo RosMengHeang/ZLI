@@ -395,26 +395,37 @@ describe("ProviderReactor", () => {
     await dispatch({ type: "thread.start", threadId, worktreeId, provider: "codex", cwd: "C:\\workspace\\picks-tree" });
     await reactor.waitForIdle();
 
-    const placed = await sends("Ask @Haiku 5.5 · Claude Code · Work [claude-code/acc-1] to review this");
+    const placed = await sends(
+      "Ask @Haiku 5.5 · Claude Code · Work [claude-code/acc-1/claude-haiku-5-5] to review this",
+    );
     expect(placed).toMatch(
-      /^Ask @Haiku 5\.5 · Claude Code · Work \[claude-code\/acc-1\] to review this\n\n\[Note from ZLI:/u,
+      /^Ask @Haiku 5\.5 · Claude Code · Work \[claude-code\/acc-1\/claude-haiku-5-5\] to review this\n\n\[Note from ZLI:/u,
     );
     expect(placed).toContain('provider "claude-code", model "claude-haiku-5-5", account "acc-1"');
-    expect(await sends("Ask @Haiku 5.5 · Claude Code · Usual login [claude-code/usual]")).toContain('account "usual"');
+    expect(await sends("Ask @Haiku 5.5 · Claude Code · Usual login [claude-code/usual/claude-haiku-5-5]")).toContain(
+      'account "usual"',
+    );
     expect(await sends("Ask @Haiku 5.5 to review this")).toContain('- @Haiku 5.5: model "Haiku 5.5"\n');
 
-    expect(await sends("Ask @Haiku 5.5 · Claude Code · Old [claude-code/gone]")).toContain("this account was removed");
+    expect(await sends("Ask @Haiku 5.5 · Claude Code · Old [claude-code/gone/claude-haiku-5-5]")).toContain(
+      "this account was removed",
+    );
 
     // Nothing the person did not pick: no note, and no wait for the list of agents.
     discovery.mockClear();
     for (const text of [
       "Mail me@example.com",
-      'Summarize\n\n<zli-context kind="terminal" label="log">\n@Haiku 5.5 · Claude Code · Work [claude-code/acc-1]\n</zli-context>',
+      'Summarize\n\n<zli-context kind="terminal" label="log">\n@Haiku 5.5 · Claude Code · Work [claude-code/acc-1/claude-haiku-5-5]\n</zli-context>',
     ])
       expect(await sends(text)).toBe(text);
     expect(discovery).not.toHaveBeenCalled();
     const other = ThreadId.parse("10000000-0000-4000-8000-000000000998");
     expect(await sends("@Haiku 5.5 is done", other)).toBe("@Haiku 5.5 is done");
+    // A pick says all it needs, even when ZLI cannot list the agents.
+    discovery.mockRejectedValueOnce(new Error("no agents"));
+    expect(await sends("Ask @Haiku 5.5 · Claude Code · Work [claude-code/acc-1/claude-haiku-5-5]")).toContain(
+      'account "acc-1"',
+    );
     discovery.mockRejectedValueOnce(new Error("no agents"));
     expect(await sends("Ask @Haiku 5.5 again")).toBe("Ask @Haiku 5.5 again");
 

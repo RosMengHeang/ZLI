@@ -22,8 +22,14 @@ export function modelNameKey(name: string): string {
 /** A login an agent can run under. `name` is absent when it is the only one, so there is nothing to tell apart. */
 export type ModelLogin = { id: string; name?: string | undefined };
 
-/** One place a model can run. `accountId` decides; `account` is only its name for the person. */
-export type ModelRoute = { provider: string; agent: string; accountId: string; account?: string | undefined };
+/** One place a model can run. `model` is the agent's own id for it, and `account` only a name for the person. */
+export type ModelRoute = {
+  provider: string;
+  model: string;
+  agent: string;
+  accountId: string;
+  account?: string | undefined;
+};
 
 /** A model a message can name as `@Label`, with a route after it when the person says where it runs. */
 export type ModelMention = {
@@ -49,32 +55,78 @@ const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
 
 /** Stands between a model's name, the agent, and the account. */
 export const ROUTE_MARK = " · ";
-const ROUTE_IDS = / \[([^[\]/]+)\/([^[\]/]+)\]$/u;
 
 /**
- * How a model reads in a message: "@Claude Opus 5.5 · Droid · Work [droid/<account id>]". Account names can repeat,
- * change, or hold any character, so the ids at the end decide where it runs. ZLI shows only the model's name.
+ * How a model reads in a message: "@Claude Opus 5.5 · Droid · Work [droid/<account id>/claude-opus-5-5]". Names can
+ * repeat, change, or hold any character, so the ids at the end decide where it runs. ZLI shows only the model's name.
  */
 export function mentionText(model: ModelMention, route?: ModelRoute | undefined): string {
   if (!route) return `@${model.label}`;
-  const words = [route.agent, route.account]
-    .filter(Boolean)
-    .join(ROUTE_MARK)
-    .replace(/[\s[\]]+/gu, " ")
-    .trim();
-  return `@${model.label}${ROUTE_MARK}${words} [${route.provider}/${route.accountId}]`;
+  const plain = (text: string) => text.replace(/[\s[\]]+/gu, " ").replace(/(^|[\s({"'])@+/gu, "$1");
+  const words = plain([route.agent, route.account].filter(Boolean).join(ROUTE_MARK)).trim();
+  const ids = [route.provider, route.accountId, encodeURIComponent(route.model)].join("/");
+  return `@${model.label.replaceAll("·", "-")}${ROUTE_MARK}${words} [${ids}]`;
 }
 
-/** A model's name with its route. The name cannot run past another "@", so an earlier mention never swallows it. */
-const PLACED = /(?<![^\s([{"'])@((?:(?![\s([{"']@)[^\n·])+?)( · [^\n[\]]+ \[([a-z][\w:.-]*)\/[\w.-]+\])/gu;
+type PlacedName = {
+  start: number;
+  end: number;
+  label: string;
+  /** Everything after the name. */
+  route: string;
+  words: string;
+  provider: ListedProviderKind;
+  accountId: string;
+  model: string;
+};
+
+/**
+ * A model's name with its route. Neither part can run past another "@", so an earlier mention never swallows a later
+ * one, and both have a limit, so a long text without a route takes no longer to read.
+ */
+const PLACED =
+  /(?<![^\s([{"'])@((?:(?![\s([{"']@)[^\n·]){1,200}?)( · ((?:(?![\s([{"']@)[^\n[\]]){1,200}) \[([a-z][\w:.-]*)\/([\w-]{1,64})\/([\w.!~*'()%-]+)\])/gu;
+
+function placedNames(text: string): PlacedName[] {
+  if (!text.includes(ROUTE_MARK)) return [];
+  const found: PlacedName[] = [];
+  for (const match of text.matchAll(PLACED)) {
+    const [whole, label = "", route = "", words = "", agent, accountId = "", id = ""] = match;
+    const provider = ListedProviderKind.safeParse(agent);
+    const model = decoded(id);
+    if (!provider.success || !model) continue;
+    const [start, end] = [match.index, match.index + whole.length];
+    found.push({ start, end, label, route, words, provider: provider.data, accountId, model });
+  }
+  return found;
+}
+
+function decoded(id: string): string | undefined {
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return undefined;
+  }
+}
 
 /** `text` with the names of its models but not where they run. */
 export function withoutRoutes(text: string): string {
-  return text.includes(ROUTE_MARK) ? text.replace(PLACED, "@$1") : text;
+  let shown = "";
+  let last = 0;
+  for (const { end, route } of placedNames(text)) {
+    shown += text.slice(last, end - route.length);
+    last = end;
+  }
+  return shown + text.slice(last);
 }
 
 /** The agent and account a route names, in words: "Droid, Work". */
-export const routeWords = (route: string) => route.replace(ROUTE_IDS, "").split(ROUTE_MARK).filter(Boolean).join(", ");
+export const routeWords = (route: string) =>
+  route
+    .replace(/ \[[^[\]]*\]$/u, "")
+    .split(ROUTE_MARK)
+    .filter(Boolean)
+    .join(", ");
 
 export const agentsOf = (model: ModelMention) => [...new Set(model.routes.map((route) => route.agent))];
 
@@ -92,17 +144,18 @@ export function buildModelCatalog(
   const byKey = new Map<string, ModelMention & { names: string[]; routes: ModelRoute[] }>();
   const found = (providers ?? []).filter((entry) => entry.status === "found");
   for (const entry of [...found].sort((a, b) => Number(b.provider === own) - Number(a.provider === own))) {
-    const routes = logins(entry).map((login) => ({
+    const places = logins(entry).map((login) => ({
       provider: entry.provider,
       agent: entry.displayName,
       accountId: login.id,
       account: login.name,
     }));
-    if (routes.length === 0) continue;
+    if (places.length === 0) continue;
     for (const option of entry.models ?? []) {
       const label = option.label.trim();
       if (!label || NOT_A_MODEL.test(label)) continue;
       const key = modelNameKey(label);
+      const routes = places.map((place) => ({ ...place, model: option.id }));
       const known = byKey.get(key);
       if (known && !known.routes.some((route) => route.provider === entry.provider)) {
         known.routes.push(...routes);
@@ -116,7 +169,7 @@ export function buildModelCatalog(
         label,
         names: [label],
         provider: entry.provider,
-        routes: [...routes],
+        routes,
         isDefault: option.isDefault === true,
       });
     }
@@ -139,21 +192,13 @@ export type MentionSpan = { start: number; end: number; model: ModelMention; rou
 /** The models `text` names. One with a route is found without the catalog, which may be old or not loaded yet. */
 export function modelSpans(text: string, catalog: ModelCatalog): MentionSpan[] {
   if (!text.includes("@")) return [];
-  const spans = Array.from(text.matchAll(PLACED), (match): MentionSpan => {
-    const [whole, label = "", route = "", provider = ""] = match;
-    const key = modelNameKey(label);
+  const spans = placedNames(text).map(({ start, end, label, route, provider, model: id }): MentionSpan => {
     const listed =
-      catalog.models.find((candidate) => candidate.names.includes(label)) ??
-      catalog.models.find((candidate) => candidate.names.some((name) => modelNameKey(name) === key));
-    return {
-      start: match.index,
-      end: match.index + whole.length,
-      // Shown as the message writes it, which another list of agents may name differently.
-      model: listed
-        ? { ...listed, label }
-        : { id: label, label, names: [label], provider, routes: [], isDefault: false },
-      route,
-    };
+      catalog.models.find((model) => model.routes.some((place) => place.provider === provider && place.model === id)) ??
+      catalog.models.find((model) => model.names.includes(label));
+    // Shown as the message writes it, which another list of agents may name differently.
+    const model = listed ? { ...listed, label } : { id, label, names: [label], provider, routes: [], isDefault: false };
+    return { start, end, model, route };
   });
   for (const match of catalog.pattern ? text.matchAll(catalog.pattern) : []) {
     const [whole, label = ""] = match;
@@ -181,30 +226,18 @@ export function pickedModels(
   accounts: readonly Account[] | undefined,
 ): PickedModel[] {
   if (!text.includes("@")) return [];
+  // By where it runs, because one place can be written in two ways once an account has a new name.
   const picks = new Map<string, PickedModel>();
-  for (const { start, end, model, route } of modelSpans(text, buildModelCatalog(providers))) {
-    const { label } = model;
-    const written = text.slice(start, end);
-    const ids = ROUTE_IDS.exec(route);
-    const provider = ListedProviderKind.safeParse(ids?.[1]);
-    const id = ids?.[2];
-    if (!provider.success || !id) {
-      picks.set(written, { text: `@${label}`, label });
-      continue;
-    }
-    const entry = providers?.find((candidate) => candidate.provider === provider.data);
-    const models = entry?.status === "found" ? (entry.models ?? []) : [];
-    const option =
-      models.find((candidate) => candidate.label.trim() === label) ??
-      models.find((candidate) => modelNameKey(candidate.label) === modelNameKey(label));
+  const placed = placedNames(text);
+  for (const { label, words, provider, accountId: id, model } of placed) {
     const usual = id === USUAL_LOGIN_ACCOUNT_ID;
-    const saved = accounts?.find((account) => account.id === id && account.provider === provider.data);
-    picks.set(written, {
-      text: written.replace(ROUTE_IDS, ""),
+    const saved = accounts?.find((account) => account.id === id && account.provider === provider);
+    picks.set(`${provider}/${id}/${model}`, {
+      text: `@${label}${ROUTE_MARK}${words}`,
       label,
       place: {
-        provider: provider.data,
-        model: option?.id ?? label,
+        provider,
+        model,
         account: {
           id,
           label: usual ? USUAL_LOGIN_LABEL : (saved?.label ?? id),
@@ -213,6 +246,9 @@ export function pickedModels(
       },
     });
   }
+  for (const { start, model } of modelSpans(text, buildModelCatalog(providers)))
+    if (!placed.some((name) => name.start === start))
+      picks.set(modelNameKey(model.label), { text: `@${model.label}`, label: model.label });
   return [...picks.values()];
 }
 

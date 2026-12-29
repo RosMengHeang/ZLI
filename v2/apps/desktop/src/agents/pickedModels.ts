@@ -1,4 +1,4 @@
-import { splitAttachedContext } from "@zli-v2/client-runtime";
+import { authoredText } from "@zli-v2/client-runtime";
 import {
   type Account,
   modelNameKey,
@@ -30,7 +30,7 @@ export function providerNamed(providers: Providers, name: unknown): unknown {
 export function personMessages(state: RuntimeProjection, threadId: string): string[] {
   return (state.messages ?? [])
     .filter((message) => message.threadId === threadId && message.role === "user")
-    .map((message) => splitAttachedContext(message.text).body)
+    .map((message) => authoredText(message.text))
     .reverse();
 }
 
@@ -63,7 +63,7 @@ export function withPersonsPick<T extends Asked>(
   }
 
   for (const [age, text] of messages.entries()) {
-    const named = pickedModels(text, providers, accounts).filter((pick) => isModel(model, pick.label, providers));
+    const named = pickedModels(text, providers, accounts).filter((pick) => isModel(model, pick, providers));
     if (named.length === 0) continue;
     const picks = named.filter(isPlaced);
     // Named without a place, the model may run anywhere.
@@ -92,10 +92,10 @@ export function withPersonsPick<T extends Asked>(
 }
 
 /** Whether `asked` is this model by its name or by the id any agent gives it. */
-function isModel(asked: string, label: string, providers: Providers): boolean {
+function isModel(asked: string, { label, place }: PickedModel, providers: Providers): boolean {
   const key = asked.trim().toLowerCase();
   const wanted = modelNameKey(label);
-  if (modelNameKey(asked) === wanted) return true;
+  if (modelNameKey(asked) === wanted || place?.model.toLowerCase() === key) return true;
   return (providers ?? []).some(
     (entry) =>
       entry.status === "found" &&
