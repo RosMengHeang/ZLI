@@ -20,7 +20,8 @@ import { Menu, type MenuRequest } from "../ui/Menu.js";
 import { buddyStatus, buddyStyle, statusMood, TeamSettingsDialog } from "./BuddiesPane.js";
 import { BoardLine } from "./ChatBoard.js";
 import { ConnectedAppsDialog } from "./ConnectedAppsDialog.js";
-import { GroupDialog, GroupMark, groupPageId, groupStatus, memberLine } from "./Groups.js";
+import { GroupMark } from "./GroupMark.js";
+import { GroupDialog, groupPageId, groupStatus, memberLine } from "./Groups.js";
 import { NewBuddyDialog } from "./NewBuddyDialog.js";
 import { teamPageId, teamStatus } from "./TeamView.js";
 import { moveBuddy } from "./team.js";
@@ -303,7 +304,7 @@ export function BuddyList({
                       title={memberLine(members)}
                       onClick={() => onSelect(page)}
                     >
-                      <GroupMark members={members} projection={projection} />
+                      <GroupMark members={members} leadId={group.leadId} projection={projection} />
                       <span className="buddy-list-text">
                         <span className="buddy-list-name buddies-row-name">
                           <span className="buddy-list-group-name">{group.name}</span>
