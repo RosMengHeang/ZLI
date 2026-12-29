@@ -118,10 +118,11 @@ const reply = (body: unknown, status = 200) => ({
 });
 
 /** A manager and switcher around one provider's fake API, wired together as in the desktop app. */
-async function sandboxFixture(fetch: FetchLike) {
+async function sandboxFixture(fetch: FetchLike, boatFetch: FetchLike = unexpectedFetch) {
   const dir = await mkdtemp(join(tmpdir(), "zli-sandbox-"));
   const secrets = new CloudSecretStore(join(dir, "cloud-keys.json"), memoryKeychain(true));
   await secrets.setKey("instabox", "ibk_test_key_1");
+  await secrets.setKey("boat", "boat_test_key_1");
   await secrets.setKey("daytona", "dtn_test_key_1");
   await secrets.setKey("freestyle", "fs-test-key-1");
   await secrets.setKey("exe", "exe1.TESTKEY1");
@@ -160,7 +161,7 @@ async function sandboxFixture(fetch: FetchLike) {
     providers: {
       ...cloudProviders({ fetch: fetch }),
       instabox: new InstaboxProvider({ fetch, pollIntervalMs: 0 }),
-      boat: new BoatProvider({ fetch: unexpectedFetch }),
+      boat: new BoatProvider({ fetch: boatFetch, pollIntervalMs: 0 }),
       daytona: new DaytonaProvider({ fetch, pollIntervalMs: 0 }),
     },
     switcher,
@@ -588,6 +589,7 @@ describe("BoatProvider", () => {
       port: 22,
       username: "user",
       knownHostsLine: "203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyDirect",
+      hostKeyReplaces: true,
     });
     expect(JSON.parse(seenBodies[0] ?? "{}")).toEqual({ key: TEST_PUBKEY });
 
@@ -834,13 +836,6 @@ describe("CloudMachineManager", () => {
         apiUrl: "https://boat.test/api/v1",
         fetch: async (input, init) => {
           const url = String(input);
-          if (url.endsWith("/limits")) {
-            return {
-              ok: true,
-              status: 200,
-              text: async () => JSON.stringify({ plan: "trial", concurrentSandboxes: 2 }),
-            };
-          }
           if (url.endsWith("/sandboxes") && init?.method === "GET") {
             return {
               ok: true,
@@ -1018,6 +1013,106 @@ describe("sandboxes that go to sleep", () => {
       fetch: async () => reply({ sandbox: { id: "bx_1", name: "vm", state: "creating" } }),
     });
     await expect(stuck.createSandbox("boat_key", {})).rejects.toThrow(/still starting/u);
+  });
+});
+
+describe("Boat", () => {
+  const id = "bx_f7k2q9hd";
+  const machineId = `ssh:boat-${id}`;
+
+  /** One sandbox whose machine the test sets. Boat moves a sandbox to another machine when it resumes. */
+  function boat(box: { state: string; endpoint: string | null; ip: string | null; key: string; busy: string[] }) {
+    const requests: string[] = [];
+    const fetch: FetchLike = async (input, init) => {
+      const path = String(input).replace("https://boat.dev/api/v1", "");
+      requests.push(`${init?.method} ${path}`);
+      const sandbox = {
+        id,
+        name: "dev",
+        state: box.state,
+        type: "default",
+        vcpu: 4,
+        memoryGB: 8,
+        ip: box.ip,
+        sshEndpoint: box.endpoint,
+      };
+      if (path.endsWith("/resume")) {
+        box.state = "ready";
+        return reply({ ok: true, status: "resuming", sandbox: { ...sandbox, state: "provisioning" } }, 202);
+      }
+      if (path.includes("/sshkey")) {
+        const code = box.busy.shift();
+        if (code) return reply({ ok: false, code, message: code, error: { code, message: code } }, 503);
+        const { ip: machineIp, endpoint: sshEndpoint, key: hostKey } = box;
+        return reply({ ok: true, success: true, machineIp, sshEndpoint, sshUser: "user", hostKey });
+      }
+      if (path === "/sandboxes") return reply({ ok: true, sandboxes: [sandbox], pageInfo: { hasMore: false } });
+      expect(path).toBe(`/sandboxes/${id}`);
+      return reply({ ok: true, sandbox });
+    };
+    return { fetch, requests };
+  }
+
+  it("connects with a key that may only use sandboxes, and reads their size", async () => {
+    const service = boat({ state: "ready", endpoint: null, ip: "203.0.113.5", key: "ssh-ed25519 AAAAone", busy: [] });
+    const provider = new BoatProvider({ fetch: service.fetch });
+    expect(await provider.getUsage("boat_key_1")).toEqual({ machines: 1 });
+    expect(service.requests).toEqual(["GET /sandboxes"]);
+    expect((await provider.listSandboxes("boat_key_1"))[0]?.specs).toEqual({ vcpus: 4, memGiB: 8 });
+  });
+
+  it("connects again when the machine after a resume has a new host key on the same address", async () => {
+    const box = {
+      state: "ready",
+      endpoint: "203.0.113.10:22001",
+      ip: "fdb0:a7::5",
+      key: "ssh-ed25519 AAAAone",
+      busy: [] as string[],
+    };
+    const f = await sandboxFixture(unexpectedFetch, boat(box).fetch);
+    const knownHosts = join(f.dir, "ssh", "known_hosts");
+    try {
+      await f.manager.resumeAndOpen({ provider: "boat", remoteId: id });
+      expect(await readFile(knownHosts, "utf8")).toBe("[203.0.113.10]:22001 ssh-ed25519 AAAAone\n");
+
+      f.switcher.disconnect(machineId);
+      f.advance(5 * 60_000);
+      Object.assign(box, { state: "archived", key: "ssh-ed25519 AAAAtwo", busy: ["ssh_host_key_unavailable"] });
+      await f.switcher.connect(machineId);
+      expect(await readFile(knownHosts, "utf8")).toBe("[203.0.113.10]:22001 ssh-ed25519 AAAAtwo\n");
+      expect(f.connected).toEqual([machineId, machineId]);
+    } finally {
+      await f.cleanUp();
+    }
+  });
+
+  it("follows a sandbox that was resumed outside ZLI to its new address", async () => {
+    const box = { state: "ready", endpoint: null, ip: "203.0.113.5", key: "ssh-ed25519 AAAAone", busy: [] as string[] };
+    const service = boat(box);
+    const f = await sandboxFixture(unexpectedFetch, service.fetch);
+    try {
+      await f.manager.resumeAndOpen({ provider: "boat", remoteId: id });
+      f.advance(5 * 60_000);
+      await f.manager.refreshSshBeforeReconnect(machineId);
+      expect(service.requests.filter((request) => request.includes("/sshkey"))).toHaveLength(1);
+
+      f.advance(5 * 60_000);
+      Object.assign(box, { ip: "203.0.113.9", key: "ssh-ed25519 AAAAtwo" });
+      await f.manager.refreshSshBeforeReconnect(machineId);
+      expect(f.switcher.listConfigs()[0]?.direct).toEqual({ user: "user", hostName: "203.0.113.9", port: 22 });
+      expect(await readFile(join(f.dir, "ssh", "known_hosts"), "utf8")).toContain("203.0.113.9 ssh-ed25519 AAAAtwo");
+    } finally {
+      await f.cleanUp();
+    }
+  });
+
+  it("says a new sandbox failed when Boat could not get a machine for it", async () => {
+    const provider = new BoatProvider({
+      pollIntervalMs: 0,
+      fetch: async (_input, init) =>
+        reply({ sandbox: { id, name: "dev", state: init?.method === "POST" ? "provisioning" : "cancelled" } }),
+    });
+    await expect(provider.createSandbox("boat_key_1", {})).rejects.toThrow(/error state/u);
   });
 });
 
