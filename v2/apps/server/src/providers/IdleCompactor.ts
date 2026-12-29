@@ -84,8 +84,13 @@ export class IdleCompactor {
       if (this.plan.skip.has(threadId) && !(due.askedAt > this.plan.skipAt)) continue;
       const now = this.now();
       if (now > due.expiresAt - MIN_LEFT_MS) continue;
-      if (due.at > now || due.blocked) {
-        next = Math.min(next, Math.max(due.at, now + (due.blocked ? RETRY_MS : 0)));
+      if (due.at > now) {
+        next = Math.min(next, due.at);
+        continue;
+      }
+      // Asked only of a chat whose time has come: it reads every agent, and this runs each time any turn ends.
+      if (blocked(projection, threadId)) {
+        next = Math.min(next, now + RETRY_MS);
         continue;
       }
       this.asked.set(threadId, due.usageId);
@@ -130,15 +135,21 @@ export class IdleCompactor {
   }
 }
 
-/**
- * When an idle chat should compact, or undefined when it should be left as it is. `blocked`: something in it still
- * runs or waits, which can end without the chat itself changing status.
- */
+/** Something in an idle chat still runs or waits, which can end without the chat itself changing status. */
+function blocked(projection: RuntimeProjection, threadId: string): boolean {
+  return (
+    !!projection.queuedMessages?.some((entry) => entry.threadId === threadId) ||
+    !!projection.requests?.some((entry) => entry.threadId === threadId) ||
+    agentsBusy(projection, threadId)
+  );
+}
+
+/** When an idle chat should compact, or undefined when it should be left as it is. */
 function idleCompactDue(
   projection: RuntimeProjection,
   thread: ThreadProjection,
   minAwayMs: number,
-): { at: number; expiresAt: number; usageId: string; askedAt: number; blocked: boolean } | undefined {
+): { at: number; expiresAt: number; usageId: string; askedAt: number } | undefined {
   const { threadId } = thread;
   if (thread.status !== "idle" || thread.capabilities.compaction !== "native") return undefined;
   // Only chats the person talks to: a sub-agent's or a buddy's is rarely opened again.
@@ -154,16 +165,11 @@ function idleCompactDue(
     (message) => message.threadId === threadId && (message.role === "user" || message.role === "agent"),
   );
   if (!lastAsk || isCompactionRequest(lastAsk)) return undefined;
-  const blocked =
-    !!projection.queuedMessages?.some((entry) => entry.threadId === threadId) ||
-    !!projection.requests?.some((entry) => entry.threadId === threadId) ||
-    agentsBusy(projection, threadId);
   return {
     at: Math.max(expiresAt - LEAD_MS, reportedAt + minAwayMs),
     expiresAt,
     usageId: record.usageId,
     askedAt: Date.parse(lastAsk.createdAt ?? ""),
-    blocked,
   };
 }
 
