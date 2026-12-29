@@ -131,6 +131,8 @@ describe("parseChatReply", () => {
       tells: [],
       goals: [],
       follows: [],
+      manages: [],
+      releases: [],
     });
   });
 
@@ -156,6 +158,8 @@ describe("parseChatReply", () => {
       tells: [],
       goals: [],
       follows: [],
+      manages: [],
+      releases: [],
     });
   });
 });
@@ -1321,6 +1325,50 @@ describe("follow-ups the person asks the Primary for", () => {
     const muted = await quiet.ask("Follow API", 'OK.\n[[follow chat="API"]][[/follow]]');
     expect(muted.follows ?? []).toEqual([]);
     expect(quiet.said(muted)).toContain("muted");
+  });
+
+  it("takes over a chat and gives it back when asked, with watching off too", async () => {
+    const { chat, ask, said } = await team({ on: false });
+    const api = await chat("API");
+    const state = await ask(
+      "Take over the API chat and get it ready for review",
+      'I have it.\n[[manage chat="api"]]Get it ready for review[[/manage]]',
+    );
+    expect(state.managed).toMatchObject([{ chat: api, goal: "Get it ready for review" }]);
+    expect(said(state)).toBe("I have it.");
+    const buddy = state.buddies?.find((entry) => entry.buddyId === "b1") as BuddyProjection;
+    const brief = chatBrief({ buddy, state, guess: undefined });
+    expect(brief).toContain("working, with you: Get it ready for review)");
+    expect(brief).toContain('[[manage chat="');
+
+    const other = await team();
+    const threadId = await other.chat("API");
+    await send(other.engine, { type: "buddies.manage.set", threadId } as RuntimeCommand);
+    const back = await other.ask("Give it back", '[[release chat="API"]][[/release]]');
+    expect(back.managed).toEqual([]);
+    expect(other.said(back)).toBe("On it.");
+    expect(back.threads.find((thread) => thread.threadId === threadId)?.status).toBe("working");
+  });
+
+  it("takes no chat for a teammate, for another buddy, or when the name is not clear", async () => {
+    const make = async () => {
+      const made = await team();
+      await made.chat("API server");
+      await made.chat("API docs");
+      return made;
+    };
+    const { ask, said } = await make();
+    const marker = (name: string) => `OK.\n[[manage chat="${name}"]]Finish it[[/manage]]`;
+    expect((await ask("Take it", marker("API docs"), { from: "b2" })).managed ?? []).toEqual([]);
+    const other = await ask("Take it", marker("API docs"), { buddyId: "b2" });
+    expect(other.managed ?? []).toEqual([]);
+    expect(said(other)).toContain("Ask Builder");
+    const third = await make();
+    const unclear = await third.ask("Take it", marker("API"));
+    expect(unclear.managed ?? []).toEqual([]);
+    expect(third.said(unclear)).toMatch(/Which chat do you mean by "API"/u);
+    const none = await (await make()).ask("Take it", '[[manage chat="<name or id>"]]<what they want>[[/manage]]');
+    expect(none.managed ?? []).toEqual([]);
   });
 
   it("tells the Primary about the chats and follow-ups, and never what a watched chat wrote", async () => {

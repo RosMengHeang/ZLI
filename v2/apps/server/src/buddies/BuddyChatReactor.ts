@@ -38,11 +38,19 @@ import {
 import { classifyRunError } from "../accounts/runProblems.js";
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
 import { candidatesFor, pickEngine, qualityFor, trackRecords } from "./autopick.js";
-import { type ChatFollow, chatBrief, noteMentions, parseChatReply, placeNamed, senderName } from "./chat.js";
+import {
+  type ChatFollow,
+  type ChatReply,
+  chatBrief,
+  noteMentions,
+  parseChatReply,
+  placeNamed,
+  senderName,
+} from "./chat.js";
 import type { BuddyHomes } from "./homes.js";
 import { Lanes } from "./lanes.js";
 import { LeftOut, leftOutText } from "./leftOut.js";
-import { chatsNamed, personChats } from "./personChats.js";
+import { chatsNamed, type PersonChat, personChats } from "./personChats.js";
 import { RecentLookup } from "./recentLookup.js";
 import { stableId } from "./stableId.js";
 
@@ -879,6 +887,8 @@ export class BuddyChatReactor {
         parsed.forget.length > 0 ||
         parsed.goals.length > 0 ||
         parsed.follows.length > 0 ||
+        parsed.manages.length > 0 ||
+        parsed.releases.length > 0 ||
         parsed.focus !== undefined)
     )
       started.push("A teammate asked, so I only answered. Ask me yourself if you want me to start work on it.");
@@ -1014,7 +1024,10 @@ export class BuddyChatReactor {
       for (const [index, words] of parsed.forget.entries())
         await this.forget(state, buddy, words, `${answer.messageId}:${index}`);
     }
-    if (!wordsOnly) started.push(...(await this.follow(state, buddy, parsed.follows, answer.messageId)));
+    if (!wordsOnly) {
+      started.push(...(await this.manage(state, buddy, parsed, answer.messageId)));
+      started.push(...(await this.follow(state, buddy, parsed.follows, answer.messageId)));
+    }
     // A teammate's message is answered once and not passed on, so two buddies never message each other in a loop.
     if (!wordsOnly)
       for (const [index, tell] of parsed.tells.entries()) {
@@ -1049,7 +1062,7 @@ export class BuddyChatReactor {
     const words = how.cut
       ? [rest, CUT_OFF].filter(Boolean).join("\n\n")
       : rest ||
-        (jobs.length > 0 || goals.length > 0 || parsed.follows.length > 0
+        (jobs.length + goals.length + parsed.follows.length + parsed.manages.length + parsed.releases.length > 0
           ? "On it."
           : unsent.length < pieces.length
             ? "Done."
@@ -1099,6 +1112,33 @@ export class BuddyChatReactor {
       }
   }
 
+  /** Takes over the person's chats, or gives them back. Returns what the person should hear about it. */
+  private async manage(
+    state: RuntimeProjection,
+    buddy: BuddyProjection,
+    { manages, releases }: Pick<ChatReply, "manages" | "releases">,
+    key: string,
+  ): Promise<string[]> {
+    if (manages.length + releases.length === 0) return [];
+    if (buddy.role !== "primary") return [notMyChats(state)];
+    const notes: string[] = [];
+    const send = async (command: object, id: string) => {
+      const receipt = await this.dispatch(command as RuntimeCommand, id);
+      if (receipt.status === "rejected") notes.push(receipt.error?.message ?? "I could not do that.");
+    };
+    for (const [index, { chat, goal }] of manages.entries()) {
+      const found = pickChat(state, chat, notes);
+      const command = { type: "buddies.manage.set", threadId: found?.thread.threadId, ...(goal ? { goal } : {}) };
+      if (found) await send(command, `buddy-chat-manage:${key}:${index}`);
+    }
+    for (const [index, chat] of releases.entries()) {
+      const found = pickChat(state, chat, notes);
+      const command = { type: "buddies.manage.remove", threadId: found?.thread.threadId };
+      if (found) await send(command, `buddy-chat-release:${key}:${index}`);
+    }
+    return notes;
+  }
+
   /** Keeps what to do once one of the person's chats is done. Returns what the person should hear about it. */
   private async follow(
     state: RuntimeProjection,
@@ -1107,23 +1147,13 @@ export class BuddyChatReactor {
     key: string,
   ): Promise<string[]> {
     if (follows.length === 0) return [];
-    if (buddy.role !== "primary") {
-      const primary = state.buddies?.find((entry) => entry.role === "primary" && !entry.archived);
-      return [`I don't look after your chats. Ask ${primary?.name ?? "your Primary buddy"}.`];
-    }
+    if (buddy.role !== "primary") return [notMyChats(state)];
     if (!state.buddySettings?.watch?.on)
       return ["I'm not watching your chats. Turn on Watch my chats in my Settings tab, then ask me again."];
     const notes: string[] = [];
-    const pick = (words: string) => {
-      const found = chatsNamed(state, words);
-      if (found.length === 1) return found[0];
-      const offer = (found.length > 0 ? found : personChats(state)).slice(0, 5).map(({ title }) => title);
-      notes.push(`Which chat do you mean by "${words}"?${offer.length > 0 ? ` I see ${offer.join(", ")}.` : ""}`);
-      return undefined;
-    };
     for (const [index, follow] of follows.entries()) {
-      const chat = pick(follow.chat);
-      const to = chat && follow.tell ? pick(follow.tell) : undefined;
+      const chat = pickChat(state, follow.chat, notes);
+      const to = chat && follow.tell ? pickChat(state, follow.tell, notes) : undefined;
       if (!chat || (follow.tell && !to)) continue;
       if (!watches(state, chat.thread)) {
         notes.push(`${chat.title} is muted, so I don't see when it is done. Unmute it, then ask me again.`);
@@ -1294,4 +1324,18 @@ export function replyPieces(
       last: index === bounds.length - 2,
     }))
     .filter((piece) => piece.text.length > 0);
+}
+
+function notMyChats(state: RuntimeProjection): string {
+  const primary = state.buddies?.find((entry) => entry.role === "primary" && !entry.archived);
+  return `I don't look after your chats. Ask ${primary?.name ?? "your Primary buddy"}.`;
+}
+
+/** The chat these words mean. When they fit none or several, the note asks which. */
+function pickChat(state: RuntimeProjection, words: string, notes: string[]): PersonChat | undefined {
+  const found = chatsNamed(state, words);
+  if (found.length === 1) return found[0];
+  const offer = (found.length > 0 ? found : personChats(state)).slice(0, 5).map(({ title }) => title);
+  notes.push(`Which chat do you mean by "${words}"?${offer.length > 0 ? ` I see ${offer.join(", ")}.` : ""}`);
+  return undefined;
 }
