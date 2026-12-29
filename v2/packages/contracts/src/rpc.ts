@@ -180,7 +180,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     /** The buddy whose own conversation this is. See ThreadProjection. */
     buddyChat: z.string().min(1).max(200).optional(),
     /** A chat for the Primary's judgment. See ThreadProjection. */
-    judging: z.literal(true).optional(),
+    judging: z.union([z.literal(true), z.literal("manage")]).optional(),
     model: z.string().min(1).max(200).optional(),
     /** A name for the agent. Rejected when another agent in the project has it. */
     name: AgentName.optional(),

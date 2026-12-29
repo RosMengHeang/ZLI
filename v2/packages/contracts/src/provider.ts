@@ -210,8 +210,9 @@ export const ThreadProjection = z.object({
   unattended: z.literal(true).optional(),
   /** The buddy whose own conversation with the person this is. It shows on that buddy's page, never among the chats. */
   buddyChat: z.string().min(1).max(200).optional(),
-  /** A one-off chat in which the Primary looks at what a watched chat did. It has no tools: see `canJudge`. */
-  judging: z.literal(true).optional(),
+  /** A one-off chat in which the Primary looks at what a watched chat did. It has no tools: see `canJudge`.
+   * "manage": it decides the next step of a chat it was given. Those count toward a daily limit of their own. */
+  judging: z.union([z.literal(true), z.literal("manage")]).optional(),
   model: z.string().min(1).max(200).optional(),
   /**
    * The model the agent runs instead of `model`, when it switched on its own, as Droid does to a Droid Core

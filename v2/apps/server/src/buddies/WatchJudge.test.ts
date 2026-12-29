@@ -105,8 +105,13 @@ async function setup({
       signal,
     );
   };
+  const decide = async (key = "one") => {
+    const state = await engine.projection();
+    const primary = state.buddies?.[0] as BuddyProjection;
+    return judge.decide(state, primary, { key, text: "What is next?" }, new AbortController().signal);
+  };
   const chats = async () => (await engine.projection()).threads.filter((thread) => thread.judging);
-  return { engine, ask, chats };
+  return { engine, ask, decide, chats };
 }
 
 describe("WatchJudge", () => {
@@ -156,5 +161,15 @@ describe("WatchJudge", () => {
     now = new Date(now.getTime() + 25 * 60 * 60_000);
     expect(await ask("tomorrow")).toMatchObject({ asks: [{}] });
     expect((await chats()).length).toBeLessThanOrEqual(1);
+  });
+
+  it("gives back the words of a decision, with a limit of its own", async () => {
+    const { ask, decide, chats } = await setup({ reply: "[[next]]Go on.[[/next]]" });
+    expect(await decide()).toBe("[[next]]Go on.[[/next]]");
+    expect(await chats()).toMatchObject([{ judging: "manage", permissionMode: "read-only", unattended: true }]);
+    for (let index = 1; index < 60; index += 1) await decide(`step ${index}`);
+    expect(await decide("one more")).toBe("limit");
+    expect(await ask()).toBeUndefined();
+    expect(await chats()).toHaveLength(61);
   });
 });

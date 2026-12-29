@@ -3,6 +3,7 @@ import {
   CommandId,
   canJudge,
   type JobProfile,
+  MANAGE,
   type ProviderDiscovery,
   type RuntimeCommand,
   type RuntimeProjection,
@@ -43,8 +44,37 @@ export class WatchJudge {
     items: readonly JudgeItem[],
     signal: AbortSignal,
   ): Promise<Verdict | "limit" | undefined> {
+    const said = await this.read(
+      state,
+      primary,
+      { key: `watch-judge:${items.map(({ item }) => item.itemId).join()}`, text: watchBrief(state, primary, items) },
+      { judging: true, perDay: WATCH.wakesPerDay },
+      signal,
+    );
+    if (said === undefined || said === "limit") return said;
+    const verdict = parseVerdict(said);
+    return verdict.answers.length + verdict.asks.length + verdict.passes.length > 0 ? verdict : undefined;
+  }
+
+  /** The Primary's words on the next step of a chat it was given. "limit" and nothing mean the same as above. */
+  decide(
+    state: RuntimeProjection,
+    primary: BuddyProjection,
+    ask: { key: string; text: string },
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    return this.read(state, primary, ask, { judging: "manage", perDay: MANAGE.readsPerDay }, signal);
+  }
+
+  private async read(
+    state: RuntimeProjection,
+    primary: BuddyProjection,
+    ask: { key: string; text: string },
+    { judging, perDay }: { judging: true | "manage"; perDay: number },
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
     const now = this.options.now?.() ?? new Date();
-    const chats = state.threads.filter((thread) => thread.judging);
+    const chats = state.threads.filter((thread) => thread.judging === judging);
     const today = chats.filter((thread) => sameDay(thread.createdAt, now));
     for (const old of chats)
       if (!today.includes(old))
@@ -52,7 +82,7 @@ export class WatchJudge {
           { type: "session.delete", sessionId: old.sessionId ?? old.threadId } as RuntimeCommand,
           `watch-judge-clear:${old.threadId}`,
         );
-    if (today.length >= WATCH.wakesPerDay) return "limit";
+    if (today.length >= perDay) return "limit";
 
     const [providers, used] = await Promise.all([this.options.providers(), this.options.usage?.()]);
     const pick = pickEngine({
@@ -67,7 +97,7 @@ export class WatchJudge {
     const home = pick && (await this.options.homes.home(state, primary));
     if (!home || signal.aborted) return undefined;
 
-    const threadId = stableId(`watch-judge:${items.map(({ item }) => item.itemId).join()}`);
+    const threadId = stableId(ask.key);
     const started = await this.dispatch(
       {
         type: "thread.start",
@@ -78,7 +108,7 @@ export class WatchJudge {
         permissionMode: "read-only",
         unattended: true,
         buddyChat: primary.buddyId,
-        judging: true,
+        judging,
         shareWorktree: true,
         ...(pick.model ? { model: pick.model } : {}),
       } as RuntimeCommand,
@@ -92,20 +122,17 @@ export class WatchJudge {
           type: "thread.queue",
           threadId,
           queueId: `watch-judge:${threadId}`,
-          text: watchBrief(state, primary, items),
+          text: ask.text,
           ...(pick.effort ? { reasoningEffort: pick.effort } : {}),
         } as RuntimeCommand,
         `watch-judge-ask:${threadId}`,
       );
       if (!(await ended)) return undefined;
       const { messages = [] } = await this.engine.projection();
-      const verdict = parseVerdict(
-        messages
-          .filter((message) => message.threadId === threadId && message.role === "assistant")
-          .map((message) => message.text)
-          .join("\n"),
-      );
-      return verdict.answers.length + verdict.asks.length + verdict.passes.length > 0 ? verdict : undefined;
+      return messages
+        .filter((message) => message.threadId === threadId && message.role === "assistant")
+        .map((message) => message.text)
+        .join("\n");
     } finally {
       await this.dispatch({ type: "thread.stop", threadId } as RuntimeCommand, `watch-judge-stop:${threadId}`);
     }
