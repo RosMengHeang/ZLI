@@ -48,12 +48,11 @@ function ago(iso: string, now: number): string {
   return `on ${shortDate(iso, now)}`;
 }
 
-/** The line under a phone's name in Settings. */
+/** The line under a phone's name in Settings: its route while connected, else when it was last here. */
 export function deviceDetail(device: PairedPhone, now: number): string {
-  const paired = `Paired ${shortDate(device.pairedAt, now)}`;
-  const route = device.lastRoute === "lan" ? "Local network" : device.lastRoute === "relay" ? "Relay" : undefined;
-  const seen = device.lastSeenAt ? ` Last seen ${ago(device.lastSeenAt, now)}.` : "";
-  return `${paired}.${seen}${route ? ` ${route}.` : ""}`;
+  if (device.connected && device.lastRoute) return device.lastRoute === "lan" ? "Local network" : "Relay";
+  if (!device.connected && device.lastSeenAt) return `Last seen ${ago(device.lastSeenAt, now)}`;
+  return `Paired ${shortDate(device.pairedAt, now)}`;
 }
 
 /** Phones in the list that were not there before, for the "paired" confirmation. */
