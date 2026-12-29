@@ -98,7 +98,7 @@ export type LinkSnapshot = {
   readonly capabilities: {
     readonly browser: boolean;
     /** The desktop waits for this phone to say it read each browser frame. */
-    readonly browserPacing: boolean;
+    readonly browserPhone: boolean;
     readonly previewTunnel: boolean;
     /** It starts and keeps best-of runs for a phone. */
     readonly runs: boolean;
@@ -203,7 +203,7 @@ export class RemoteLink {
       route: undefined,
       capabilities: {
         browser: false,
-        browserPacing: false,
+        browserPhone: false,
         previewTunnel: false,
         runs: false,
         scratch: false,
@@ -750,7 +750,7 @@ export class RemoteLink {
       route,
       capabilities: {
         browser: machineId === undefined && session.ready.browser === true,
-        browserPacing: machineId === undefined && session.ready.browserPacing === true,
+        browserPhone: machineId === undefined && session.ready.browserPhone === true,
         previewTunnel: machineId === undefined && session.ready.previewTunnel === true,
         runs: machineId === undefined && session.ready.runs === true,
         scratch: machineId === undefined && session.ready.scratch === true,

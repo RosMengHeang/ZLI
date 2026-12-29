@@ -194,6 +194,16 @@ The number is always written next to its bar.
 
 The details behind the screens, moved here from the desktop guide.
 
+- The browser has one row above the page: close, back when there is
+  somewhere to go back to, the address with reload inside it, the number of
+  tabs, and "...". Everything else is in the two sheets, so the page gets the
+  rest of the screen. A tab opened from the phone is laid out for the phone. A
+  tab from the desktop keeps its size, with "Fit to phone" above the page while
+  it is too wide to read, and gets its size back when the phone leaves.
+- A drag moves the page as far as the finger went and a flick keeps going. A
+  tap in a field opens the keyboard, and each letter goes straight to the page.
+  The page keeps its size behind the keyboard and moves the field into view.
+  A page that does not load says why in words, with one button to try again.
 - A chat's header is its name, then one line: the status dot and branch on
   the left, and on the right the branch's pull request as a small chip in
   its state's color ("#42"), with "+2" stacked on it when the chat's

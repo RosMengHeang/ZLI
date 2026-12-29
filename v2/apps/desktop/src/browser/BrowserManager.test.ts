@@ -586,6 +586,7 @@ describe("BrowserManager device viewports and DevTools", () => {
   it("fits a device viewport inside the pane surface and scales input with it", async () => {
     const { manager, views, emulations } = managerWithAutomation();
     const tab = await manager.create({ worktreeId, profileId, url: "about:blank" });
+    await manager.activate(tab.browserTabId);
     await manager.setBounds(tab.browserTabId, { x: 100, y: 50, width: 700, height: 500 });
     expect(views[0]?.bounds).toEqual({ x: 100, y: 50, width: 700, height: 500 });
 
@@ -754,6 +755,9 @@ describe("BrowserManager zoom", () => {
     const tab = await manager.create({ worktreeId, profileId, url: "https://example.com" });
     await manager.setBounds(tab.browserTabId, { x: 0, y: 0, width: 800, height: 1000 });
     await manager.setViewport(tab.browserTabId, { width: 400, height: 800, mobile: true });
+    // Nobody sees it here yet, so it is drawn whole for a phone that may be watching.
+    expect(emulations.at(-1)).toMatchObject({ width: 400, height: 800, scale: 1 });
+    await manager.activate(tab.browserTabId);
     expect(view.bounds).toEqual({ x: 250, y: 125, width: 500, height: 1000 });
     expect(emulations.at(-1)).toMatchObject({ width: 400, height: 800, scale: 1.25 });
   });

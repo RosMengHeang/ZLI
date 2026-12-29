@@ -788,7 +788,7 @@ export class MobileGateway {
                 slim: true,
                 ...(options.devices?.() ? { devices: true } : {}),
                 browser: options.browser !== undefined,
-                browserPacing: options.browser !== undefined,
+                browserPhone: options.browser !== undefined,
                 previewTunnel: options.store.previewTunnel,
                 relay: options.relayRoute?.() ?? null,
               };
@@ -966,6 +966,9 @@ export class MobileGateway {
             return;
           case "gateway.browser.received":
             browserSession?.received(control.data.browserTabId);
+            return;
+          case "gateway.browser.fit":
+            void browserSession?.fit(control.data.browserTabId, control.data.viewport);
             return;
           case "gateway.browser.unsubscribe":
             browserSession?.unsubscribe(control.data.browserTabId);

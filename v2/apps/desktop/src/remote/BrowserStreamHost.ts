@@ -1,4 +1,4 @@
-import type { BrowserTabId, BrowserTabProjection } from "@zli-v2/contracts";
+import type { BrowserTabId, BrowserTabProjection, BrowserViewport } from "@zli-v2/contracts";
 import type { BrowserInputEvent, ServerControl } from "@zli-v2/remote-protocol";
 
 import type { CdpClientLike } from "../browser/BrowserAutomation.js";
@@ -14,10 +14,21 @@ export type BrowserHostBackend = {
   reload(browserTabId: string, hard?: boolean): unknown;
   stop(browserTabId: string): unknown;
   cdpFor(browserTabId: string): CdpClientLike | undefined;
+  /** Loads a tab that was put to sleep, which has no page to stream. */
+  wake(browserTabId: string): Promise<void>;
+  /** Makes a page draw while the desktop does not show it. Every new page needs it again. */
+  draw(browserTabId: string): Promise<void>;
+  phoneInput(browserTabId: string, event: BrowserInputEvent): Promise<void>;
+  setViewport(browserTabId: string, viewport: BrowserViewport | null): Promise<unknown>;
+  /** How much a device-sized page is shrunk to fit its pane on the desktop. */
+  drawnScale(browserTabId: string): number;
 };
 
 export type BrowserViewerSink = (message: ServerControl) => void;
 type BrowserFrame = Extract<ServerControl, { type: "gateway.browser.frame" }>;
+
+/** Chromium puts a new page in place just after it says so. Woken before that, the page stays still. */
+const NEW_PAGE_MS = 30;
 
 type ViewerSubscription = {
   readonly id: number;
@@ -41,9 +52,15 @@ const DEFAULT_WIDTH = 900;
 const DEFAULT_HEIGHT = 1400;
 const DEFAULT_QUALITY = 70;
 const MIN_FRAME_INTERVAL_MS = 45;
+/** A phone that answers for every frame slows the stream down by itself, so it may go faster. */
+const PACED_FRAME_INTERVAL_MS = 30;
+/** How long a page gets to move its focus after a tap. */
+const FOCUS_SETTLE_MS = 60;
+/** More than anyone types before a page answers. Past it the page is stuck, and the rest is dropped. */
+const MAX_WAITING_INPUTS = 500;
 
-/** One frame being shown and one on its way: enough to keep the picture moving without a queue building up. */
-const MAX_FRAMES_ON_THE_WAY = 2;
+/** One frame being shown and two on their way: smooth over a distant connection, without a queue building up. */
+const MAX_FRAMES_ON_THE_WAY = 3;
 
 /**
  * Sends frames as fast as one phone takes them. While it is behind only the newest frame is kept, and it goes out once
@@ -90,7 +107,8 @@ class FrameSender {
     if (!this.#newest) return;
     // The phone's next answer flushes again, so this needs no timer.
     if (this.paced && this.#onTheWay >= MAX_FRAMES_ON_THE_WAY) return;
-    const wait = this.congested() ? MIN_FRAME_INTERVAL_MS : this.#sentAt + MIN_FRAME_INTERVAL_MS - Date.now();
+    const interval = this.paced ? PACED_FRAME_INTERVAL_MS : MIN_FRAME_INTERVAL_MS;
+    const wait = this.congested() ? MIN_FRAME_INTERVAL_MS : this.#sentAt + interval - Date.now();
     if (wait > 0) {
       this.#retry = setTimeout(() => this.#flush(), wait);
       return;
@@ -126,6 +144,20 @@ export class BrowserStreamHost {
   createSession(send: BrowserViewerSink, congested: () => boolean = () => false): BrowserStreamSession {
     const viewerId = this.#nextId++;
     const subscribedTabs = new Set<string>();
+    const inputs = new Map<string, InputQueue>();
+    /** The size each page had before this phone fitted it to itself. */
+    const fitted = new Map<string, BrowserViewport | null>();
+    let paced = false;
+    let disposed = false;
+
+    const unfit = (browserTabId: string) => {
+      const before = fitted.get(browserTabId);
+      if (before === undefined) return;
+      fitted.delete(browserTabId);
+      void this.#backend()
+        ?.setViewport(browserTabId, before)
+        .catch(() => undefined);
+    };
 
     const ensureBackendSub = () => {
       if (this.#unsubscribeBackend) return;
@@ -222,9 +254,17 @@ export class BrowserStreamHost {
       subscribe: async (browserTabId, opts) => {
         const backend = this.#backend();
         if (!backend) return fail("The desktop browser is not ready yet.", browserTabId);
+        // Before anything is awaited: the phone's next message may already fit the page.
+        subscribedTabs.add(browserTabId);
+        paced = opts?.paced ?? false;
+        try {
+          await backend.wake(browserTabId);
+        } catch {
+          return fail("This tab was closed on the desktop.", browserTabId);
+        }
+        if (disposed || !subscribedTabs.has(browserTabId)) return;
         const cdp = backend.cdpFor(browserTabId);
         if (!cdp) return fail("This tab cannot be streamed yet.", browserTabId);
-        subscribedTabs.add(browserTabId);
         await this.#attachViewer(browserTabId, cdp, {
           id: viewerId,
           frames: new FrameSender(send, congested, opts?.paced ?? false),
@@ -241,19 +281,45 @@ export class BrowserStreamHost {
       unsubscribe: (browserTabId) => {
         subscribedTabs.delete(browserTabId);
         this.#detachViewer(browserTabId, viewerId);
+        unfit(browserTabId);
       },
 
-      input: async (browserTabId, event) => {
+      fit: async (browserTabId, viewport) => {
         const backend = this.#backend();
-        const cdp = backend?.cdpFor(browserTabId);
-        if (!cdp) return;
-        await dispatchBrowserInput(cdp, event).catch(() => undefined);
+        if (!backend || !subscribedTabs.has(browserTabId)) return;
+        const tab = backend.list().find((candidate) => candidate.browserTabId === browserTabId);
+        if (!tab) return;
+        if (viewport && !fitted.has(browserTabId)) fitted.set(browserTabId, tab.viewport ?? null);
+        if (!viewport) fitted.delete(browserTabId);
+        try {
+          await backend.setViewport(browserTabId, viewport);
+        } catch (error) {
+          fail(error instanceof Error ? error.message : String(error), browserTabId);
+        }
+      },
+
+      input: (browserTabId, event) => {
+        let queue = inputs.get(browserTabId);
+        if (!queue) {
+          queue = new InputQueue(async (next) => {
+            const backend = this.#backend();
+            await backend?.phoneInput(browserTabId, next);
+            if (next.kind !== "mouseUp" || !paced) return;
+            await new Promise((resolve) => setTimeout(resolve, FOCUS_SETTLE_MS));
+            const cdp = backend?.cdpFor(browserTabId);
+            if (cdp) send({ type: "gateway.browser.focus", browserTabId, ...(await focusedField(cdp)) });
+          });
+          inputs.set(browserTabId, queue);
+        }
+        return queue.push(event);
       },
 
       dispose: () => {
         this.#tabWatchers.delete(viewerId);
+        disposed = true;
         for (const tabId of subscribedTabs) this.#detachViewer(tabId, viewerId);
         subscribedTabs.clear();
+        for (const tabId of [...fitted.keys()]) unfit(tabId);
         if (this.#tabWatchers.size === 0 && this.#unsubscribeBackend) {
           this.#unsubscribeBackend();
           this.#unsubscribeBackend = undefined;
@@ -284,6 +350,11 @@ export class BrowserStreamHost {
         height: viewer.maxHeight,
       };
       created.unsubscribeCdp = cdp.onMessage((method, params) => {
+        if (method === "Page.frameNavigated" && !(params as { frame?: { parentId?: string } }).frame?.parentId) {
+          setTimeout(() => {
+            if (this.#casts.get(browserTabId) === created) this.#draw(browserTabId);
+          }, NEW_PAGE_MS);
+        }
         if (method !== "Page.screencastFrame") return;
         const payload = params as {
           data?: string;
@@ -298,6 +369,7 @@ export class BrowserStreamHost {
         const height = Math.max(1, Math.round(payload.metadata?.deviceHeight ?? created.height));
         created.width = width;
         created.height = height;
+        const scale = this.#backend()?.drawnScale(browserTabId) ?? 1;
         const seq = ++created.seq;
         for (const sub of created.viewers.values()) {
           sub.frames.push({
@@ -307,6 +379,7 @@ export class BrowserStreamHost {
             mimeType: "image/jpeg",
             width,
             height,
+            ...(scale < 1 ? { filled: scale } : {}),
             seq,
           });
         }
@@ -323,6 +396,7 @@ export class BrowserStreamHost {
           everyNthFrame: 1,
         })
         .catch(() => undefined);
+      this.#draw(browserTabId);
     } else {
       cast.viewers.get(viewer.id)?.frames.stop();
       cast.viewers.set(viewer.id, viewer);
@@ -344,6 +418,13 @@ export class BrowserStreamHost {
           seq,
         });
       })
+      .catch(() => undefined);
+  }
+
+  /** A page the desktop does not show stays still for the phone until it is made to draw. */
+  #draw(browserTabId: string): void {
+    void this.#backend()
+      ?.draw(browserTabId)
       .catch(() => undefined);
   }
 
@@ -376,6 +457,8 @@ export type BrowserStreamSession = {
   /** A paced phone read one frame. */
   received(browserTabId: BrowserTabId): void;
   unsubscribe(browserTabId: BrowserTabId): void;
+  /** Lays the page out for the phone, until it stops watching. */
+  fit(browserTabId: BrowserTabId, viewport: BrowserViewport | null): Promise<void>;
   input(browserTabId: BrowserTabId, event: BrowserInputEvent): Promise<void>;
   dispose(): void;
 };
@@ -384,53 +467,68 @@ async function captureInitialFrame(
   cdp: CdpClientLike,
   quality: number,
 ): Promise<{ data: string; width: number; height: number } | undefined> {
-  const [metrics, shot] = await Promise.all([
-    cdp.send("Page.getLayoutMetrics").catch(() => undefined),
-    cdp.send("Page.captureScreenshot", { format: "jpeg", quality }).catch(() => undefined),
-  ]);
+  // The layout metrics give an emulated device's size in the wrong unit, so the page itself is asked. It is asked
+  // first, because taking the picture resizes the page for a moment.
+  const metrics = await cdp
+    .send("Runtime.evaluate", { expression: "({ width: innerWidth, height: innerHeight })", returnByValue: true })
+    .catch(() => undefined);
+  const shot = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality }).catch(() => undefined);
   const data = (shot as { data?: string } | undefined)?.data;
   if (typeof data !== "string" || data.length === 0) return undefined;
-  const layout = metrics as { cssLayoutViewport?: { clientWidth?: number; clientHeight?: number } } | undefined;
-  const width = Math.max(1, Math.round(layout?.cssLayoutViewport?.clientWidth ?? DEFAULT_WIDTH));
-  const height = Math.max(1, Math.round(layout?.cssLayoutViewport?.clientHeight ?? DEFAULT_HEIGHT));
+  const size = (metrics as { result?: { value?: { width?: number; height?: number } } } | undefined)?.result?.value;
+  const width = Math.max(1, Math.round(size?.width || DEFAULT_WIDTH));
+  const height = Math.max(1, Math.round(size?.height || DEFAULT_HEIGHT));
   return { data, width, height };
 }
 
-async function dispatchBrowserInput(cdp: CdpClientLike, event: BrowserInputEvent): Promise<void> {
-  switch (event.kind) {
-    case "mouseDown":
-    case "mouseMove":
-    case "mouseUp": {
-      const type =
-        event.kind === "mouseDown" ? "mousePressed" : event.kind === "mouseUp" ? "mouseReleased" : "mouseMoved";
-      await cdp.send("Input.dispatchMouseEvent", {
-        type,
-        x: event.x,
-        y: event.y,
-        button: event.button,
-        clickCount: event.clickCount,
-      });
-      return;
-    }
-    case "wheel":
-      await cdp.send("Input.dispatchMouseEvent", {
-        type: "mouseWheel",
-        x: event.x,
-        y: event.y,
-        deltaX: event.deltaX,
-        deltaY: event.deltaY,
-      });
-      return;
-    case "text":
-      await cdp.send("Input.insertText", { text: event.text });
-      return;
-    case "keyDown":
-    case "keyUp":
-      await cdp.send("Input.dispatchKeyEvent", {
-        type: event.kind === "keyDown" ? "keyDown" : "keyUp",
-        key: event.key,
-        ...(event.code ? { code: event.code } : {}),
-      });
-      return;
+/** Whether the page has a field focused that takes text, looking through frames and shadow roots it can reach. */
+const FOCUSED_FIELD = `(() => {
+  let element = document.activeElement;
+  for (let depth = 0; element && depth < 10; depth += 1) {
+    let inner = element.shadowRoot?.activeElement;
+    try { inner ??= element.contentDocument?.activeElement; } catch {}
+    if (!inner) break;
+    element = inner;
+  }
+  if (!element) return { editable: false, secret: false };
+  const other = ["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"];
+  const field = element.tagName === "TEXTAREA" || (element.tagName === "INPUT" && !other.includes(element.type));
+  const editable = element.isContentEditable || (field && !element.disabled && !element.readOnly);
+  return { editable, secret: editable && element.type === "password" };
+})()`;
+
+async function focusedField(cdp: CdpClientLike): Promise<{ editable: boolean; secret: boolean }> {
+  const response = await cdp.send("Runtime.evaluate", { expression: FOCUSED_FIELD, returnByValue: true });
+  const value = (response as { result?: { value?: { editable?: boolean; secret?: boolean } } } | undefined)?.result
+    ?.value;
+  return { editable: value?.editable === true, secret: value?.secret === true };
+}
+
+/**
+ * Hands one phone's input to the page in order. A page answers slower than a finger moves, so scrolls that wait are
+ * added together instead of playing out one by one after the finger has lifted.
+ */
+class InputQueue {
+  readonly #waiting: BrowserInputEvent[] = [];
+  #running: Promise<void> | undefined;
+
+  constructor(private readonly handle: (event: BrowserInputEvent) => Promise<void>) {}
+
+  push(event: BrowserInputEvent): Promise<void> {
+    const last = this.#waiting.at(-1);
+    if (event.kind === "wheel" && last?.kind === "wheel") {
+      const deltaX = last.deltaX + event.deltaX;
+      const deltaY = last.deltaY + event.deltaY;
+      this.#waiting[this.#waiting.length - 1] = { ...event, deltaX, deltaY };
+    } else if (this.#waiting.length < MAX_WAITING_INPUTS) this.#waiting.push(event);
+    this.#running ??= this.#run().finally(() => {
+      this.#running = undefined;
+    });
+    return this.#running;
+  }
+
+  async #run(): Promise<void> {
+    for (let event = this.#waiting.shift(); event; event = this.#waiting.shift())
+      await this.handle(event).catch(() => undefined);
   }
 }

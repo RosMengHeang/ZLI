@@ -780,6 +780,11 @@ describe("MobileGateway", () => {
       forward: () => undefined,
       reload: () => undefined,
       stop: () => undefined,
+      wake: async () => undefined,
+      draw: async () => undefined,
+      phoneInput: async () => undefined,
+      setViewport: async () => undefined,
+      drawnScale: () => 1,
       cdpFor: () => ({
         send: async () => ({}),
         onMessage: (listener) => {
@@ -790,7 +795,7 @@ describe("MobileGateway", () => {
     }));
     await restartGateway({ browser });
     const { session } = await pairPhone();
-    expect(session.ready).toMatchObject({ browser: true, browserPacing: true });
+    expect(session.ready).toMatchObject({ browser: true, browserPhone: true });
     const seen: string[] = [];
     session.transport.onControl?.((message) => {
       if (message.type === "gateway.browser.frame") seen.push(message.data);
@@ -802,12 +807,14 @@ describe("MobileGateway", () => {
     paint?.("two");
     await until(() => seen.length === 2);
     paint?.("three");
-    paint?.("four");
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(seen).toEqual(["one", "two"]);
-    session.transport.send({ type: "gateway.browser.received", browserTabId });
     await until(() => seen.length === 3);
-    expect(seen).toEqual(["one", "two", "four"]);
+    paint?.("four");
+    paint?.("five");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(seen).toEqual(["one", "two", "three"]);
+    session.transport.send({ type: "gateway.browser.received", browserTabId });
+    await until(() => seen.length === 4);
+    expect(seen).toEqual(["one", "two", "three", "five"]);
     session.transport.close();
   });
 

@@ -1,17 +1,20 @@
 import { BrowserTabId, BrowserTabProjection } from "@zli-v2/contracts";
-import type { ServerControl } from "@zli-v2/remote-protocol";
+import type { BrowserInputEvent, ServerControl } from "@zli-v2/remote-protocol";
 import { describe, expect, it, vi } from "vitest";
 
 import type { CdpClientLike } from "../browser/BrowserAutomation.js";
 import { type BrowserHostBackend, BrowserStreamHost } from "./BrowserStreamHost.js";
 
-function makeFakeCdp() {
+function makeFakeCdp(focused = { editable: false, secret: false }) {
   const listeners = new Set<(method: string, params: unknown) => void>();
   const sent: Array<{ method: string; params: unknown }> = [];
   const cdp: CdpClientLike = {
     send: vi.fn(async (method: string, params?: unknown) => {
       sent.push({ method, params });
-      if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } };
+      if (method === "Runtime.evaluate") {
+        const asksSize = String((params as { expression: string }).expression).includes("innerWidth");
+        return { result: { value: asksSize ? { width: 800, height: 600 } : focused } };
+      }
       if (method === "Page.captureScreenshot") return { data: "STILL_JPEG_BASE64" };
       return {};
     }),
@@ -45,6 +48,11 @@ function makeBackend(tab: BrowserTabProjection, cdp: CdpClientLike): BrowserHost
     reload: vi.fn(async () => undefined),
     stop: vi.fn(async () => undefined),
     cdpFor: (id) => (id === tab.browserTabId ? cdp : undefined),
+    wake: vi.fn(async () => undefined),
+    draw: vi.fn(async () => undefined),
+    phoneInput: vi.fn(async () => undefined),
+    setViewport: vi.fn(async () => undefined),
+    drawnScale: () => 1,
   };
 }
 
@@ -62,6 +70,42 @@ const sampleTab: BrowserTabProjection = BrowserTabProjection.parse({
 });
 
 describe("BrowserStreamHost", () => {
+  it("makes a watched page draw, and again after it opens another page", async () => {
+    const fakeCdp = makeFakeCdp();
+    const backend = makeBackend(sampleTab, fakeCdp.cdp);
+    const viewer = new BrowserStreamHost(() => backend).createSession(() => undefined);
+    await viewer.subscribe(tabId);
+    expect(backend.draw).toHaveBeenCalledTimes(1);
+    fakeCdp.emit("Page.frameNavigated", { frame: { id: "ad", parentId: "main" } });
+    expect(backend.draw).toHaveBeenCalledTimes(1);
+    fakeCdp.emit("Page.frameNavigated", { frame: { id: "main" } });
+    await vi.waitFor(() => expect(backend.draw).toHaveBeenCalledTimes(2));
+    viewer.dispose();
+  });
+
+  it("tells the phone how much of the picture a page shrunk to its pane fills", async () => {
+    const fakeCdp = makeFakeCdp();
+    let scale = 0.8;
+    const host = new BrowserStreamHost(() => ({
+      ...makeBackend(sampleTab, fakeCdp.cdp),
+      drawnScale: () => scale,
+    }));
+    const frames: ServerControl[] = [];
+    const viewer = host.createSession((message) => {
+      if (message.type === "gateway.browser.frame") frames.push(message);
+    });
+    await viewer.subscribe(tabId, { paced: true });
+    const frame = { data: "A", sessionId: 1, metadata: { deviceWidth: 411, deviceHeight: 786 } };
+    fakeCdp.emit("Page.screencastFrame", frame);
+    viewer.received(tabId);
+    scale = 1;
+    fakeCdp.emit("Page.screencastFrame", { ...frame, data: "B" });
+    await vi.waitFor(() => expect(frames).toHaveLength(2));
+    expect(frames).toMatchObject([{ data: "A", width: 411, filled: 0.8 }, { data: "B" }]);
+    expect(frames[1]).not.toHaveProperty("filled");
+    viewer.dispose();
+  });
+
   it("shares one CDP screencast across two viewers and only stops when the last viewer leaves", async () => {
     const fakeCdp = makeFakeCdp();
     const host = new BrowserStreamHost(() => makeBackend(sampleTab, fakeCdp.cdp));
@@ -216,8 +260,8 @@ describe("BrowserStreamHost", () => {
     try {
       const unpaced = await watchOnSlowPhone(false);
       const paced = await watchOnSlowPhone(true);
-      expect(paced.stillWaiting).toBeLessThanOrEqual(2);
-      expect(paced.oldest).toBeLessThanOrEqual(250);
+      expect(paced.stillWaiting).toBeLessThanOrEqual(3);
+      expect(paced.oldest).toBeLessThanOrEqual(350);
       expect(paced.shownCount).toBeGreaterThan(95);
       expect(paced.endsOnLast).toBe(true);
       expect(unpaced.oldest).toBeGreaterThan(paced.oldest * 10);
@@ -227,27 +271,69 @@ describe("BrowserStreamHost", () => {
     }
   });
 
-  it("forwards pointer, wheel, and text input events to CDP", async () => {
-    const fakeCdp = makeFakeCdp();
-    const host = new BrowserStreamHost(() => makeBackend(sampleTab, fakeCdp.cdp));
+  it("hands input to the page in order and adds up the scrolls a slow page has not taken yet", async () => {
+    const backend = makeBackend(sampleTab, makeFakeCdp().cdp);
+    const handled: BrowserInputEvent[] = [];
+    let release: (() => void) | undefined;
+    backend.phoneInput = async (_tab, event) => {
+      handled.push(event);
+      if (handled.length === 1)
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+    };
+    const viewer = new BrowserStreamHost(() => backend).createSession(() => undefined);
+    const wheel = (deltaY: number) => ({ kind: "wheel", x: 10, y: 20, deltaX: 1, deltaY }) as const;
+    const all = [wheel(5), wheel(10), wheel(20), { kind: "keyDown", key: "Enter" } as const, wheel(7)].map((event) =>
+      viewer.input(tabId, event),
+    );
+    release?.();
+    await Promise.all(all);
+    expect(handled).toEqual([wheel(5), { ...wheel(30), deltaX: 2 }, { kind: "keyDown", key: "Enter" }, wheel(7)]);
+    viewer.dispose();
+  });
+
+  it("tells a paced phone what a tap focused, and an older phone nothing", async () => {
+    const fake = makeFakeCdp({ editable: true, secret: true });
+    const host = new BrowserStreamHost(() => makeBackend(sampleTab, fake.cdp));
+    for (const paced of [true, false]) {
+      const focus: ServerControl[] = [];
+      const viewer = host.createSession((message) => {
+        if (message.type === "gateway.browser.focus") focus.push(message);
+      });
+      await viewer.subscribe(tabId, { paced });
+      await viewer.input(tabId, { kind: "mouseUp", x: 1, y: 2, button: "left", clickCount: 1 });
+      expect(focus).toEqual(
+        paced ? [{ type: "gateway.browser.focus", browserTabId: tabId, editable: true, secret: true }] : [],
+      );
+      viewer.dispose();
+    }
+  });
+
+  it("fits a page to the phone only while it watches, and then gives it back the size it had", async () => {
+    const tablet = { width: 820, height: 1180, mobile: true };
+    const phone = { width: 390, height: 700, mobile: true };
+    const backend = makeBackend({ ...sampleTab, viewport: tablet }, makeFakeCdp().cdp);
+    const host = new BrowserStreamHost(() => backend);
     const viewer = host.createSession(() => undefined);
+    await viewer.fit(tabId, phone);
+    expect(backend.setViewport).not.toHaveBeenCalled();
+    await viewer.subscribe(tabId);
+    await viewer.fit(tabId, phone);
+    await viewer.fit(tabId, { ...phone, height: 600 });
+    viewer.dispose();
+    expect(vi.mocked(backend.setViewport).mock.calls.map(([, viewport]) => viewport)).toEqual([
+      phone,
+      { ...phone, height: 600 },
+      tablet,
+    ]);
+  });
 
-    await viewer.input(tabId, { kind: "mouseDown", x: 100, y: 200, button: "left", clickCount: 1 });
-    await viewer.input(tabId, { kind: "wheel", x: 100, y: 200, deltaX: 0, deltaY: 120 });
-    await viewer.input(tabId, { kind: "text", text: "hello" });
-
-    expect(fakeCdp.sent).toContainEqual({
-      method: "Input.dispatchMouseEvent",
-      params: { type: "mousePressed", x: 100, y: 200, button: "left", clickCount: 1 },
-    });
-    expect(fakeCdp.sent).toContainEqual({
-      method: "Input.dispatchMouseEvent",
-      params: { type: "mouseWheel", x: 100, y: 200, deltaX: 0, deltaY: 120 },
-    });
-    expect(fakeCdp.sent).toContainEqual({
-      method: "Input.insertText",
-      params: { text: "hello" },
-    });
+  it("wakes a sleeping tab before streaming it", async () => {
+    const backend = makeBackend(sampleTab, makeFakeCdp().cdp);
+    const viewer = new BrowserStreamHost(() => backend).createSession(() => undefined);
+    await viewer.subscribe(tabId);
+    expect(backend.wake).toHaveBeenCalledWith(tabId);
     viewer.dispose();
   });
 });
