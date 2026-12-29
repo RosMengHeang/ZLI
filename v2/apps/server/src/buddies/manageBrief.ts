@@ -19,6 +19,8 @@ export const MANAGE_PREFIX = "manage:";
 /** What the Primary does next about a chat it runs. */
 export type Decision = { kind: "next" | "done" | "ask"; text: string };
 
+/** Ends each brief that asks for a decision. */
+export const ONE_MARKER = "Reply with exactly one of these markers and nothing else:";
 const MARKER = /\[\[(next|done|ask)\]\]([\s\S]*?)\[\[\/\1\]\]/gu;
 /** The brief shows the markers with <placeholders>; one that is repeated says nothing. */
 const PLACEHOLDER = /^<[^<>]*>$/u;
@@ -157,7 +159,7 @@ export function manageBrief(
     "",
     "What the person wrote last in the chat counts more than their first words. Trust the record over what the agent claims. A command can end well and still print failures, so read its output.",
     "",
-    "Reply with exactly one of these markers and nothing else:",
+    ONE_MARKER,
     "- Work is missing, unproven or wrong. Write the next message to the agent: concrete, one step, no greeting, in English. Leave to the person anything about pushing, merging, pull requests, deploying, releasing, money, keys or deleting data, and do not mention those here:",
     "  [[next]]<the message>[[/next]]",
     "- All the person asked for is done and the record shows it works. Say what was achieved in one or two sentences, without listing commands:",

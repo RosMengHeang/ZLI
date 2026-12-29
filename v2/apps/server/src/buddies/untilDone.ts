@@ -13,7 +13,7 @@ import {
 } from "@zli-v2/contracts";
 
 import { aboutLines } from "./chat.js";
-import { type Decision, isBigStep, recordLines, sameWords } from "./manageBrief.js";
+import { type Decision, isBigStep, ONE_MARKER, recordLines, sameWords } from "./manageBrief.js";
 import type { WorkRecord } from "./workRecord.js";
 
 export const CHECK_ORDER = "Run the tests or checks for this change and show the result.";
@@ -161,7 +161,7 @@ export function stoppedJobBrief(
     "",
     "Trust the record over what the job claims. Judge only what was asked for: do not add work, polish or tests nobody asked for.",
     "",
-    "Reply with exactly one of these markers and nothing else:",
+    ONE_MARKER,
     "- Something asked for is missing or wrong. Write the next message to the job: concrete, one step, no greeting, in English:",
     "  [[next]]<the message>[[/next]]",
     "- All that was asked for is done. Say what was achieved in one or two sentences, with the answer or the link when the person asked for one:",

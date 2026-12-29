@@ -151,7 +151,8 @@ export class WatchJudge {
       const look = async () => {
         const state = await this.engine.projection();
         const thread = state.threads.find((entry) => entry.threadId === threadId);
-        if (!thread || thread.status === "failed" || thread.status === "stopped") finish(false);
+        // Nobody sees this chat, so a question the agent asks in it is never answered.
+        if (!thread || ["failed", "stopped", "waiting"].includes(thread.status)) finish(false);
         else if (
           thread.status === "idle" &&
           state.turns?.some((turn) => turn.threadId === threadId && turn.status === "completed")

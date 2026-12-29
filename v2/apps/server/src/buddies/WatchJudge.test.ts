@@ -44,7 +44,7 @@ function send(engine: Engine, command: Record<string, unknown>) {
 }
 
 /** An agent that starts and gives each message this answer, or ends the way it is told to. */
-function agent(engine: Engine, reply: string | "fail" | "silent") {
+function agent(engine: Engine, reply: string | "fail" | "silent" | "asks") {
   const off = engine.subscribe(({ event }: RuntimeEventEnvelope) => {
     if (event.type === "thread.start.requested")
       void send(engine, {
@@ -56,6 +56,15 @@ function agent(engine: Engine, reply: string | "fail" | "silent") {
     const { threadId } = event;
     void (async () => {
       await send(engine, { type: "thread.status", threadId, status: "working", providerTurnId: "t1" });
+      if (reply === "asks") {
+        const payload = { questions: [{ id: "answer", question: "Which one?" }] };
+        await send(engine, {
+          type: "thread.request",
+          request: { requestId: "r1", threadId, kind: "user-input", payload },
+        });
+        await send(engine, { type: "thread.status", threadId, status: "waiting", providerTurnId: "t1" });
+        return;
+      }
       await send(engine, {
         type: "thread.message",
         message: { messageId: stableId(`${threadId}:a`), threadId, turnId: "t1", role: "assistant", text: reply },
@@ -143,6 +152,11 @@ describe("WatchJudge", () => {
     expect(await (await setup({ reply: "I am not sure." })).ask()).toBeUndefined();
     const slow = await setup({ reply: "silent", timeoutMs: 50 });
     expect(await slow.ask()).toBeUndefined();
+  });
+
+  it("gives up at once when the agent asks something back, as nobody sees that chat", async () => {
+    const { decide } = await setup({ reply: "asks", timeoutMs: 60_000 });
+    expect(await decide()).toBeUndefined();
   });
 
   it("stops waiting when ZLI closes", async () => {
