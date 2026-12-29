@@ -389,8 +389,10 @@ describe("moving a chat", () => {
     });
     await transfer(here, there, MOVE, info);
     const path = join(there.moves, MOVE, "chat.zlimove");
+    // The last byte differs on every run, so it is changed from what it was, never set to a fixed one.
+    const last = (await readFile(path)).at(-1) ?? 0;
     await truncate(path, info.bytes - 1);
-    await writeFile(path, "x", { flag: "a" });
+    await writeFile(path, Buffer.from([last ^ 0xff]), { flag: "a" });
     await expect(there.call({ type: "machine.move.prepare", moveId: MOVE })).rejects.toThrow("damaged");
     expect((await there.projection()).projects).toEqual([]);
   });
