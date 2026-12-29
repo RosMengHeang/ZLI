@@ -51,11 +51,51 @@ export function returnCompactAt(context: ContextUsage | undefined): number | und
   return context.reportedAt === undefined ? undefined : context.reportedAt + CACHE_FALLBACK_MS;
 }
 
+/** The turn that ran a native compaction, and the one after it. Undefined when the runtime no longer keeps it. */
+function compactionTurn(
+  request: ThreadMessageProjection,
+  messages: readonly ThreadMessageProjection[],
+  turns: readonly ThreadTurnProjection[],
+): { turn: ThreadTurnProjection; next: ThreadTurnProjection | undefined } | undefined {
+  const sorted = sortedTurns(turns);
+  const sent = messages.filter((message) => message.role === "user" || message.role === "agent");
+  const position = sent.findIndex((message) => message.messageId === request.messageId);
+  if (position < 0) return undefined;
+  const askedAt = Date.parse(request.createdAt ?? "");
+  const nextAskedAt = Date.parse(sent[position + 1]?.createdAt ?? "");
+  // A message is recorded just before its turn starts. Without times, the nth message ran as the nth turn.
+  const index = Number.isNaN(askedAt)
+    ? position
+    : sorted.findIndex((turn) => {
+        const startedAt = Date.parse(turn.startedAt);
+        return startedAt >= askedAt && !(startedAt >= nextAskedAt);
+      });
+  const turn = sorted[index];
+  return turn && { turn, next: sorted[index + 1] };
+}
+
+/** How the turn of a native compaction ended. One that never became a turn counts as stopped. */
+export function nativeCompactionEnd(
+  request: ThreadMessageProjection,
+  messages: readonly ThreadMessageProjection[],
+  turns: readonly ThreadTurnProjection[],
+): "completed" | "failed" | "stopped" {
+  const ran = compactionTurn(request, messages, turns);
+  if (ran) return ran.turn.status ?? "completed";
+  const askedAt = Date.parse(request.createdAt ?? "");
+  // Only the newest turns are kept, so a missing one says something only when an older one is still there.
+  return turns.some((turn) => Date.parse(turn.startedAt) < askedAt) ? "stopped" : "completed";
+}
+
 /**
  * When this thread's agent last compacted its own session, in epoch milliseconds. A compaction still running, or
- * one the agent skipped or failed, does not count: the context is as it was.
+ * one that was skipped, stopped or failed, does not count: the context is as it was.
  */
-export function nativeCompactedAt(messages: readonly ThreadMessageProjection[], running: boolean): number | undefined {
+export function nativeCompactedAt(
+  messages: readonly ThreadMessageProjection[],
+  running: boolean,
+  turns: readonly ThreadTurnProjection[],
+): number | undefined {
   let saidAfter = false;
   let reply = "";
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -68,7 +108,13 @@ export function nativeCompactedAt(messages: readonly ThreadMessageProjection[], 
     if (message.role !== "user" && message.role !== "agent") continue;
     if (isCompactionRequest(message) && isCompactCommand(message.text)) {
       const at = Date.parse(message.createdAt ?? "");
-      if ((saidAfter || !running) && !compactionReply(reply) && !Number.isNaN(at)) return at;
+      if (
+        (saidAfter || !running) &&
+        !compactionReply(reply) &&
+        !Number.isNaN(at) &&
+        nativeCompactionEnd(message, messages, turns) === "completed"
+      )
+        return at;
     }
     saidAfter = true;
     reply = "";
@@ -97,13 +143,18 @@ const COMPACT_SKIPPED =
   /\b(?:nothing to (?:compact|compress)|already (?:compacted|compressed)|no changes from compression|compression refused|compression was not beneficial)\b/iu;
 const COMPACT_FAILED =
   /\b(?:compaction|compression) (?:failed|aborted)\b|\bfailed to (?:compact|compress)\b|\bdoes not take focus instructions\b/iu;
+/** How ZLI and the agents open a report of a failure, which can go on for as long as the error does. */
+const COMPACT_FAILED_HEAD = /^(?:error:\s*)?(?:compaction|compression) (?:failed|aborted):/iu;
 // A real summary can use these words; only a short reply is a status line.
 const STATUS_REPLY_MAX = 500;
 
 /** What a normally ended native compaction's reply says about it. Undefined means it compacted. */
 export function compactionReply(text: string): { outcome: "skipped" | "failed"; detail: string } | undefined {
   const reply = text.trim();
-  if (!reply || reply.length > STATUS_REPLY_MAX) return undefined;
+  if (!reply) return undefined;
+  if (reply.length > STATUS_REPLY_MAX) {
+    return COMPACT_FAILED_HEAD.test(reply) ? { outcome: "failed", detail: reply } : undefined;
+  }
   if (COMPACT_SKIPPED.test(reply)) {
     return { outcome: "skipped", detail: reply.replace(/^(?:compaction|compression) failed:\s*/iu, "") };
   }
@@ -267,8 +318,7 @@ export function shouldAutoCompact(input: {
 export type CompactedTokens = { before: number; after: number; estimated?: boolean };
 
 /**
- * What a native compaction did to the context: its size before the turn, and what the turn reported. The
- * compaction request is the nth message sent to the thread, so it ran as the thread's nth turn.
+ * What a native compaction did to the context: its size before the turn, and what the turn reported.
  */
 export function nativeCompactedTokens(input: {
   requestId: string;
@@ -276,11 +326,11 @@ export function nativeCompactedTokens(input: {
   turns: readonly ThreadTurnProjection[];
   usage: readonly ThreadUsageRecord[];
 }): CompactedTokens | undefined {
-  const sent = input.messages.filter((message) => message.role === "user" || message.role === "agent");
-  const position = sent.findIndex((message) => message.messageId === input.requestId);
-  const turn = position >= 0 ? sortedTurns(input.turns)[position] : undefined;
-  if (!turn) return undefined;
-  const startedAt = Date.parse(turn.startedAt);
+  const request = input.messages.find((message) => message.messageId === input.requestId);
+  const ran = request && compactionTurn(request, input.messages, input.turns);
+  if (!ran) return undefined;
+  const startedAt = Date.parse(ran.turn.startedAt);
+  const nextStartedAt = Date.parse(ran.next?.startedAt ?? "");
   let before: number | undefined;
   let after: number | undefined;
   for (const record of input.usage) {
@@ -288,7 +338,7 @@ export function nativeCompactedTokens(input: {
     const at = record.recordedAt ? Date.parse(record.recordedAt) : Number.NaN;
     if (!tokens || Number.isNaN(at)) continue;
     if (at < startedAt) before = tokens;
-    else if (after === undefined) after = tokens;
+    else if (after === undefined && !(at >= nextStartedAt)) after = tokens;
   }
   return before !== undefined && after !== undefined && before > after ? { before, after } : undefined;
 }

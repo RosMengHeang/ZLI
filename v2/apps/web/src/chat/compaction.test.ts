@@ -218,16 +218,33 @@ describe("nativeCompactedAt", () => {
   const before = [message("u1", "user", "Fix it"), message("a1", "assistant", "Done"), compact];
 
   it("is the time of the last compaction the agent finished", () => {
-    expect(nativeCompactedAt(before, false)).toBe(Date.parse(at));
-    expect(nativeCompactedAt([...before, message("u3", "user", "Next")], true)).toBe(Date.parse(at));
+    expect(nativeCompactedAt(before, false, [])).toBe(Date.parse(at));
+    expect(nativeCompactedAt([...before, message("u3", "user", "Next")], true, [])).toBe(Date.parse(at));
   });
 
   it("does not count one still running, skipped, or failed", () => {
-    expect(nativeCompactedAt(before, true)).toBeUndefined();
-    expect(nativeCompactedAt([...before, message("a2", "assistant", "Nothing to compact.")], false)).toBeUndefined();
+    expect(nativeCompactedAt(before, true, [])).toBeUndefined();
     expect(
-      nativeCompactedAt([...before, message("a2", "assistant", "Compaction failed: No credits")], false),
+      nativeCompactedAt([...before, message("a2", "assistant", "Nothing to compact.")], false, []),
     ).toBeUndefined();
+    expect(
+      nativeCompactedAt([...before, message("a2", "assistant", "Compaction failed: No credits")], false, []),
+    ).toBeUndefined();
+    const long = `Compaction failed: ${"x".repeat(900)}`;
+    expect(nativeCompactedAt([...before, message("a2", "assistant", long)], false, [])).toBeUndefined();
+  });
+
+  it("does not count one whose turn was stopped, failed, or never started", () => {
+    const earlier: ThreadTurnProjection = { threadId, turnId: "t1", startedAt: "2026-11-21T10:00:00.000Z" };
+    const ended = (status: "completed" | "failed" | "stopped") =>
+      nativeCompactedAt(before, false, [
+        earlier,
+        { threadId, turnId: "t2", startedAt: "2026-11-21T10:05:01.000Z", status },
+      ]);
+    expect(ended("completed")).toBe(Date.parse(at));
+    expect(ended("stopped")).toBeUndefined();
+    expect(ended("failed")).toBeUndefined();
+    expect(nativeCompactedAt(before, false, [earlier])).toBeUndefined();
   });
 });
 
@@ -266,6 +283,21 @@ describe("compacted tokens", () => {
       usage: [record("t1", "2026-11-21T10:01:00Z", 150_000), record("t2", "2026-11-21T10:05:30Z", 12_000)],
     });
     expect(saved).toEqual({ before: 150_000, after: 12_000 });
+  });
+
+  it("does not take a later turn's report for the compaction's", () => {
+    expect(
+      nativeCompactedTokens({
+        requestId: "u2",
+        messages: [message("u1", "user", "Fix it"), message("u2", "user", "/compact"), message("u3", "user", "Next")],
+        turns: [
+          turn("t1", "2026-11-21T10:00:00Z"),
+          turn("t2", "2026-11-21T10:05:00Z"),
+          turn("t3", "2026-11-21T10:09:00Z"),
+        ],
+        usage: [record("t1", "2026-11-21T10:01:00Z", 150_000), record("t3", "2026-11-21T10:10:00Z", 30_000)],
+      }),
+    ).toBeUndefined();
   });
 
   it("says nothing when the compaction turn reported no context", () => {

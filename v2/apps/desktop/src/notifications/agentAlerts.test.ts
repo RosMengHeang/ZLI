@@ -79,6 +79,10 @@ describe("agent alerts", () => {
     const after = projection({ threads: [{ threadId: "t1", status: "idle" }] });
     const messages = [{ messageId: "m2", threadId: "t1", role: "user", text: "/compact" }];
     expect(detectAgentAlerts(before, { ...after, messages } as unknown as AlertProjection)).toEqual([]);
+    const broken = projection({ threads: [{ threadId: "t1", status: "failed", errorMessage: "Signed out" }] });
+    expect(detectAgentAlerts(before, { ...broken, messages } as unknown as AlertProjection)).toMatchObject([
+      { kind: "failed", body: "Signed out" },
+    ]);
   });
 
   it("stays silent for a session that becomes ready or for threads it has not seen before", () => {

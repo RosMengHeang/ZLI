@@ -114,13 +114,13 @@ describe("pendingNativeCheckpoint", () => {
     const request = say("user", "/compact keep decisions");
     const reply = say("assistant", "Compacted.");
     const thread = [ask, request, reply];
-    expect(pendingNativeCheckpoint(thread, thread, [])?.instructions).toEqual(["Don't use any new dependencies"]);
-    expect(pendingNativeCheckpoint([...thread, say("user", "next")], thread, [])).toBeUndefined();
+    expect(pendingNativeCheckpoint(thread, thread, [], [])?.instructions).toEqual(["Don't use any new dependencies"]);
+    expect(pendingNativeCheckpoint([...thread, say("user", "next")], thread, [], [])).toBeUndefined();
     const skipped = [ask, request, say("assistant", "Nothing to compact.")];
-    expect(pendingNativeCheckpoint(skipped, skipped, [])).toBeUndefined();
+    expect(pendingNativeCheckpoint(skipped, skipped, [], [])).toBeUndefined();
     // ZLI's summary way carries its checkpoint to the fresh session instead.
     const summary = [ask, say("user", SUMMARY_REQUEST), say("assistant", "Summary")];
-    expect(pendingNativeCheckpoint(summary, summary, [])).toBeUndefined();
+    expect(pendingNativeCheckpoint(summary, summary, [], [])).toBeUndefined();
   });
 });
 

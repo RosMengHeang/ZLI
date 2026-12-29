@@ -704,6 +704,19 @@ describe("queued messages", () => {
     }
   });
 
+  it("drops an idle compact when the chat moved on after ZLI looked", () => {
+    const compact: RuntimeCommand = { ...queue("c1", "/compact"), ifIdleSince: "u1" } as RuntimeCommand;
+    const used = (status: "idle" | "working" | "stopped", usageId = "u1"): RuntimeProjection => ({
+      ...withThread(status),
+      usage: [{ usageId, threadId, turnId: "t1", provider: "codex", usage: { contextTokens: 300_000 } }],
+    });
+    expect(decide(used("idle"), compact).length).toBeGreaterThan(0);
+    expect(decide(used("working"), compact)).toEqual([]);
+    expect(decide(used("stopped"), compact)).toEqual([]);
+    expect(decide(used("idle", "u2"), compact)).toEqual([]);
+    expect(decide({ ...used("idle"), queuedMessages: [{ queueId: "q", threadId, text: "hi" }] }, compact)).toEqual([]);
+  });
+
   it("rejects messages for an ended agent, past the queue limit, or with a mode the agent cannot take", () => {
     expect(() => decide(withThread("stopped"), queue("q1"))).toThrow(/has ended/u);
     let state = withThread("working");

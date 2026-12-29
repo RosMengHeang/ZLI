@@ -4,23 +4,24 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime, useRuntimeConnected } from "../runtime/RuntimeProvider.js";
 import { useAppSettings } from "../settings/appSettings.js";
 
-/** Chats the sidebar shows as Done, kept here so the runtime still hears of them while the sidebar is closed. */
+/** When the list was made, then the chats the sidebar shows as Done. Kept here so the runtime still hears of them while the sidebar is closed. */
 const DONE_KEY = "zli.idleCompact.done";
 const listeners = new Set<() => void>();
 
-function readDone(): string {
+function readDone(): { at: number; threadIds: string[] } {
   try {
-    return window.localStorage.getItem(DONE_KEY) ?? "";
+    const [at, ...threadIds] = (window.localStorage.getItem(DONE_KEY) ?? "").split(" ").filter(Boolean);
+    return { at: Number(at) || 0, threadIds };
   } catch {
-    return "";
+    return { at: 0, threadIds: [] };
   }
 }
 
 export function reportDoneChats(threadIds: readonly string[]): void {
   const done = [...threadIds].sort().join(" ");
-  if (done === readDone()) return;
+  if (done === readDone().threadIds.join(" ")) return;
   try {
-    window.localStorage.setItem(DONE_KEY, done);
+    window.localStorage.setItem(DONE_KEY, `${Date.now()} ${done}`);
   } catch {
     // Storage can be full or blocked; the runtime keeps the last list it was given.
   }
@@ -38,8 +39,8 @@ export function useIdleCompactPlan(): void {
   useEffect(() => {
     if (!connected) return;
     const sendPlan = () => {
-      const skip = readDone().split(" ").filter(Boolean);
-      const command = { type: "agentSettings.idleCompact", plan: { enabled, skip } };
+      const { at, threadIds } = readDone();
+      const command = { type: "agentSettings.idleCompact", plan: { enabled, skip: threadIds, skipAt: at } };
       // Refused by a machine that runs an older ZLI: the chip beside Send still compacts there.
       void dispatch({ protocolVersion: 1, commandId: makeCommandId(), command }).catch(() => undefined);
     };

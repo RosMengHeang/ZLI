@@ -29,7 +29,9 @@ export function nextUnread(
       busy.has(before) &&
       (session.status === "ready" || session.status === "failed");
     const failedToStart = before !== undefined && starting.has(before) && session.status === "failed";
-    const still = unread.has(session.sessionId) && (session.compacted || !busy.has(session.status));
+    // A turn starts a moment before its message shows whether it is a compaction, so the mark waits for that.
+    const atWork = busy.has(session.status) && (before === undefined || busy.has(before));
+    const still = unread.has(session.sessionId) && (session.compacted || !atWork);
     if (session.sessionId !== activeSessionId && (finished || failedToStart || still)) next.add(session.sessionId);
   }
   if (next.size === unread.size && [...next].every((id) => unread.has(id))) return unread;

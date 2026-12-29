@@ -27,6 +27,7 @@ import {
   ThreadRequestProjection,
   ThreadTurnProjection,
   ThreadUsageRecord,
+  type TurnCutShort,
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalProjection } from "./terminal.js";
@@ -389,6 +390,7 @@ export function recordTurnStatus(
     status: ThreadProjection["status"];
     turnId?: string | undefined;
     providerTurnId?: string | undefined;
+    cutShort?: TurnCutShort | undefined;
   },
   at: string,
 ): ThreadTurnProjection[] {
@@ -405,7 +407,7 @@ export function recordTurnStatus(
   }
   const ended =
     change.status === "idle"
-      ? "completed"
+      ? (change.cutShort ?? "completed")
       : change.status === "failed"
         ? "failed"
         : change.status === "stopped"

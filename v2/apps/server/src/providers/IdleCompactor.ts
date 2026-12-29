@@ -22,6 +22,10 @@ const MIN_LEFT_MS = 45_000;
 const MIN_AWAY_MS = 15 * 60_000;
 /** Long timers drift across sleep, so a far-off expiry is checked again on the way. */
 const MAX_WAIT_MS = 5 * 60_000;
+/** How soon a due chat is looked at again when something in it still runs or waits. */
+const RETRY_MS = 15_000;
+
+const BUSY: ReadonlySet<ThreadProjection["status"]> = new Set(["starting", "working", "waiting"]);
 
 type Options = { now?: () => number; minAwayMs?: number };
 
@@ -34,7 +38,11 @@ export class IdleCompactor {
   private readonly unsubscribe: () => void;
   private readonly now: () => number;
   private readonly minAwayMs: number;
-  private plan: { enabled: boolean; skip: ReadonlySet<string> } = { enabled: false, skip: new Set() };
+  private plan: { enabled: boolean; skip: ReadonlySet<string>; skipAt: number } = {
+    enabled: false,
+    skip: new Set(),
+    skipAt: 0,
+  };
   /** The usage reports already acted on, so a chat is asked once per break. */
   private readonly asked = new Map<string, string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -56,7 +64,7 @@ export class IdleCompactor {
   }
 
   setPlan(plan: IdleCompactPlan): void {
-    this.plan = { enabled: plan.enabled, skip: new Set(plan.skip) };
+    this.plan = { enabled: plan.enabled, skip: new Set(plan.skip), skipAt: plan.skipAt ?? Number.POSITIVE_INFINITY };
     void this.check().catch(() => undefined);
   }
 
@@ -65,26 +73,32 @@ export class IdleCompactor {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     if (this.stopped || !this.plan.enabled) return;
-    const projection = await this.engine.projection();
-    const now = this.now();
+    let projection = await this.engine.projection();
     let next = Number.POSITIVE_INFINITY;
-    for (const thread of projection.threads) {
-      if (this.plan.skip.has(thread.threadId)) continue;
-      const due = idleCompactDue(projection, thread, this.minAwayMs);
-      if (!due || this.asked.get(thread.threadId) === due.usageId || now > due.expiresAt - MIN_LEFT_MS) continue;
-      if (due.at > now) {
-        next = Math.min(next, due.at);
+    for (const { threadId } of projection.threads) {
+      // The app can switch this off, or close, while the runtime answers.
+      if (this.stopped || !this.plan.enabled) return;
+      const thread = projection.threads.find((entry) => entry.threadId === threadId);
+      const due = thread && idleCompactDue(projection, thread, this.minAwayMs);
+      if (!due || this.asked.get(threadId) === due.usageId) continue;
+      if (this.plan.skip.has(threadId) && !(due.askedAt > this.plan.skipAt)) continue;
+      const now = this.now();
+      if (now > due.expiresAt - MIN_LEFT_MS) continue;
+      if (due.at > now || due.blocked) {
+        next = Math.min(next, Math.max(due.at, now + (due.blocked ? RETRY_MS : 0)));
         continue;
       }
-      this.asked.set(thread.threadId, due.usageId);
+      this.asked.set(threadId, due.usageId);
       await this.compact(thread, due.usageId);
+      // Compacting one chat takes time, so the next is judged on what is true by then.
+      projection = await this.engine.projection();
     }
     // A check that started meanwhile set its own timer.
-    if (this.stopped || !Number.isFinite(next)) return;
+    if (this.stopped || !this.plan.enabled || !Number.isFinite(next)) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(
       () => void this.check().catch(() => undefined),
-      Math.min(Math.max(next - now, 1_000), MAX_WAIT_MS),
+      Math.min(Math.max(next - this.now(), 1_000), MAX_WAIT_MS),
     );
     this.timer.unref?.();
   }
@@ -107,6 +121,7 @@ export class IdleCompactor {
           text: thread.capabilities.compactionInstructions
             ? `${COMPACT_COMMAND} ${DEFAULT_COMPACT_FOCUS}`
             : COMPACT_COMMAND,
+          ifIdleSince: usageId,
         },
       });
     } catch {
@@ -115,12 +130,15 @@ export class IdleCompactor {
   }
 }
 
-/** When an idle chat should compact, or undefined when it should be left as it is. */
+/**
+ * When an idle chat should compact, or undefined when it should be left as it is. `blocked`: something in it still
+ * runs or waits, which can end without the chat itself changing status.
+ */
 function idleCompactDue(
   projection: RuntimeProjection,
   thread: ThreadProjection,
   minAwayMs: number,
-): { at: number; expiresAt: number; usageId: string } | undefined {
+): { at: number; expiresAt: number; usageId: string; askedAt: number; blocked: boolean } | undefined {
   const { threadId } = thread;
   if (thread.status !== "idle" || thread.capabilities.compaction !== "native") return undefined;
   // Only chats the person talks to: a sub-agent's or a buddy's is rarely opened again.
@@ -132,13 +150,26 @@ function idleCompactDue(
   if (!record || !expiresAt || Number.isNaN(reportedAt)) return undefined;
   if ((record.usage.contextTokens ?? 0) < LONG_CHAT_MIN_TOKENS) return undefined;
   if (conversationHeadThread(projection.threads, threadId) !== thread) return undefined;
-  if (projection.queuedMessages?.some((entry) => entry.threadId === threadId)) return undefined;
-  if (projection.requests?.some((entry) => entry.threadId === threadId)) return undefined;
-  if (projection.activities?.some((step) => step.threadId === threadId && step.subAgent && step.status === "running"))
-    return undefined;
   const lastAsk = projection.messages?.findLast(
     (message) => message.threadId === threadId && (message.role === "user" || message.role === "agent"),
   );
   if (!lastAsk || isCompactionRequest(lastAsk)) return undefined;
-  return { at: Math.max(expiresAt - LEAD_MS, reportedAt + minAwayMs), expiresAt, usageId: record.usageId };
+  const blocked =
+    !!projection.queuedMessages?.some((entry) => entry.threadId === threadId) ||
+    !!projection.requests?.some((entry) => entry.threadId === threadId) ||
+    !!projection.activities?.some((step) => step.threadId === threadId && step.subAgent && step.status === "running") ||
+    // An agent it started reports back when it is done, and that starts the chat's next turn.
+    projection.threads.some(
+      (entry) =>
+        entry.startedBy &&
+        BUSY.has(entry.status) &&
+        conversationHeadThread(projection.threads, entry.startedBy) === thread,
+    );
+  return {
+    at: Math.max(expiresAt - LEAD_MS, reportedAt + minAwayMs),
+    expiresAt,
+    usageId: record.usageId,
+    askedAt: Date.parse(lastAsk.createdAt ?? ""),
+    blocked,
+  };
 }

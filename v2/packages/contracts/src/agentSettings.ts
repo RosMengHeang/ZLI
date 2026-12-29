@@ -22,9 +22,14 @@ export type AgentSettings = z.infer<typeof AgentSettings>;
 
 /**
  * Whether the runtime compacts long chats the person stepped away from, just before their prompt cache expires.
- * `skip` lists chats the person is done with. The app says so each time it connects, so nothing is kept on disk.
+ * `skip` lists chats the person is done with, as of `skipAt` (epoch milliseconds): one they wrote in later is in use
+ * again. The app says so each time it connects, so nothing is kept on disk.
  */
-export const IdleCompactPlan = z.object({ enabled: z.boolean(), skip: z.array(ThreadId).max(20_000) });
+export const IdleCompactPlan = z.object({
+  enabled: z.boolean(),
+  skip: z.array(ThreadId).max(20_000),
+  skipAt: z.number().optional(),
+});
 export type IdleCompactPlan = z.infer<typeof IdleCompactPlan>;
 
 /** Handled directly by the runtime server; never stored in the event log. */

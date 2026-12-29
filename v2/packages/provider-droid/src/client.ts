@@ -295,6 +295,8 @@ export class DroidClient {
         instructions ? { customInstructions: instructions } : {},
         COMPACT_TIMEOUT_MS,
       );
+      // Stopped meanwhile: the CLI is still on the full session, and a later turn may already run there.
+      if (this.active !== turn) return;
       const next = typeof result.newSessionId === "string" ? result.newSessionId.trim() : "";
       if (next && next !== this.sessionId) {
         await this.request("droid.load_session", { sessionId: next });

@@ -271,6 +271,27 @@ describe("DroidClient context", () => {
     await client.close();
   });
 
+  it("stays on the full session when the compacted one arrives after Stop", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => undefined;
+    });
+    await client.compactSession();
+    const droid = child(children);
+    const id = droid.requests("droid.compact_session")[0]?.id;
+    await client.interruptTurn();
+    droid.send({
+      jsonrpc: "2.0",
+      type: "response",
+      factoryApiVersion: "1.0.0",
+      id,
+      result: { newSessionId: "sess-late", removedCount: 3 },
+    });
+    await tick();
+    expect(droid.requests("droid.load_session")).toEqual([]);
+    expect(events).not.toContainEqual({ type: "session.identified", sessionId: "sess-late" });
+    await client.close();
+  });
+
   it("stops while compacting without ending the turn twice", async () => {
     const { client, children, events } = await harness({}, (droid) => {
       droid.handlers["droid.compact_session"] = () => undefined;

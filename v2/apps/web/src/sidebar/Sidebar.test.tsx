@@ -468,6 +468,29 @@ describe("Sidebar projects", () => {
     expect(rows[0]?.querySelector(".session-time")).not.toBeNull();
   });
 
+  it("keeps a chat in its place while it compacts", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const at = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+    const compacting = {
+      ...agent(checkoutId),
+      sessionId: "compacting",
+      mode: "chat" as const,
+      status: "working" as const,
+      compacted: true as const,
+      createdAt: at,
+      updatedAt: at,
+    };
+    const { container } = await mount(
+      projection([
+        { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+      ]),
+      { sessions: [compacting] },
+    );
+    const groups = [...container.querySelectorAll(".activity-group")].map((group) => group.getAttribute("aria-label"));
+    expect(groups).toEqual(["Chats"]);
+    expect(container.querySelector(".activity-state.is-working")?.textContent).toBe("Working");
+  });
+
   it("lists every chat by when it moved, naming its project and branch, and narrows to one project", async () => {
     updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
     const now = Date.now();
@@ -589,7 +612,9 @@ describe("Sidebar projects", () => {
     expect(window.localStorage.getItem("zli.chat.archived")).toBeNull();
     expect(window.localStorage.getItem("zli.chat.archive-decided")).toBeNull();
     // The runtime is told, so it does not compact chats the person is done with.
-    expect(window.localStorage.getItem("zli.idleCompact.done")).toBe(`t-${archivedApiId} t-${archivedRepoId}`);
+    expect(window.localStorage.getItem("zli.idleCompact.done")).toMatch(
+      new RegExp(`^\\d+ t-${archivedApiId} t-${archivedRepoId}$`, "u"),
+    );
 
     await act(async () => container.querySelector<HTMLButtonElement>(".sidebar-settled-toggle")?.click());
     expect([...container.querySelectorAll(".sidebar-settled .session-title")].map((n) => n.textContent)).toEqual([

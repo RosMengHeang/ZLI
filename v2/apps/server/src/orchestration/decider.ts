@@ -620,6 +620,17 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             ];
         }
       }
+      // Checked here, with the command, so work that started while ZLI decided to compact still wins.
+      if (command.ifIdleSince) {
+        const latest = projection.usage?.findLast((entry) => entry.threadId === thread.threadId);
+        if (
+          !readyForNext(projection, thread) ||
+          thread.stopRequested ||
+          latest?.usageId !== command.ifIdleSince ||
+          queuedFor(projection, thread.threadId).length > 0
+        )
+          return [];
+      }
       const ended = thread.status === "stopped" || thread.status === "failed";
       if (ended && !thread.providerSessionId)
         throw new DomainError("unsupported_command", "This agent has ended. Start a new chat to send it more.");
@@ -841,6 +852,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           ...(command.capabilities ? { capabilities: command.capabilities } : {}),
           ...(command.errorMessage ? { errorMessage: command.errorMessage } : {}),
           ...(command.usageLimit ? { usageLimit: command.usageLimit } : {}),
+          ...(command.cutShort ? { cutShort: command.cutShort } : {}),
         },
       ];
     case "thread.fork.resolved": {

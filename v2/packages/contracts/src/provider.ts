@@ -447,6 +447,9 @@ export const ThreadTurnProjection = z.object({
   completedAt: z.string().datetime({ offset: true }).optional(),
   status: z.enum(["completed", "failed", "stopped"]).optional(),
 });
+/** How a turn ended when it did not run to its end but left the chat ready for the next message. */
+export const TurnCutShort = z.enum(["failed", "stopped"]);
+export type TurnCutShort = z.infer<typeof TurnCutShort>;
 export type ThreadTurnProjection = z.infer<typeof ThreadTurnProjection>;
 
 /** One turn's usage. Kept after its session is deleted, so spend history stays complete. */

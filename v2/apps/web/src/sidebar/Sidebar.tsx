@@ -488,7 +488,7 @@ export const Sidebar = memo(function Sidebar({
     const askedAt = session.thread ? askedAtByThread.get(session.thread.threadId) : undefined;
     return chatSettled({
       // What the row shows: a chat whose sub-agent still runs or waits is not done.
-      status: shownStatus(session),
+      status: placeStatus(session),
       pullRequestState: pullRequest?.state,
       choice: settledChoices.choice(session.sessionId, settleKey(pullRequest), askedAt),
       unread: unread.has(session.sessionId),
@@ -595,6 +595,11 @@ export const Sidebar = memo(function Sidebar({
   /** What a chat's row says it is doing: a chat whose sub-agent runs or needs the person counts as doing so itself. */
   const shownStatus = (session: AgentSession) =>
     blockedTree.has(session.sessionId) ? "waiting" : displayStatus(session);
+  /** Where a chat belongs. Compacting is not work, so a chat keeps its place while its row says Working. */
+  const placeStatus = (session: AgentSession) =>
+    session.compacted && session.status === "working" && !workingTree.has(session.sessionId)
+      ? "ready"
+      : shownStatus(session);
   const doneThreadIds = sessions.flatMap((session) =>
     session.thread && isSettled(session) ? [session.thread.threadId] : [],
   );
@@ -1894,7 +1899,7 @@ export const Sidebar = memo(function Sidebar({
       (sessionId) => layout.chatPinned(sessionId),
       heldChat.current,
       (chat) => (isRemoteItem(chat) ? isRemoteSettled(chat) : isSettled(chat)),
-      (chat) => (isRemoteItem(chat) ? chat.status : shownStatus(chat)),
+      (chat) => (isRemoteItem(chat) ? chat.status : placeStatus(chat)),
     );
   /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
   const renderDrafts = (all: readonly AgentSession[], withPlace: boolean) => {

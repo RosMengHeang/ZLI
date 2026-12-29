@@ -56,6 +56,7 @@ import {
   ThreadSuggestion,
   ThreadVisual,
   ThreadVisualReadCommand,
+  TurnCutShort,
   TurnUsage,
   UsageLimitStop,
 } from "./provider.js";
@@ -238,6 +239,11 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     fromThreadId: ThreadId.optional(),
     /** ZLI picking up cut-off work by itself: refused once the person has stopped the agent. */
     unlessStopped: z.literal(true).optional(),
+    /**
+     * ZLI compacting a chat nobody is using: dropped unless the chat is still idle with nothing waiting, and this
+     * is still its latest usage record.
+     */
+    ifIdleSince: z.string().min(1).max(300).optional(),
   }),
   z.object({ type: z.literal("thread.queue.remove"), threadId: ThreadId, queueId: z.string().min(1).max(200) }),
   /** Moves a queued message to the front and interrupts the running turn so it goes next. */
@@ -269,6 +275,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     capabilities: ProviderCapabilities.optional(),
     errorMessage: z.string().min(1).optional(),
     usageLimit: UsageLimitStop.optional(),
+    /** With idle: the turn was stopped or failed rather than finished. */
+    cutShort: TurnCutShort.optional(),
   }),
   /** Whether a chat stopped at the usage limit carries on by itself once the limit resets. */
   z.object({ type: z.literal("thread.limit.resume"), threadId: ThreadId, autoResume: z.boolean() }),

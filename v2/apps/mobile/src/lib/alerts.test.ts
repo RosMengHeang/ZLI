@@ -43,6 +43,8 @@ describe("agentAlerts", () => {
     const after = withThread(quiet, ids.waiting, { status: "idle" });
     expect(agentAlerts(before, after)).toMatchObject([{ kind: "finished" }]);
     expect(agentAlerts({ ...before, messages }, { ...after, messages })).toEqual([]);
+    const broken = withThread(quiet, ids.waiting, { status: "failed", errorMessage: "Signed out" });
+    expect(agentAlerts({ ...before, messages }, { ...broken, messages })).toMatchObject([{ kind: "failed" }]);
   });
 
   it("names and opens the conversation a buddy's news came from, not its hidden thread", () => {

@@ -123,6 +123,7 @@ import {
   latestSummary,
   nativeCompactedAt,
   nativeCompactedTokens,
+  nativeCompactionEnd,
   returnCompactAt,
   shouldAutoCompact,
   summaryCompactedTokens,
@@ -366,9 +367,13 @@ export function ChatView({
     useCallback((value: RuntimeProjection | undefined) => entriesForThread(value?.usage, threadId), [threadId]),
     shallowArrayEqual,
   );
+  const ownTurns = useRuntimeSelector(
+    useCallback((value: RuntimeProjection | undefined) => entriesForThread(value?.turns, threadId), [threadId]),
+    shallowArrayEqual,
+  );
   const compactedAt = useMemo(
-    () => nativeCompactedAt(messages, thread.status === "working" || thread.status === "starting"),
-    [messages, thread.status],
+    () => nativeCompactedAt(messages, thread.status === "working" || thread.status === "starting", ownTurns),
+    [messages, thread.status, ownTurns],
   );
   // An agent that leaves its window out of its report gets the model's known window, so the ring can fill.
   const context = useMemo(
@@ -618,14 +623,16 @@ export function ChatView({
         .slice(said.indexOf(request) + 1)
         .some((message) => (message.role === "user" || message.role === "agent") && !isCompactionRequest(message));
       if (compaction.mode === "native") {
+        const turns = turnTimes.filter((turn) => turn.threadId === request.threadId);
+        const end = nativeCompactionEnd(request, said, turns);
         views.set(compaction.requestId, {
-          compaction,
+          compaction: end === "failed" && !compaction.outcome ? { ...compaction, outcome: "failed" } : compaction,
           kept,
-          state: running && !sentAfter ? "compacting" : "done",
+          state: running && !sentAfter ? "compacting" : end === "stopped" ? "stopped" : "done",
           tokens: nativeCompactedTokens({
             requestId: request.messageId,
             messages: said,
-            turns: turnTimes.filter((turn) => turn.threadId === request.threadId),
+            turns,
             usage: usageOf,
           }),
         });
@@ -910,7 +917,12 @@ export function ChatView({
       ? undefined
       : (options.kept ??
         checkpointContext(
-          pendingNativeCheckpoint(messages, [...earlierMessages, ...messages], [...earlierActivities, ...activities]),
+          pendingNativeCheckpoint(
+            messages,
+            [...earlierMessages, ...messages],
+            [...earlierActivities, ...activities],
+            ownTurns,
+          ),
         ));
     const parent = thread.startedBy && conversationHeadThread(projection.threads, thread.startedBy);
     const inventory =
