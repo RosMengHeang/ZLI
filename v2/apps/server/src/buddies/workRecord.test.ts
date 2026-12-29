@@ -76,4 +76,11 @@ describe("workRecord", () => {
     expect(proofLine(workRecord([edit("a.ts"), run("pnpm test")], []))).toBe("pnpm test passed, 1 file changed.");
     expect(proofLine(workRecord([], []))).toBe("");
   });
+
+  it("names a check without the folder it ran in or what caught its output", () => {
+    const line = (command: string) => proofLine(workRecord([edit("a.ts"), run(command)], []));
+    expect(line('cd "C:/work/a folder" && node --test 2>&1 | tail -20')).toBe("node --test passed, 1 file changed.");
+    expect(line("cd /work/app; pnpm test > out.txt")).toBe("pnpm test passed, 1 file changed.");
+    expect(line("pnpm lint || pnpm test")).toBe("pnpm lint || pnpm test passed, 1 file changed.");
+  });
 });

@@ -57,9 +57,15 @@ export function workRecord(
   return { files, added: sum("additions"), removed: sum("deletions"), checks, proof };
 }
 
+/** The command itself, without the folder it ran in or what caught its output. */
+function shortCommand(command: string): string {
+  const own = command.replace(/^cd (?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*/u, "");
+  return own.split(/\s+(?:\d?>|\|(?!\|))/u)[0]?.trim() || command;
+}
+
 /** "pnpm test passed, 4 files changed." Empty when there is nothing to show. */
 export function proofLine({ checks, files }: WorkRecord): string {
-  const passed = checks.filter((check) => check.passed).map((check) => oneLine(check.command, 60));
+  const passed = checks.filter((check) => check.passed).map((check) => oneLine(shortCommand(check.command), 60));
   const parts = [
     ...(passed.length > 0 ? [`${passed.slice(-2).join(" and ")} passed`] : []),
     ...(files.length > 0 ? [`${files.length} ${files.length === 1 ? "file" : "files"} changed`] : []),

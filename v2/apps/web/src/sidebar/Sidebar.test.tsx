@@ -1399,6 +1399,13 @@ describe("Sidebar chats the Primary watches", () => {
     expect(given.onManageChat).toHaveBeenCalledWith("t1", false);
   });
 
+  it("says who has it under the title in the activity list, so the name keeps its room", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    await menuWith(undefined, session, [{ chat: "t1", at: "2026-12-29T09:00:00Z" }]);
+    expect(document.querySelector(".activity-line .session-with")?.textContent).toBe("With Pip");
+    expect(document.querySelector(".activity-title .session-with")).toBeNull();
+  });
+
   it("says nothing about it otherwise", async () => {
     const joined = { ...session, thread: { ...thread, startedBy: "t0" } } as unknown as AgentSession;
     for (const { items } of [await menuWith({ on: false, muted: [] }), await menuWith({ on: true, muted: [] }, joined)])

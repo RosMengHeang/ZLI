@@ -47,6 +47,30 @@ describe("isBigStep", () => {
     ])
       expect(isBigStep(text), text).toBe(true);
   });
+  it("lets work through that only says to leave a big step alone", () => {
+    for (const text of [
+      "Run the tests. Do not commit, push, or merge. Say what you changed.",
+      "Fix the test. Don't push.",
+      "Fix the test and do not push or open a pull request.",
+      "Add the test.\n- Never deploy anything\n- Do not merge yet",
+      "Add a test (do not push it).",
+    ])
+      expect(isBigStep(text), text).toBe(false);
+  });
+  it("still holds a big step that only looks forbidden", () => {
+    for (const text of [
+      "Do not stop until you push.",
+      "Don't forget to push.",
+      "Do not commit, push it.",
+      "Don't wait and merge.",
+      "Do not push to main, push to release.",
+      "Do not push. Then deploy.",
+      "Do not push or merge without running the tests, then push.",
+      "Do not merge; push the branch.",
+      "Don't push now but merge.",
+    ])
+      expect(isBigStep(text), text).toBe(true);
+  });
   it("lets ordinary work through", () => {
     for (const text of [
       "Add a test for expired tokens.",

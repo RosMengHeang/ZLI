@@ -1417,7 +1417,7 @@ export const Sidebar = memo(function Sidebar({
                     </span>
                   ) : null}
                   {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
-                  {withPrimary(session)}
+                  {twoLine ? null : withPrimary(session)}
                 </>
               ) : (
                 <>
@@ -1434,6 +1434,7 @@ export const Sidebar = memo(function Sidebar({
               // said, or else where it works.
               <span className="session-sub">
                 {agentName ? <span className="session-name">{agentName}</span> : null}
+                {withPrimary(session)}
                 {found ? (
                   <span className="session-state is-said session-found">
                     {found.snippet.slice(0, found.start)}
@@ -1859,6 +1860,7 @@ export const Sidebar = memo(function Sidebar({
             lines={rowLines}
             mark={<AgentStack providers={chatAgents(session, subAgents)} size={14} />}
             part={(detail) => renderDetail(session, detail)}
+            tag={withPrimary(session)}
             state={(withTime) =>
               attentionLabel(session) ? (
                 <span className="activity-state is-waiting">{attentionLabel(session)}</span>
@@ -1891,7 +1893,6 @@ export const Sidebar = memo(function Sidebar({
                 ) : null}
                 <span className="session-title">{title}</span>
                 {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
-                {withPrimary(session)}
                 {prShown ? <ChatPullRequestMark session={session} /> : null}
               </>
             }

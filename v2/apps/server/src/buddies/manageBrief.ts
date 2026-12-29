@@ -45,8 +45,19 @@ const BIG_STEPS: readonly RegExp[] = [
   /\b(?:delet|remov|drop|wip|truncat|purg|eras|destroy)\w*\b[^.\n]{0,60}\b(?:data|databases?|db|tables?|records?|users?|accounts?|branch(?:es)?|worktrees?|repos?|repositor(?:y|ies)|folders?|director(?:y|ies)|volumes?|buckets?|backups?)\b/iu,
   /\brm\s+-\w*[rf]|\breset\s+--hard|--force\b|\bclean\s+-\w*f/iu,
 ];
+const LEFT_ALONE =
+  "(?:commit|push|merge|deploy|publish|release|open (?:an? |any )?(?:pr|pull request)s?)(?: (?:anything|it|them|yet|(?:any |the |your )?changes))?";
+/**
+ * "Do not commit, push, or merge": models add this to harmless steps. Only a list of plain verbs that joins with "or"
+ * and ends its sentence counts, so "do not stop until you push" and "do not commit, push it" are still held.
+ */
+const FORBIDDEN = new RegExp(
+  `\\b(?:do not|don['’]t|never) (?:${LEFT_ALONE}(?:, ${LEFT_ALONE})*,? (?:or|nor) )?${LEFT_ALONE}(?=\\s*(?:[.!;)\\n]|$))`,
+  "giu",
+);
 export function isBigStep(text: string): boolean {
-  return BIG_STEPS.some((pattern) => pattern.test(text));
+  const asked = text.replace(FORBIDDEN, "");
+  return BIG_STEPS.some((pattern) => pattern.test(asked));
 }
 
 export type ManageAsk = { thread: ThreadProjection; title: string; goal?: string; record: WorkRecord };
