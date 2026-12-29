@@ -19,6 +19,8 @@ export class PhoneDevices {
   #timer: NodeJS.Timeout | undefined;
   #stills = false;
   #waitForKey = true;
+  /** Frames were skipped while the connection was behind, and no key frame was asked for since. */
+  #skipped = false;
   #pending = 0;
   #queue = Promise.resolve();
 
@@ -64,6 +66,7 @@ export class PhoneDevices {
     clearTimeout(this.#timer);
     this.#stills = false;
     this.#waitForKey = true;
+    this.#skipped = false;
     if (!id) return;
     this.host.manager.leases.release(id, this.#viewer);
     await this.host.manager.stopStream(id, this.#viewer).catch(() => {});
@@ -190,10 +193,16 @@ export class PhoneDevices {
     } else if (!this.#stills && event.type === "frame") {
       if (this.congested()) {
         this.#waitForKey = true;
+        this.#skipped = true;
         return;
       }
-      if (this.#waitForKey && !event.key) return;
+      if (this.#waitForKey && !event.key) {
+        if (this.#skipped) this.host.manager.requestKeyFrame(deviceId);
+        this.#skipped = false;
+        return;
+      }
       this.#waitForKey = false;
+      this.#skipped = false;
       this.send({
         kind: "frame",
         deviceId,

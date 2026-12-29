@@ -8,6 +8,7 @@ import { FakeProcessRunner } from "./FakeProcessRunner.js";
 import {
   encodeInjectKeycode,
   encodeInjectText,
+  encodeResetVideo,
   encodeRotateDevice,
   KeyAction,
   type VideoEvent,
@@ -165,7 +166,51 @@ describe("device manager", () => {
     expect(sent).toEqual([encodeInjectText("hi"), encodeRotateDevice()]);
   });
 
-  it("shares one stream between viewers and stops it with the last one", async () => {
+  it("asks running video for a new picture when a window joins, and keeps it a while for one that comes back", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: Buffer[] = [];
+      const closed: (string | undefined)[] = [];
+      let starts = 0;
+      const devices = new DeviceManager({
+        android: androidFake() as unknown as AndroidDriver,
+        ios: new FakeDriver("ios", [iphone]),
+        scrcpyServer: async () => "/zli/scrcpy-server",
+        startScrcpy: async () => {
+          starts += 1;
+          return {
+            send: (message: Buffer) => sent.push(message) > 0,
+            close: async (reason?: string) => void closed.push(reason),
+            closed: false,
+          };
+        },
+      });
+      await devices.startStream(pixel.deviceId, "panel");
+      await devices.startStream(pixel.deviceId, "window-7");
+      expect(sent).toEqual([encodeResetVideo()]);
+      await devices.stopStream(pixel.deviceId, "window-7");
+      await devices.stopStream(pixel.deviceId, "panel");
+      expect(devices.viewerCount(pixel.deviceId)).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(29_000);
+      await devices.startStream(pixel.deviceId, "panel");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect({ starts, closed, resets: sent.length }).toEqual({ starts: 1, closed: [], resets: 2 });
+
+      await devices.stopStream(pixel.deviceId, "panel");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(closed).toHaveLength(1);
+      await devices.startStream(pixel.deviceId, "panel");
+      expect(starts).toBe(2);
+      // A device that shuts down does not wait.
+      await devices.stopStream(pixel.deviceId);
+      expect(closed).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the video over for a window that joins when the device cannot be asked", async () => {
     const sessions: { closed: boolean; reason?: string }[] = [];
     let closing: Promise<void> | undefined;
     const devices = new DeviceManager({
@@ -176,7 +221,7 @@ describe("device manager", () => {
         const session = { closed: false } as { closed: boolean; reason?: string };
         sessions.push(session);
         return {
-          send: () => true,
+          send: () => false,
           close: async (reason?: string) => {
             session.closed = true;
             if (reason) session.reason = reason;
@@ -202,6 +247,7 @@ describe("device manager", () => {
     await devices.startStream(pixel.deviceId, "window-7");
     expect(sessions).toHaveLength(3);
     await devices.stopStream(pixel.deviceId, "window-7");
+    await devices.stopStream(pixel.deviceId);
     expect(sessions[2]?.closed).toBe(true);
     expect(devices.viewerCount(pixel.deviceId)).toBe(0);
 
@@ -245,7 +291,7 @@ describe("device manager", () => {
     video?.({ type: "frame", key: true, pts: 1n, data: Buffer.from([1]) });
     expect(seen).toEqual([
       ["info", ["window-1"]],
-      ["info", ["window-1", "window-7"]],
+      ["info", ["window-7"]],
       ["frame", ["window-7"]],
     ]);
   });
