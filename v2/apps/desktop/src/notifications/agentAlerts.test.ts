@@ -74,6 +74,13 @@ describe("agent alerts", () => {
     expect(detectAgentAlerts(alertState(after), after)).toEqual([]);
   });
 
+  it("stays silent when the turn that ended only compacted the chat", () => {
+    const before = alertState(projection({ threads: [{ threadId: "t1", status: "working" }] }));
+    const after = projection({ threads: [{ threadId: "t1", status: "idle" }] });
+    const messages = [{ messageId: "m2", threadId: "t1", role: "user", text: "/compact" }];
+    expect(detectAgentAlerts(before, { ...after, messages } as unknown as AlertProjection)).toEqual([]);
+  });
+
   it("stays silent for a session that becomes ready or for threads it has not seen before", () => {
     const before = alertState(projection({ threads: [{ threadId: "t1", status: "starting" }] }));
     const after = projection({

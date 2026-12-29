@@ -2218,6 +2218,76 @@ describe("ChatView compacting", () => {
     ).toEqual(["/compact"]);
   });
 
+  describe("coming back to a long chat", () => {
+    const at = (cacheExpiresAt: number, contextTokens = 240_000) =>
+      [
+        {
+          ...fullContext[0],
+          usage: { contextTokens, contextWindow: 1_000_000, promptCacheExpiresAt: cacheExpiresAt },
+        },
+      ] as NonNullable<RuntimeProjection["usage"]>;
+    const type = async (container: HTMLElement, text: string) => {
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(textarea, text);
+        textarea?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => button(container, "Send")?.click());
+    };
+    const sent = (dispatched: Awaited<ReturnType<typeof render>>["dispatched"]) =>
+      dispatched.filter((entry) => entry.command.type === "thread.queue").map((entry) => entry.command);
+    const chip = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(".composer-compact");
+    const open = (usage: NonNullable<RuntimeProjection["usage"]>) =>
+      render(projectionWith({ threads: [native], providers, messages: said, usage }));
+
+    it("compacts before the message once the cache has expired, and carries the person's words over", async () => {
+      const { container, dispatched } = await open(at(Date.now() - 1_000));
+      expect(chip(container)?.textContent).toBe("Compact240k");
+      expect(sent(dispatched)).toEqual([]);
+      await type(container, "Now the signup page");
+      expect(sent(dispatched).map((command) => command.text)).toEqual(["/compact", "Now the signup page"]);
+      expect(String(sent(dispatched)[1]?.context)).toContain("> Fix the login");
+    });
+
+    it("does the same for a chat ZLI has not resumed since it restarted, but not one that cannot resume", async () => {
+      const stopped = { ...native, status: "stopped" } as ThreadProjection;
+      const usage = at(Date.now() - 1_000);
+      const resumable = await render(
+        projectionWith({ threads: [{ ...stopped, providerSessionId: "s1" }], providers, messages: said, usage }),
+      );
+      await type(resumable.container, "Now the signup page");
+      expect(sent(resumable.dispatched).map((command) => command.text)).toEqual(["/compact", "Now the signup page"]);
+      document.body.replaceChildren();
+      const ended = await render(projectionWith({ threads: [stopped], providers, messages: said, usage }));
+      expect(chip(ended.container)).toBeNull();
+    });
+
+    it("sends as is when the person keeps the full history", async () => {
+      const { container, dispatched } = await open(at(Date.now() - 1_000));
+      await act(async () => chip(container)?.click());
+      expect(chip(container)?.textContent).toBe("Keep240k");
+      await type(container, "Now the signup page");
+      expect(sent(dispatched).map((command) => command.text)).toEqual(["Now the signup page"]);
+    });
+
+    it("sends the agent's own commands as they are", async () => {
+      const { container, dispatched } = await open(at(Date.now() - 1_000));
+      await type(container, "/review the diff");
+      expect(sent(dispatched).map((command) => command.text)).toEqual(["/review the diff"]);
+    });
+
+    it("leaves a warm chat and a small chat alone", async () => {
+      expect(chip((await open(at(Date.now() + 60_000))).container)).toBeNull();
+      document.body.replaceChildren();
+      expect(chip((await open(at(Date.now() - 1_000, 90_000))).container)).toBeNull();
+    });
+  });
+
+  it("keeps the meter, without a number, for an agent that has not reported its context", async () => {
+    const { container } = await render(projectionWith({ threads: [idle], messages: said }));
+    expect(container.querySelector(".composer-context")?.getAttribute("aria-label")).toBe("Context: no reading yet");
+  });
+
   it("does not compact while a turn runs", async () => {
     const { dispatched } = await render(
       projectionWith({ threads: [{ ...native, status: "working" }], providers, messages: said, usage: fullContext }),
@@ -2251,7 +2321,7 @@ describe("ChatView compacting", () => {
         ] as RuntimeProjection["usage"],
       }),
     );
-    expect(container.querySelector(".chat-switch-text")?.textContent).toBe("Compacted · saved ~160k tokens");
+    expect(container.querySelector(".chat-switch-text")?.textContent).toBe("Compacted 180k → 20k tokens");
     expect([...container.querySelectorAll(".chat-message-user")].map((row) => row.textContent)).not.toEqual(
       expect.arrayContaining([expect.stringContaining("/compact")]),
     );

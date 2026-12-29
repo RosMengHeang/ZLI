@@ -25,4 +25,11 @@ describe("usage helpers", () => {
     expect(compactUsage({ inputTokens: 5, outputTokens: undefined, contextWindow: 0 })).toEqual({ inputTokens: 5 });
     expect(compactUsage({ outputTokens: undefined })).toBeUndefined();
   });
+
+  it("drops an empty context, which no running session has", () => {
+    expect(compactUsage({ inputTokens: 0, contextTokens: 0, contextWindow: 200_000 })).toEqual({
+      inputTokens: 0,
+      contextWindow: 200_000,
+    });
+  });
 });

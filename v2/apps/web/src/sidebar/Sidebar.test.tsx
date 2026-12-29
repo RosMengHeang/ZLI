@@ -588,6 +588,8 @@ describe("Sidebar projects", () => {
     expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("2");
     expect(window.localStorage.getItem("zli.chat.archived")).toBeNull();
     expect(window.localStorage.getItem("zli.chat.archive-decided")).toBeNull();
+    // The runtime is told, so it does not compact chats the person is done with.
+    expect(window.localStorage.getItem("zli.idleCompact.done")).toBe(`t-${archivedApiId} t-${archivedRepoId}`);
 
     await act(async () => container.querySelector<HTMLButtonElement>(".sidebar-settled-toggle")?.click());
     expect([...container.querySelectorAll(".sidebar-settled .session-title")].map((n) => n.textContent)).toEqual([

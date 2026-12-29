@@ -72,6 +72,7 @@ import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
 import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
+import { IdleCompactor } from "./providers/IdleCompactor.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
@@ -399,7 +400,6 @@ export async function startRuntime(options: {
     metroEnv: (worktreeId: string | undefined) => projectionMetroEnv(engine, worktreeId),
     instructionsDir: join(dirname(databasePath), "instructions"),
     privateDir: dirname(databasePath),
-    claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
     suggestPrompts,
     acpAgents: savedAcpAgents,
   };
@@ -524,6 +524,10 @@ export async function startRuntime(options: {
   });
   const mock = mockLimits ? mockPlanLimits() : undefined;
   let usageLimitResumer: UsageLimitResumer | undefined;
+  const idleCompactor = new IdleCompactor(engine, {
+    // Shorter for tests, which cannot wait out a real break.
+    ...(process.env.ZLI_IDLE_COMPACT_AWAY_MS ? { minAwayMs: Number(process.env.ZLI_IDLE_COMPACT_AWAY_MS) } : {}),
+  });
   const planLimits = new PlanLimits({
     // The usual login shows only when its provider is available; the harness has no real CLIs, so it shows all.
     targets: async (): Promise<LimitTarget[]> => {
@@ -670,6 +674,7 @@ export async function startRuntime(options: {
         if (saved.suggestPrompts === false) await providerReactor.clearSuggestions();
         return saved;
       },
+      idleCompact: (plan) => idleCompactor.setPlan(plan),
     },
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
@@ -807,6 +812,7 @@ export async function startRuntime(options: {
       await signInBroker.stop();
       providerReactor.stop();
       usageLimitResumer?.stop();
+      idleCompactor.stop();
       unfollowTurns();
       chatTitler.stop();
       checkpoints.stop();

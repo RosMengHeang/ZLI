@@ -13,11 +13,13 @@ import {
   isCompactionNotice,
   knownContextWindow,
   latestSummary,
-  nativeTokensSaved,
+  nativeCompactedAt,
+  nativeCompactedTokens,
+  returnCompactAt,
   SUMMARY_REQUEST,
   shouldAutoCompact,
+  summaryCompactedTokens,
   summaryContext,
-  summaryTokensSaved,
   withKnownWindow,
 } from "./compaction.js";
 
@@ -177,7 +179,6 @@ describe("knownContextWindow", () => {
 describe("shouldAutoCompact", () => {
   const base = {
     enabled: true,
-    threshold: 0.85,
     context: { tokens: 180_000, window: 200_000 },
     idle: true,
     busy: false,
@@ -198,6 +199,38 @@ describe("shouldAutoCompact", () => {
   });
 });
 
+describe("returnCompactAt", () => {
+  it("is when Claude's cache expires, or 70 minutes after another agent's last report", () => {
+    expect(returnCompactAt({ tokens: 240_000, cacheExpiresAt: 5_000, reportedAt: 1_000 })).toBe(5_000);
+    expect(returnCompactAt({ tokens: 240_000, reportedAt: 1_000 })).toBe(1_000 + 70 * 60_000);
+  });
+
+  it("leaves chats under 200k tokens, and ones without a reading or a time, as they are", () => {
+    expect(returnCompactAt({ tokens: 199_999, cacheExpiresAt: 5_000 })).toBeUndefined();
+    expect(returnCompactAt({ tokens: 240_000 })).toBeUndefined();
+    expect(returnCompactAt(undefined)).toBeUndefined();
+  });
+});
+
+describe("nativeCompactedAt", () => {
+  const at = "2026-11-21T10:05:00.000Z";
+  const compact = { ...message("u2", "user", "/compact"), createdAt: at };
+  const before = [message("u1", "user", "Fix it"), message("a1", "assistant", "Done"), compact];
+
+  it("is the time of the last compaction the agent finished", () => {
+    expect(nativeCompactedAt(before, false)).toBe(Date.parse(at));
+    expect(nativeCompactedAt([...before, message("u3", "user", "Next")], true)).toBe(Date.parse(at));
+  });
+
+  it("does not count one still running, skipped, or failed", () => {
+    expect(nativeCompactedAt(before, true)).toBeUndefined();
+    expect(nativeCompactedAt([...before, message("a2", "assistant", "Nothing to compact.")], false)).toBeUndefined();
+    expect(
+      nativeCompactedAt([...before, message("a2", "assistant", "Compaction failed: No credits")], false),
+    ).toBeUndefined();
+  });
+});
+
 describe("endsWithCompaction", () => {
   it("is true right after a compaction request or its summary", () => {
     expect(endsWithCompaction([message("u1", "user", "/compact")])).toBe(true);
@@ -210,7 +243,7 @@ describe("endsWithCompaction", () => {
   });
 });
 
-describe("tokens saved", () => {
+describe("compacted tokens", () => {
   const record = (turnId: string, at: string, contextTokens: number): ThreadUsageRecord => ({
     usageId: `${turnId}-usage`,
     threadId,
@@ -221,8 +254,8 @@ describe("tokens saved", () => {
   });
   const turn = (turnId: string, startedAt: string): ThreadTurnProjection => ({ threadId, turnId, startedAt });
 
-  it("reads a native compaction's saving from the usage before and during its turn", () => {
-    const saved = nativeTokensSaved({
+  it("reads a native compaction's sizes from the usage before and during its turn", () => {
+    const saved = nativeCompactedTokens({
       requestId: "u2",
       messages: [
         message("u1", "user", "Fix it"),
@@ -232,12 +265,12 @@ describe("tokens saved", () => {
       turns: [turn("t2", "2026-11-21T10:05:00Z"), turn("t1", "2026-11-21T10:00:00Z")],
       usage: [record("t1", "2026-11-21T10:01:00Z", 150_000), record("t2", "2026-11-21T10:05:30Z", 12_000)],
     });
-    expect(saved).toBe(138_000);
+    expect(saved).toEqual({ before: 150_000, after: 12_000 });
   });
 
   it("says nothing when the compaction turn reported no context", () => {
     expect(
-      nativeTokensSaved({
+      nativeCompactedTokens({
         requestId: "u1",
         messages: [message("u1", "user", "/compact")],
         turns: [turn("t1", "2026-11-21T10:05:00Z")],
@@ -247,8 +280,15 @@ describe("tokens saved", () => {
   });
 
   it("estimates the summary way from the fresh session, or the summary's size before it reports", () => {
-    expect(summaryTokensSaved({ before: 100_000, freshContext: 8_000, summary: "x" })).toBe(92_000);
-    expect(summaryTokensSaved({ before: 100_000, freshContext: undefined, summary: "x".repeat(4_000) })).toBe(99_000);
-    expect(summaryTokensSaved({ before: undefined, freshContext: 8_000, summary: "x" })).toBeUndefined();
+    expect(summaryCompactedTokens({ before: 100_000, freshContext: 8_000, summary: "x" })).toEqual({
+      before: 100_000,
+      after: 8_000,
+    });
+    expect(summaryCompactedTokens({ before: 100_000, freshContext: undefined, summary: "x".repeat(4_000) })).toEqual({
+      before: 100_000,
+      after: 1_000,
+      estimated: true,
+    });
+    expect(summaryCompactedTokens({ before: undefined, freshContext: 8_000, summary: "x" })).toBeUndefined();
   });
 });

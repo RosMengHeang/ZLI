@@ -107,8 +107,9 @@ export async function resolveDroidCommand(probe: CliProbe = createDefaultCliProb
  *   grok, goose, opencode,   /compact    no           native
  *   devin
  *   antigravity              /compact    yes          native
- *   gemini, cursor-agent,    none        yes (ZLI's)  summary: ZLI asks for a summary, then starts a
- *   droid                                             fresh session seeded with it
+ *   droid                    /compact    yes          native, as droid.compact_session (its own adapter)
+ *   gemini, cursor-agent     none        yes (ZLI's)  summary: ZLI asks for a summary, then starts a
+ *                                                     fresh session seeded with it
  *
  * Gemini's /compress exists only in its own terminal UI; its ACP command list has none, so it stays on the summary.
  */
@@ -231,8 +232,6 @@ export type ProviderRegistryOptions = {
   metroEnv?: MetroEnvSource;
   /** Where Claude chat agents read their ZLI instructions from. Without it they start with Claude Code's prompt alone. */
   instructionsDir?: string;
-  /** Read at each Claude chat start: the token count at which Claude summarizes older context, or undefined for Claude's own setting. */
-  claudeAutoCompactTokens?: () => number | undefined;
   /** Saved dynamic ACP agents (from the ACP Registry or custom configs) to register on startup. */
   acpAgents?: readonly SavedAcpAgent[];
   /** Whether Claude guesses the person's next message after each turn. Read each time a Claude chat starts. */
@@ -411,7 +410,6 @@ export function createProviderRegistry(
     new ClaudeCodeProviderAdapter({
       createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, title, ...input }) => {
         await trustFolder("claude-code", { cwd: input.cwd, account, trustedProjectPath });
-        const autoCompactTokens = options.claudeAutoCompactTokens?.();
         // Claude's config file sits in ZLI's own folder, so the tool host's token stays out of the project.
         const servers = await fileServers(worktreeId, input.cwd, callerThreadId);
         return ClaudeCodeClient.start({
@@ -422,7 +420,6 @@ export function createProviderRegistry(
           ...(await claudeMcpConfig(worktreeId, servers.specs)),
           ...(await claudeInstructions()),
           ...(title ? { name: title } : {}),
-          ...(autoCompactTokens !== undefined ? { autoCompactTokens } : {}),
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
           // Nobody types in an unattended chat, so a guess there would only cost tokens.
           ...(!input.unattended && options.suggestPrompts?.() ? { promptSuggestions: true } : {}),

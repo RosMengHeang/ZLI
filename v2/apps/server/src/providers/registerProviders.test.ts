@@ -88,6 +88,8 @@ describe("createProviderRegistry", () => {
       conversationRollback: false,
       modelSwitch: "in-session",
       permissionSwitch: "in-session",
+      compaction: "native",
+      compactionInstructions: true,
     });
     expect(registry.get("cursor-agent")?.capabilities).toEqual({
       exactResume: false,
@@ -111,7 +113,7 @@ describe("createProviderRegistry", () => {
       codex: nativeNoFocus,
       "claude-code": native,
       "cursor-agent": summary,
-      droid: summary,
+      droid: native,
       opencode: nativeNoFocus,
       gemini: summary,
       copilot: native,

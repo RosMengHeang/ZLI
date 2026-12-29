@@ -28,17 +28,20 @@ export function contextTone(percent: number): "ok" | "warn" | "full" {
  * How full the context window was after the agent's last turn, as a small ring that fills with it. Hovering or
  * focusing the ring shows the popup; clicking keeps it open until Escape or a press outside it. The popup has the
  * share, the token counts, the last turn and the whole session, and "Compact now" when the chat can compact.
+ * Without a reading from the agent the ring stays, empty, and the popup says so.
  */
 export function ContextMeter({
   context,
+  agentName,
   session,
   now = Date.now,
 }: {
-  context: ContextUsage;
+  context: ContextUsage | undefined;
+  agentName: string;
   session?: SessionUsage | undefined;
   now?: () => number;
 }) {
-  const { tokens, window, turn } = context;
+  const { tokens, window, turn } = context ?? {};
   const action = useCompactAction();
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -55,13 +58,22 @@ export function ContextMeter({
     gap: 8,
     edge: 8,
   });
-  const share = window ? Math.min(1, tokens / window) : undefined;
+  const share = window && tokens !== undefined ? Math.min(1, tokens / window) : undefined;
   const percent = share === undefined ? undefined : Math.round(share * 100);
   const tone = percent === undefined ? "ok" : contextTone(percent);
-  const label = percent === undefined ? `Context: ${formatTokens(tokens)} tokens` : `Context: ${percent}% used`;
-  const tokensLine = window
-    ? `${formatTokens(tokens)} of ${formatTokens(window)} tokens`
-    : `${formatTokens(tokens)} tokens`;
+  const count = tokens === undefined ? undefined : formatTokens(tokens);
+  const label =
+    count === undefined
+      ? "Context: no reading yet"
+      : percent === undefined
+        ? `Context: ${count} tokens`
+        : `Context: ${percent}% used`;
+  const tokensLine =
+    count === undefined
+      ? `No reading from ${agentName} yet.`
+      : window
+        ? `${count} of ${formatTokens(window)} tokens`
+        : `${count} tokens`;
   // The popup is a dialog while it holds a button or stays pinned open; otherwise it only describes the ring.
   const interactive = !!action || pinned;
   const rows = turn
@@ -73,7 +85,7 @@ export function ContextMeter({
     : [];
   const cached = turn ? cachedShare(turn) : undefined;
   // Read when the popup opens, which re-renders, so the minutes are current each time it shows.
-  const cache = shown ? cacheStatus(context.cacheExpiresAt, now()) : undefined;
+  const cache = shown ? cacheStatus(context?.cacheExpiresAt, now()) : undefined;
 
   const cancelLeave = useCallback(() => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
@@ -155,7 +167,9 @@ export function ContextMeter({
         }}
       >
         <ContextRing share={share} />
-        <span className="context-meter-label">{percent === undefined ? formatTokens(tokens) : `${percent}%`}</span>
+        {count === undefined ? null : (
+          <span className="context-meter-label">{percent === undefined ? count : `${percent}%`}</span>
+        )}
       </button>
       {shown && typeof document !== "undefined"
         ? createPortal(
@@ -173,10 +187,12 @@ export function ContextMeter({
             >
               <div className="context-popup-head">
                 <span className="context-popup-title">Context</span>
-                <span className="context-popup-percent">
-                  {percent === undefined ? formatTokens(tokens) : `${percent}%`}
-                  <span className="context-popup-unit">{percent === undefined ? " tokens" : " used"}</span>
-                </span>
+                {count === undefined ? null : (
+                  <span className="context-popup-percent">
+                    {percent === undefined ? count : `${percent}%`}
+                    <span className="context-popup-unit">{percent === undefined ? " tokens" : " used"}</span>
+                  </span>
+                )}
               </div>
               <p className="context-popup-tokens">{tokensLine}</p>
               {share !== undefined ? (

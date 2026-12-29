@@ -3,14 +3,12 @@ import { HISTORY_RETENTION_DAYS, type PlanLimitProvider, type ProviderDiscovery 
 import { Fragment, useId } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
-import { AUTO_COMPACT_AT_CHOICES } from "../chat/compaction.js";
 import { limitKey, limitProviders, showsReading, usePlanLimits } from "../limits/limits.js";
 import { Select } from "../ui/Field.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { Switch } from "../ui/Switch.js";
-import { formatTokens } from "../usage/usage.js";
-import { AUTO_COMPACT_CHOICES, useAgentSettings } from "./agentSettings.js";
-import { type AutoCompact, type SidebarLimits, updateAppSettings, useAppSettings } from "./appSettings.js";
+import { useAgentSettings } from "./agentSettings.js";
+import { type SidebarLimits, updateAppSettings, useAppSettings } from "./appSettings.js";
 import { SettingsGroup, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 
 const AUTOMATIC = "automatic";
@@ -120,53 +118,6 @@ export function SidebarUsageGroup({ providers: discovered }: { providers: readon
   );
 }
 
-const DEFAULT_CHOICE = "default";
-
-/** When Claude summarizes older context in chat agents. The runtime keeps it and applies it to new Claude chats. */
-export function ClaudeContextGroup() {
-  const { state, save } = useAgentSettings();
-  const id = useId();
-  const saved = state.status === "ready" ? state.settings.claudeAutoCompactTokens : undefined;
-  const choices = AUTO_COMPACT_CHOICES.some((choice) => choice.tokens === saved)
-    ? AUTO_COMPACT_CHOICES
-    : [...AUTO_COMPACT_CHOICES, { tokens: saved, label: `${formatTokens(saved ?? 0)} tokens` }];
-  const description =
-    state.status === "error"
-      ? state.message
-      : state.status === "ready" && state.saveError
-        ? state.saveError
-        : "Claude summarizes older messages once a chat reaches this size. Lower makes each message cost less, but Claude forgets older details sooner. Applies to Claude chats started after you change it.";
-  return (
-    <SettingsGroup title="Claude context">
-      <SettingsRow
-        label="Summarize older context at"
-        description={description}
-        descriptionTone={
-          state.status === "error" || (state.status === "ready" && state.saveError) ? "warning" : undefined
-        }
-        htmlFor={id}
-      >
-        <Select<string>
-          id={id}
-          label="Summarize older context at"
-          value={saved === undefined ? DEFAULT_CHOICE : String(saved)}
-          disabled={state.status !== "ready"}
-          options={choices.map((choice) => ({
-            value: choice.tokens === undefined ? DEFAULT_CHOICE : String(choice.tokens),
-            label: choice.label,
-          }))}
-          onChange={(value) => {
-            if (state.status !== "ready") return;
-            // Keeps the runtime's other settings: a save replaces all of them.
-            const { claudeAutoCompactTokens: _previous, ...others } = state.settings;
-            void save(value === DEFAULT_CHOICE ? others : { ...others, claudeAutoCompactTokens: Number(value) });
-          }}
-        />
-      </SettingsRow>
-    </SettingsGroup>
-  );
-}
-
 const KEEP_ALL = "all";
 
 /**
@@ -212,34 +163,17 @@ export function StorageGroup() {
   );
 }
 
-/** When ZLI compacts a chat by itself. Applies to every agent; the chat's own way of compacting is used. */
+/** Whether ZLI compacts chats by itself. Applies to every agent; the chat's own way of compacting is used. */
 export function CompactingGroup() {
   const { autoCompact } = useAppSettings();
-  const id = useId();
-  const change = (next: Partial<AutoCompact>) =>
-    updateAppSettings((current) => ({ ...current, autoCompact: { ...current.autoCompact, ...next } }));
   return (
     <SettingsGroup title="Compacting">
       <Switch
-        label="Compact chats automatically"
-        hint="After a turn ends, ZLI compacts a chat whose context is nearly full. Most agents compact with their own command. Gemini, Grok Build and Droid write a summary and carry on in a fresh session."
+        label="Smart compact"
+        hint="Compacts a chat when its context is nearly full, and a long chat while you are away, so each message costs fewer tokens."
         checked={autoCompact.enabled}
-        onChange={(enabled) => change({ enabled })}
+        onChange={(enabled) => updateAppSettings((current) => ({ ...current, autoCompact: { enabled } }))}
       />
-      <SettingsRow
-        label="Compact when context reaches"
-        description="Only counts agents that report how full their context is."
-        htmlFor={id}
-      >
-        <Select<string>
-          id={id}
-          label="Compact when context reaches"
-          value={String(autoCompact.at)}
-          disabled={!autoCompact.enabled}
-          options={AUTO_COMPACT_AT_CHOICES.map((at) => ({ value: String(at), label: `${Math.round(at * 100)}%` }))}
-          onChange={(value) => change({ at: Number(value) })}
-        />
-      </SettingsRow>
     </SettingsGroup>
   );
 }

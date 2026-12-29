@@ -231,6 +231,7 @@ export function Composer({
   workspace,
   chips,
   meter,
+  beforeSend,
   tray,
   blocked,
   disabled,
@@ -302,6 +303,8 @@ export function Composer({
   chips?: ReactNode;
   /** How full the context window is, at the end of the row under the box. */
   meter?: ReactNode;
+  /** What sending does first, beside the send button. */
+  beforeSend?: ReactNode;
   /** What waits on the person, docked above the workspace tab: the plan, a side question, an approval. */
   tray?: ReactNode;
   /** Why the agent cannot take a message right now, shown above the box. Typing still works; sending does not. */
@@ -1607,6 +1610,7 @@ export function Composer({
                   : undefined
               }
             />
+            {beforeSend}
             {/* While a turn runs, Stop takes Send's place; Send comes back beside it once there is something to queue. */}
             {onStop ? (
               <StopButton

@@ -297,6 +297,13 @@ not cover, add it to the primitives instead of styling it locally.
   composer's agent and model pickers and an approach picker, and a footer that
   says how many worktrees it creates beside the Start runs button. The typed
   message is the prompt for every run; an approach adds one line after it.
+- The context ring shows in every chat once it has started. Without a reading
+  from the agent it stays empty and its popup says so; it never shows 0.
+  When the next message will compact a long chat first, a chip beside Send
+  says so with the size (Compact 240k). Pressing it keeps the full history
+  (Keep 240k). In a narrow tile the chip drops the word and keeps the size.
+- Compacting is housekeeping: it never marks a chat unread, sends a Finished
+  notification, or moves the chat up the sidebar.
 - Hovering a sent user message shows a quiet Try N ways button to its left.
   It opens the same popover with the message quoted, and the runs start from
   the files as they were before that message.

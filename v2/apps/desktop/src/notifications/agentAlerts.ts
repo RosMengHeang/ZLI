@@ -2,6 +2,7 @@ import { buddyPageSession, buddyTurns, conversationPage, messageGroups, requestM
 import {
   type BuddyMessage,
   type BuddyProjection,
+  compactedChats,
   isZliCard,
   type RuntimeProjection,
   type TerminalProjection,
@@ -99,9 +100,13 @@ function buddyPlace(
 export function detectAgentAlerts(previous: AlertState, projection: AlertProjection): AgentAlert[] {
   const alerts: AgentAlert[] = [];
   const threadsById = new Map(projection.threads.map((thread) => [thread.threadId as string, thread]));
+  // Compacting is housekeeping, often while the person is away, so its end is not news.
+  let compacted: ReturnType<typeof compactedChats> | undefined;
   for (const thread of projection.threads) {
     const before = previous.threads.get(thread.threadId);
     if (before === undefined || before === thread.status) continue;
+    compacted ??= compactedChats(projection.messages);
+    if (compacted.has(thread.threadId)) continue;
     const name = thread.name ?? agentName(thread.provider, projection.providers);
     const place = buddyPlace(projection, thread, (buddy) => buddyTurns(projection, buddy).at(-1)?.message);
     const sessionId = place?.sessionId ?? thread.sessionId ?? thread.threadId;

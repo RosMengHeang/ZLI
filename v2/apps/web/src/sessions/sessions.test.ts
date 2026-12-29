@@ -74,6 +74,16 @@ describe("deriveSessions", () => {
     expect(session?.updatedAt).toBe("2026-01-01T10:06:00.000Z");
   });
 
+  it("keeps a chat's place in the list while it only compacts", () => {
+    const [session] = deriveSessions(
+      { terminals: [], threads: [thread] },
+      [],
+      {},
+      new Map([[threadId, "2026-01-01T10:02:00.000Z"]]),
+    );
+    expect(session).toMatchObject({ compacted: true, updatedAt: "2026-01-01T10:02:00.000Z" });
+  });
+
   it("ignores shell terminals and shows pending launches until they start", () => {
     const shell = {
       ...agentTerminal,

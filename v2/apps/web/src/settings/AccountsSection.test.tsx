@@ -173,8 +173,6 @@ describe("AccountsSection", () => {
     const claude = await detailOf(container, "Claude Code");
     expect(claude?.textContent).toContain("Run claude in a terminal to sign in");
     expect(claude?.querySelector('[aria-label="Copy the sign-in command for Claude Code"]')).not.toBeNull();
-    // Claude's own setting sits with Claude Code.
-    expect(claude?.textContent).toContain("Summarize older context at");
     expect((await detailOf(container, "Codex"))?.querySelector('[aria-label^="Check again"]')).toBeNull();
     // The failed run is quoted in the agent's own words.
     expect((await detailOf(container, "Cursor"))?.textContent).toContain("“Upgrade required to use this model”");

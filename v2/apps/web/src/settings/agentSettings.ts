@@ -6,14 +6,6 @@ import { useRuntime } from "../runtime/RuntimeProvider.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
-/** Choices for when Claude summarizes older context. Undefined keeps Claude Code's own setting. */
-export const AUTO_COMPACT_CHOICES: ReadonlyArray<{ tokens: number | undefined; label: string }> = [
-  { tokens: undefined, label: "Claude's default" },
-  { tokens: 100_000, label: "100k tokens" },
-  { tokens: 200_000, label: "200k tokens" },
-  { tokens: 400_000, label: "400k tokens" },
-];
-
 async function send(dispatch: Dispatch, command: unknown): Promise<AgentSettings> {
   const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
   if (!response) throw new Error("ZLI is not connected to its runtime.");

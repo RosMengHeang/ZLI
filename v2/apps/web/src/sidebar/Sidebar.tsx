@@ -32,6 +32,7 @@ import { ChatBackdrop } from "../chat/ChatBackdrop.js";
 import { CHAT_DRAG_TYPE, chatTranscript } from "../chat/chatDrag.js";
 import { isCompactionRequest } from "../chat/compaction.js";
 import { sideDraftKey, useFilledDrafts, writeDraft } from "../chat/drafts.js";
+import { reportDoneChats } from "../chat/idleCompact.js";
 import { needsLogin } from "../chat/SubAgents.js";
 import { NO_PROJECT } from "../chat/scratchPlace.js";
 import { limitKey } from "../limits/limits.js";
@@ -594,6 +595,15 @@ export const Sidebar = memo(function Sidebar({
   /** What a chat's row says it is doing: a chat whose sub-agent runs or needs the person counts as doing so itself. */
   const shownStatus = (session: AgentSession) =>
     blockedTree.has(session.sessionId) ? "waiting" : displayStatus(session);
+  const doneThreadIds = sessions.flatMap((session) =>
+    session.thread && isSettled(session) ? [session.thread.threadId] : [],
+  );
+  const doneKey = doneThreadIds.join(" ");
+  // The runtime leaves these alone when it compacts long chats the person stepped away from.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: doneKey stands for the list.
+  useEffect(() => {
+    if (projection) reportDoneChats(doneThreadIds);
+  }, [doneKey, projection !== undefined]);
   const subAgentsOf = new Map<string, AgentSession[]>();
   for (const session of [...sessions].sort((left, right) =>
     (left.createdAt ?? "").localeCompare(right.createdAt ?? ""),
