@@ -113,6 +113,11 @@ export const Managed = z.object({
 });
 export type Managed = z.infer<typeof Managed>;
 
+/** The step a managed chat is at: its last turn, or the hand-over itself for a chat with none. */
+export function managedStep(managed: Pick<Managed, "at">, turn: { turnId: string } | undefined): string {
+  return turn ? `turn:${turn.turnId}` : `given:${managed.at}`;
+}
+
 /** What a mute is kept under: the chat, which goes on under the same session when it moves to another model. */
 export function mutedAs(thread: Pick<ThreadProjection, "threadId" | "sessionId">): string {
   return thread.sessionId ?? thread.threadId;
