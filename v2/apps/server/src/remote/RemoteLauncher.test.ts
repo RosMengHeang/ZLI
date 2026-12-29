@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -111,6 +112,39 @@ describe("RemoteLauncher", () => {
     await launcher.stop();
     expect(kills).toEqual([[4001, "SIGTERM"]]);
     await expect(readFile(paths.statePath, "utf8")).rejects.toThrow();
+  });
+
+  it("stops the terminals too, which outlive the runtime in a process of their own", async () => {
+    const { launcher, paths, kills } = await fixture();
+    await launcher.start();
+    const asked: string[] = [];
+    const daemon = createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.on("data", (line: string) => {
+        const request = JSON.parse(line) as { type: string; token?: string };
+        asked.push(request.type === "hello" ? `hello ${request.token} after ${kills.length} kill` : request.type);
+        if (request.type === "hello") socket.write(`${JSON.stringify({ type: "hello", protocolVersion: 1 })}\n`);
+        else socket.end(`${JSON.stringify({ type: "result", accepted: true })}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => daemon.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = daemon.address() as { port: number };
+      const endpoint = {
+        protocolVersion: 1,
+        daemonVersion: "1",
+        pid: 999_999_999,
+        host: "127.0.0.1",
+        port,
+        token: "t",
+      };
+      await writeFile(`${paths.databasePath}.daemon.json`, JSON.stringify(endpoint));
+      await launcher.stop();
+      // After the runtime, which would start another one for its terminals.
+      expect(asked).toEqual(["hello t after 1 kill", "shutdown"]);
+    } finally {
+      await new Promise((resolve) => daemon.close(resolve));
+    }
   });
 
   it("reports stopped when the recorded process is gone", async () => {

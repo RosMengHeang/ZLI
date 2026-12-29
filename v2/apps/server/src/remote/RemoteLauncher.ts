@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { EnvironmentId } from "@zli-v2/contracts";
 
+import { DaemonSupervisor, daemonEndpointPath } from "../daemon/DaemonSupervisor.js";
 import { SECRETS_KEYCHAIN_SLOW_ENV } from "../secrets/SecretBox.js";
 import { entryCommand } from "./hostBundle.js";
 
@@ -148,7 +149,7 @@ export class RemoteLauncher {
     }
   }
 
-  /** Asks the runtime to stop its agents and exit. */
+  /** Asks the runtime to stop its agents and exit, then ends its terminals, which run in a process that outlives it. */
   async stop(): Promise<StatusReport> {
     const state = await readState(this.paths.statePath);
     if (state && (await this.deps.ownsRuntime(state.pid, state.token))) {
@@ -157,6 +158,7 @@ export class RemoteLauncher {
       while (Date.now() < deadline && (await this.deps.ownsRuntime(state.pid, state.token))) await this.deps.sleep(200);
       if (await this.deps.ownsRuntime(state.pid, state.token)) this.deps.kill(state.pid, "SIGKILL");
     }
+    await new DaemonSupervisor({ endpointPath: daemonEndpointPath(this.paths.databasePath) }).shutdown();
     await rm(this.paths.statePath, { force: true });
     return report(undefined);
   }

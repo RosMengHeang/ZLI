@@ -35,6 +35,9 @@ type SupervisorOptions = {
   stopProcess?: (pid: number) => void;
 };
 
+/** Where the daemon that holds a runtime's terminals writes how to reach it. */
+export const daemonEndpointPath = (databasePath: string): string => `${databasePath}.daemon.json`;
+
 export class DaemonSupervisor {
   private starting: Promise<DaemonEndpoint> | undefined;
   private readonly endpointPath: string;
@@ -94,6 +97,32 @@ export class DaemonSupervisor {
   async connect(endpoint?: DaemonEndpoint): Promise<DaemonConnection> {
     const target = endpoint ?? (await this.ensure());
     return connectDaemon(target, this.protocolVersion);
+  }
+
+  /**
+   * Has a running daemon stop its terminals and exit, and stops its process when it has not after `timeoutMs`.
+   * Nothing is stopped before the daemon proves it holds the token: a stale endpoint can name a reused pid.
+   */
+  async shutdown(timeoutMs = 5_000): Promise<void> {
+    const endpoint = await this.readEndpoint();
+    if (endpoint?.host !== "127.0.0.1") return;
+    const connection = await connectDaemon(endpoint, endpoint.protocolVersion).catch(() => undefined);
+    if (!connection) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ended = await new Promise<boolean>((resolveEnded) => {
+      timer = setTimeout(() => resolveEnded(false), timeoutMs);
+      // The daemon's exit is what closes this connection.
+      connection.onClose(() => resolveEnded(true));
+      connection.request({ type: "shutdown" }).then(
+        (reply) => {
+          if ((reply as { type?: unknown } | undefined)?.type !== "result") resolveEnded(false);
+        },
+        () => undefined,
+      );
+    });
+    clearTimeout(timer);
+    connection.close();
+    if (!ended) this.stopProcess(endpoint.pid);
   }
 
   /** Terminal agents can outlive the runtime, so their shared host belongs to the daemon. */
