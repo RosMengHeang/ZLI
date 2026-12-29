@@ -4,6 +4,7 @@ export * from "./buddyConversations.js";
 export * from "./chatBoard.js";
 export * from "./chatSwitch.js";
 export * from "./chatView.js";
+export * from "./jobCard.js";
 export * from "./machineChats.js";
 export * from "./modelMaker.js";
 export * from "./ProjectionStore.js";

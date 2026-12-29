@@ -73,7 +73,7 @@ describe("firstMove", () => {
   });
 
   it("orders nothing more after 8 tries", () => {
-    const worn = { ...finished(), tries: tries("1", "2", "3", "4", "5", "6", "7", "8") };
+    const worn = { ...finished(), tries: tries("1", "2", "3", "4", "5", "6", "7") };
     expect(firstMove(worn, FAILED, false)).toEqual({ kind: "read" });
   });
 });
@@ -101,7 +101,7 @@ describe("checkedMove", () => {
   });
 
   it("stops after 8 tries and when it would repeat itself", () => {
-    const worn = job({ tries: tries("1", "2", "3", "4", "5", "6", "7", "8") });
+    const worn = job({ tries: tries("1", "2", "3", "4", "5", "6", "7") });
     expect(checkedMove(worn, next("Add a test."), EDITED, false)).toEqual({
       kind: "stuck",
       text: 'I tried 8 times and it is not done. Next I would say: "Add a test."',
@@ -164,7 +164,7 @@ describe("stoppedJobBrief", () => {
         tries: tries("Add a test."),
       }),
     );
-    for (const part of ["Fix the login", "Keep the old URL", "Which port?", "8080", "pnpm test", "1 of 8"])
+    for (const part of ["Fix the login", "Keep the old URL", "Which port?", "8080", "pnpm test", "try 2 of 8"])
       expect(text).toContain(part);
   });
 

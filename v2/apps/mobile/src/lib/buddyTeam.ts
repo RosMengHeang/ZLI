@@ -1,3 +1,4 @@
+import { jobCard } from "@zli-v2/client-runtime";
 import {
   BUDDY_COLORS,
   BUDDY_LOOKS,
@@ -7,6 +8,7 @@ import {
   type BuddyLook,
   type BuddyProjection,
   type BuddyQuality,
+  firstSentence,
   type GoalProjection,
   isOpenTask,
   jobGroup,
@@ -240,6 +242,45 @@ export function waitingJobs(
     return asksInside(task)
       ? [{ ...task, questions: [], needs: { kind: "approval", text: "An agent in this job is waiting for you." } }]
       : [];
+  });
+}
+
+export interface JobRow {
+  taskId: string;
+  threadId?: string;
+  title: string;
+  line: string;
+  busy: boolean;
+}
+
+const RECENT_MS = 24 * 60 * 60_000;
+
+/**
+ * The jobs of one conversation that go on without the person, and how those of the last day ended, in the order they
+ * were given. One that waits on the person is not among them: that has its own box.
+ */
+export function jobRows(
+  projection: RuntimeProjection | undefined,
+  where: { buddyId: string } | { groupId: string },
+  now: Date,
+): JobRow[] {
+  if (!projection) return [];
+  return (projection.tasks ?? []).flatMap((task) => {
+    const group = jobGroup(projection, task);
+    const here = "groupId" in where ? group === where.groupId : task.buddyId === where.buddyId && !group;
+    if (!here || task.kind !== "job") return [];
+    const { state, label, detail } = jobCard(task, now);
+    const over = state === "done" || state === "ended";
+    if (state === "needs" || (over && now.getTime() - Date.parse(task.updatedAt) > RECENT_MS)) return [];
+    return [
+      {
+        taskId: task.taskId,
+        ...(task.threadId ? { threadId: task.threadId } : {}),
+        title: firstSentence(task.goal, 100),
+        line: detail ? `${label} · ${detail}` : label,
+        busy: state === "working",
+      },
+    ];
   });
 }
 

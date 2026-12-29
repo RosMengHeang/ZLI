@@ -115,7 +115,7 @@ export const MAX_PENDING_NOTES = 10;
 /** Playbooks a buddy keeps, across all its projects. */
 export const MAX_PLAYBOOKS = 24;
 export const MAX_PLAYBOOK_STEPS = 12;
-/** How often ZLI sends a job on by itself before the person has their say. */
+/** How many tries a job gets, its first included, before the person has their say. */
 export const MAX_TRIES = 8;
 /** What the button on a job that stopped for the person sends it. */
 export const KEEP_GOING = "Keep going";
@@ -1428,6 +1428,11 @@ export function goalTasks(state: Pick<BuddyState, "tasks">, goalId: string): Tas
 }
 
 const UNTIL_DONE: ReadonlySet<string> = new Set(["chat", "buddy", "primary", "palette", "agent"]);
+/** Which try a job is on: its first, and one more for each time ZLI sent it on. */
+export function tryNumber(task: Pick<TaskProjection, "tries">): number {
+  return (task.tries?.length ?? 0) + 1;
+}
+
 /** Whether ZLI keeps the job going until its work is proven. Reviews, routines, hand-offs and goals have their own rules. */
 export function runsUntilDone(task: Pick<TaskProjection, "kind" | "origin">): boolean {
   return task.kind === "job" && !task.origin.goalId && UNTIL_DONE.has(task.origin.kind);

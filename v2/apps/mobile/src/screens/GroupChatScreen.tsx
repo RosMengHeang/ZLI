@@ -36,6 +36,7 @@ import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { JobRows } from "./JobRows.js";
 import { WaitingJob } from "./WaitingJob.js";
 
 /** What a message with only photos says, as a buddy chat words it. */
@@ -154,6 +155,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
               : "Write to the group."}
           </Text>
           <View style={local.emptyRequests}>
+            <JobRows projection={projection} where={{ groupId }} />
             <BuddyRequests projection={projection} where={{ groupId }} />
           </View>
         </ScrollView>
@@ -167,6 +169,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             <>
+              <JobRows projection={projection} where={{ groupId }} />
               <BuddyRequests projection={projection} where={{ groupId }} />
               {waiting.length > 0 ? (
                 <View style={local.typing}>

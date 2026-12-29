@@ -1,10 +1,12 @@
-import { chatsWaiting, conversationRequests, jobGroup } from "@zli-v2/client-runtime";
+import { chatsWaiting, conversationRequests, jobCard, jobGroup, proofLine } from "@zli-v2/client-runtime";
 import {
   type BuddyProjection,
   type BuddyQuality,
   buddiesInOrder,
   FULL_ACCESS_WARNING,
+  firstSentence,
   isOpenTask,
+  KEEP_GOING,
   needsYou,
   openQuestion,
   type ProviderKind,
@@ -718,6 +720,7 @@ export function JobCard({
     (entry) => entry.status === "found",
   );
   const result = task.result;
+  const proof = result && proofLine(result);
   const tone =
     task.status === "needs_you"
       ? "is-waiting"
@@ -867,6 +870,7 @@ export function JobCard({
       {result ? (
         <div className="job-card-result">
           {inline ? null : <p>{result.summary}</p>}
+          {proof ? <p className={`job-card-proof is-${result.proof}`}>{proof}</p> : null}
           <p className="job-card-meta job-card-diff">
             <span>
               {result.files} file{result.files === 1 ? "" : "s"}
@@ -990,6 +994,16 @@ export function JobCard({
               </Button>
             ) : null}
           </>
+        ) : null}
+        {task.threadId && jobCard(task, new Date()).canContinue ? (
+          <Button
+            size="sm"
+            variant="primary"
+            aria-label={`${KEEP_GOING}: ${firstSentence(task.goal, 100)}`}
+            onClick={() => void run({ type: "task.revise", taskId: task.taskId, note: KEEP_GOING })}
+          >
+            {KEEP_GOING}
+          </Button>
         ) : null}
         {(task.status === "working" || task.status === "needs_you") && task.threadId ? (
           <Button size="sm" variant="ghost" icon="pencil" onClick={() => setRevising((value) => !value)}>

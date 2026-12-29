@@ -1,5 +1,6 @@
 import {
   conversationRequests,
+  jobCard,
   jobGroup,
   liveReportItems,
   messageGroups,
@@ -220,7 +221,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
         key: `${task.taskId}-start`,
         at: task.createdAt,
         icon: "zap",
-        text: `Started a job${project ? ` in ${project.name}` : ""}: ${firstSentence(task.goal, 100)}`,
+        text: `${task.status === "queued" ? "Waiting to start" : "Started"} a job${project ? ` in ${project.name}` : ""}: ${firstSentence(task.goal, 100)}`,
         threadId: task.threadId,
       });
     } else {
@@ -782,6 +783,7 @@ function LiveRow({
 }) {
   const steps = recentSteps(projection, task.threadId, 12);
   const preparing = task.status === "preparing";
+  const card = jobCard(task, new Date());
   return (
     <div
       className="buddy-chat-live"
@@ -793,17 +795,21 @@ function LiveRow({
           look={lookOf(buddy)}
           image={buddy.image}
           size={18}
-          mood="working"
+          mood={card.state === "waiting" ? "idle" : "working"}
           name={buddy.name}
         />
-        <span>{preparing ? "Setting up its worktree…" : "Working…"}</span>
+        <span>
+          {preparing ? "Setting up its worktree" : card.label}
+          {card.detail ? ` · ${card.detail}` : preparing || card.state === "working" ? "…" : ""}
+        </span>
         {task.threadId ? (
           <button type="button" className="buddy-chat-open" onClick={() => onOpenThread(task.threadId as string)}>
             Watch
           </button>
         ) : null}
       </div>
-      {steps.length > 0 ? <StepTicker steps={steps} /> : null}
+      <p className="buddy-chat-live-goal">{firstSentence(task.goal, 100)}</p>
+      {steps.length > 0 && card.state === "working" ? <StepTicker steps={steps} /> : null}
     </div>
   );
 }

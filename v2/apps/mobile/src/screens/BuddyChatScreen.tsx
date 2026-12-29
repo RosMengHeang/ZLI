@@ -22,6 +22,7 @@ import { Markdown } from "../ui/Markdown.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { ChatRequests } from "./ChatRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { JobRows } from "./JobRows.js";
 import { ReportCard, WatchOffer } from "./ReportCard.js";
 import { useBoardLine } from "./useChatBoard.js";
 import { WaitingJob } from "./WaitingJob.js";
@@ -126,6 +127,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           </Text>
           <View style={local.emptyRequests}>
             {offer ? <WatchOffer /> : null}
+            <JobRows projection={snapshot.projection} where={{ buddyId }} />
             <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
             {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
           </View>
@@ -141,6 +143,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           ListHeaderComponent={
             <>
               {offer ? <WatchOffer /> : null}
+              <JobRows projection={snapshot.projection} where={{ buddyId }} />
               <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
               {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
               {buddyIsAnswering(messages) ? (

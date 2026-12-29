@@ -9,6 +9,7 @@ import {
   type TaskProjection,
   type TaskProof,
   taskThreadIds,
+  tryNumber,
 } from "@zli-v2/contracts";
 
 import { aboutLines } from "./chat.js";
@@ -92,7 +93,7 @@ function failedCheck({ proof, checks }: WorkRecord): string | undefined {
 }
 
 function worn(task: Job): boolean {
-  return (task.tries?.length ?? 0) >= MAX_TRIES;
+  return tryNumber(task) >= MAX_TRIES;
 }
 
 function given(task: Job, text: string): boolean {
@@ -146,7 +147,7 @@ export function stoppedJobBrief(
       ? `It called itself finished:\n${fence(redactSecrets(task.finished.summary).text)}`
       : "It stopped without calling itself finished.",
     ...(task.finished?.remaining ? [`It left open:\n${fence(redactSecrets(task.finished.remaining).text)}`] : []),
-    `It was sent on ${task.tries?.length ?? 0} of ${MAX_TRIES} times.`,
+    `This was try ${tryNumber(task)} of ${MAX_TRIES}.`,
     "",
     "What was said there last:",
     said.join("\n\n") || "Nothing yet.",

@@ -96,6 +96,7 @@
 .job-card-diff .is-removed { color: var(--zli-red-ink); }
 .job-card-ticks { width: 72px; margin-left: auto; }
 .buddy-chat-live { display: flex; align-self: flex-start; flex-direction: column; gap: var(--zli-space-1-5); max-width: 78%; padding: 10px 14px; border-radius: var(--zli-radius-lg); background: var(--zli-raised); }
+.buddy-chat-live-goal { margin: 0; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .buddy-chat-live-head { display: flex; align-items: center; gap: var(--zli-space-2); color: var(--zli-text); font-size: var(--zli-text-sm); }
 
 /* What the buddy is doing: its last few steps, the older ones fading. */

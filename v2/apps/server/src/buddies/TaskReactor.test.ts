@@ -1254,12 +1254,12 @@ describe("a job that runs until it is done", () => {
   it("stops after 8 tries until the person says to keep going", async () => {
     const replies = Array.from({ length: 12 }, (_, index) => `[[next]]Write test ${index + 1}.[[/next]]`);
     const { engine, turn, job, settle } = await start(replies);
-    for (let id = 1; id <= 8; id += 1) expect(await turn(`${id}`)).toMatchObject({ status: "working" });
-    expect(await turn("9")).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
+    for (let id = 1; id <= 7; id += 1) expect(await turn(`${id}`)).toMatchObject({ status: "working" });
+    expect(await turn("8")).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
     expect((await job())?.needs?.text).toMatch(/^I tried 8 times/u);
     await send(engine, { type: "task.revise", taskId: "t1", note: "Keep going" });
     expect(await job()).toMatchObject({ status: "working" });
-    expect((await turn("10"))?.tries).toHaveLength(1);
+    expect((await turn("9"))?.tries).toHaveLength(1);
     expect((await settle()).buddies?.find((buddy) => buddy.buddyId === "b1")?.memory).toEqual([]);
   });
 
@@ -1369,7 +1369,7 @@ describe("a job that runs until it is done", () => {
   const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 
   it("waits for a usage limit to reset when no other agent can take over, and then goes on", async () => {
-    const { engine, turn, job, chat, seen, reactor } = await start(["[[done]]Done.[[/done]]"]);
+    const { engine, turn, job, chat, seen } = await start(["[[done]]Done.[[/done]]"]);
     await turn("1", [], undefined, false);
     await send(engine, { type: "thread.provider-session", threadId: chat(), providerSessionId: "s" } as RuntimeCommand);
     const status = (extra: object) =>
