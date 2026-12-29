@@ -2,11 +2,11 @@ import type { RuntimeProjection } from "@zli-v2/contracts";
 import { useEffect, useRef } from "react";
 import { AppState, Linking } from "react-native";
 
-import { useLink } from "./LinkContext.js";
+import { quietProjection, useLink } from "./LinkContext.js";
 import { sendCommand } from "./lib/launch.js";
 import type { RemoteLink } from "./lib/link.js";
 import { LivePresses } from "./lib/livePresses.js";
-import { agentFromLink, liveCommand, liveStatus, liveThread, type Target } from "./lib/liveStatus.js";
+import { agentFromLink, CHATS_LINK, liveCommand, liveStatus, liveThread, type Target } from "./lib/liveStatus.js";
 import { REFUSED_PRESS } from "./lib/notices.js";
 import { liveDisplay } from "./liveDisplay.js";
 import { showNotice } from "./notifications.js";
@@ -59,25 +59,34 @@ async function press(link: RemoteLink, target: string): Promise<boolean> {
 
 /**
  * Keeps the lock screen, Dynamic Island, or Android notification in step with the desktop, runs the
- * buttons pressed there, and opens the agent when the status itself is tapped.
+ * buttons pressed there, and opens the agent, or the chats when several work, when the status itself is tapped.
  */
-export function useLiveStatus(onOpen: (target: Target) => void): void {
+export function useLiveStatus(onOpen: (target: Target) => void, onOpenChats: () => void): void {
   const link = useLink();
   const open = useRef(onOpen);
   open.current = onOpen;
+  const openChats = useRef(onOpenChats);
+  openChats.current = onOpenChats;
   const presses = useRef(new LivePresses());
 
   useEffect(() => {
     let featured: string | undefined;
     // Unknown at launch: an activity from before may still be up and has to go if nothing is live.
     let shown: string | undefined = "";
+    let seen: readonly unknown[] = [];
+    let needsYou = false;
     const render = () => {
       const snapshot = link.getSnapshot();
       if (!snapshot.projection && snapshot.state.kind !== "blocked") return;
       const background = AppState.currentState !== "active";
+      const now = [quietProjection(link), snapshot.state.kind, background];
+      // A working agent's status says nothing about what it writes. A waiting one's shows its last reply.
+      if (!needsYou && now.every((part, index) => part === seen[index])) return;
+      seen = now;
       const status =
         snapshot.state.kind === "blocked" ? undefined : liveStatus(snapshot.projection, liveDisplay.room, featured);
       featured = status?.threadId;
+      needsYou = status?.needsYou === true;
       presses.current.show(status, Date.now());
       if (!status) {
         if (shown !== undefined) void liveDisplay.hide().catch(() => {});
@@ -123,6 +132,7 @@ export function useLiveStatus(onOpen: (target: Target) => void): void {
 
   useEffect(() => {
     const openLink = (url: string | null | undefined) => {
+      if (url === CHATS_LINK) return openChats.current();
       const target = agentFromLink(url);
       if (target) open.current(target);
     };

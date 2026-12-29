@@ -2,9 +2,6 @@ import { useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 
 import { usePalette } from "../theme.js";
-import { Icon, type IconName } from "./Icon.js";
-
-export type AvatarStatus = "open" | "draft" | "merged" | "closed" | "failed";
 
 const MONOGRAM_TONES = [
   { bg: "#e8f0fe", fg: "#1a56db" },
@@ -53,20 +50,16 @@ function githubAvatarUri(login: string, size: number): string | undefined {
 
 /**
  * Circular author profile avatar: loads the GitHub profile photo when available,
- * falling back to a deterministic tinted monogram circle, with an optional status badge.
+ * falling back to a deterministic tinted monogram circle.
  */
 export function AuthorAvatar({
   login,
   avatarUrl,
   size = 34,
-  status,
-  badgeBorderColor,
 }: {
   login?: string | undefined;
   avatarUrl?: string | undefined;
   size?: number | undefined;
-  status?: AvatarStatus | undefined;
-  badgeBorderColor?: string | undefined;
 }) {
   const palette = usePalette();
   const [failed, setFailed] = useState(false);
@@ -74,21 +67,6 @@ export function AuthorAvatar({
   const uri = !failed ? avatarUrl || githubAvatarUri(label, size) : undefined;
   const toneSet = palette.scheme === "dark" ? DARK_MONOGRAM_TONES : MONOGRAM_TONES;
   const tone = toneSet[hashLogin(label.toLowerCase()) % toneSet.length] ?? toneSet[0];
-  const badgeSize = Math.max(14, Math.round(size * 0.44));
-
-  const badgeSpec: { bg: string; icon: IconName; fg: string } | undefined =
-    status === "merged"
-      ? { bg: palette.tones.blue.ink, icon: "merge", fg: "#ffffff" }
-      : status === "failed"
-        ? { bg: palette.tones.red.ink, icon: "alert", fg: "#ffffff" }
-        : status === "open"
-          ? { bg: palette.tones.green.ink, icon: "pullRequest", fg: "#ffffff" }
-          : status === "draft"
-            ? { bg: palette.muted, icon: "pullRequest", fg: "#ffffff" }
-            : status === "closed"
-              ? { bg: palette.tones.red.ink, icon: "x", fg: "#ffffff" }
-              : undefined;
-
   return (
     <View style={[local.wrap, { width: size, height: size }]}>
       <View
@@ -125,22 +103,6 @@ export function AuthorAvatar({
           </Text>
         )}
       </View>
-      {badgeSpec ? (
-        <View
-          style={[
-            local.badge,
-            {
-              width: badgeSize,
-              height: badgeSize,
-              borderRadius: badgeSize / 2,
-              backgroundColor: badgeSpec.bg,
-              borderColor: badgeBorderColor ?? palette.surface,
-            },
-          ]}
-        >
-          <Icon name={badgeSpec.icon} size={Math.max(8, badgeSize - 6)} color={badgeSpec.fg} strokeWidth={2.3} />
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -154,12 +116,4 @@ const local = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   monogram: { fontWeight: "700", letterSpacing: -0.2 },
-  badge: {
-    position: "absolute",
-    right: -2,
-    bottom: -2,
-    borderWidth: 2,
-    alignItems: "center",
-    justifyContent: "center",
-  },
 });

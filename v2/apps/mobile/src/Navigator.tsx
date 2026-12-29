@@ -13,16 +13,20 @@ import { BuddyChatScreen } from "./screens/BuddyChatScreen.js";
 import { BuddyProfileScreen } from "./screens/BuddyProfileScreen.js";
 import { ChangesScreen } from "./screens/ChangesScreen.js";
 import { ChatBoardScreen } from "./screens/ChatBoardScreen.js";
+import { CompareRunsScreen } from "./screens/CompareRunsScreen.js";
 import { DiffScreen } from "./screens/DiffScreen.js";
 import { GroupChatScreen } from "./screens/GroupChatScreen.js";
 import { GroupSettingsScreen } from "./screens/GroupSettingsScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
 import { LocalPreviewScreen } from "./screens/LocalPreviewScreen.js";
+import { MachineChatScreen } from "./screens/MachineChatScreen.js";
 import { NewBuddyScreen } from "./screens/NewBuddyScreen.js";
 import { NewChatScreen } from "./screens/NewChatScreen.js";
 import { NewGroupScreen } from "./screens/NewGroupScreen.js";
 import { PullRequestScreen } from "./screens/PullRequestScreen.js";
 import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
+import { QuotaScreen } from "./screens/QuotaScreen.js";
+import { SearchScreen } from "./screens/SearchScreen.js";
 import { SettingsPageScreen } from "./screens/SettingsPages.js";
 import { SettingsScreen } from "./screens/SettingsScreen.js";
 import { SideChatScreen } from "./screens/SideChatScreen.js";
@@ -60,9 +64,10 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
     openThreadId:
       top?.name === "side"
         ? sideChatOf(link.getSnapshot().projection, top.mainId)?.threadId
-        : top?.name === "agent"
+        : top?.name === "agent" || top?.name === "machineChat"
           ? top.threadId
           : undefined,
+    openMachineId: top?.name === "machineChat" ? top.machineId : undefined,
     openPage: top?.name === "buddy" ? top.buddyId : top?.name === "group" ? `group:${top.groupId}` : undefined,
   }));
   const openAgent = useCallback(
@@ -76,18 +81,20 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
       }),
     [],
   );
-  const openTarget = ({ threadId, page }: Target) => {
-    if (!page) return openAgent(threadId);
-    const route: Route = page.startsWith("group:")
-      ? { name: "group", groupId: page.slice("group:".length) }
-      : { name: "buddy", buddyId: page };
+  const openTarget = ({ threadId, page, machine }: Target) => {
+    if (!page && !machine) return openAgent(threadId);
+    const route: Route = machine
+      ? { name: "machineChat", machineId: machine.id, machineName: machine.name, threadId }
+      : page?.startsWith("group:")
+        ? { name: "group", groupId: page.slice("group:".length) }
+        : { name: "buddy", buddyId: page ?? "" };
     setStack((current) => {
       const same = current.findIndex((entry) => JSON.stringify(entry) === JSON.stringify(route));
       return same >= 0 ? current.slice(0, same + 1) : [...current, route];
     });
   };
   useNotificationTaps(openTarget);
-  useLiveStatus(openTarget);
+  useLiveStatus(openTarget, () => navigation.tab("home"));
   useEffect(() => {
     void askForNotificationsOnce()
       .catch(() => {})
@@ -195,7 +202,24 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
     case "home":
       return <HomeScreen />;
     case "agent":
-      return <AgentScreen key={route.threadId} threadId={route.threadId} />;
+      return (
+        <AgentScreen
+          key={route.threadId}
+          threadId={route.threadId}
+          {...(route.messageId ? { messageId: route.messageId } : {})}
+        />
+      );
+    case "search":
+      return <SearchScreen />;
+    case "machineChat":
+      return (
+        <MachineChatScreen
+          key={`${route.machineId}:${route.threadId}`}
+          machineId={route.machineId}
+          machineName={route.machineName}
+          threadId={route.threadId}
+        />
+      );
     case "subAgent":
       return (
         <SubAgentTaskScreen
@@ -246,6 +270,8 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       );
     case "diff":
       return <DiffScreen key={`${route.worktreeId}:${route.path}`} worktreeId={route.worktreeId} path={route.path} />;
+    case "compareRuns":
+      return <CompareRunsScreen key={route.groupId} groupId={route.groupId} />;
     case "settings":
       return <SettingsScreen />;
     case "settingsPage":
@@ -272,5 +298,7 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       return <PullRequestScreen key={route.worktreeId} worktreeId={route.worktreeId} />;
     case "usage":
       return <UsageScreen />;
+    case "quota":
+      return <QuotaScreen />;
   }
 }

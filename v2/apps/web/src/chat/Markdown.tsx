@@ -202,8 +202,9 @@ export function parseMarkdown(source: string): Block[] {
   return blocks;
 }
 
+// Bold and italic must read each character only one way, or an unclosed `**` freezes the window.
 const INLINE =
-  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]+|\*(?!\*)|`)+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n]+)+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)|(<video\s(?:[^<>\n]*?\s)?src=(?:"[^"<>\n]+"|'[^'<>\n]+')[^<>\n]*>(?:[^<\n]*<\/video>)?)/gu;
+  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]|\*(?!\*)|`(?![^`\n]+`))+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n])+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)|(<video\s(?:[^<>\n]*?\s)?src=(?:"[^"<>\n]+"|'[^'<>\n]+')[^<>\n]*>(?:[^<\n]*<\/video>)?)/gu;
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[a-z0-9+/=]+$/iu;
 const WEB_URL = /^https?:\/\/[^\s]+$/iu;
 

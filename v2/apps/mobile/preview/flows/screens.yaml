@@ -131,7 +131,19 @@ appId: dev.zli.remote
     maxRetries: 2
     commands:
       - tapOn:
-          text: "Shell, shell.*"
+          text: "Fix the login form.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "More for Fix the login form"
+          timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "More for Fix the login form"
+          optional: true
+      - tapOn:
+          text: "Terminal.*"
           optional: true
       - extendedWaitUntil:
           visible: "Terminal output|.*19 passed.*"

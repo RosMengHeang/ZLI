@@ -1,22 +1,30 @@
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { AppState, Image, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import { useLink } from "../LinkContext.js";
+import { fileName } from "../lib/attachedFiles.js";
 import { MAX_ATTACHMENTS, type PhotoDraft } from "../lib/attachments.js";
 import { changePhotoDraft, usePhotoDraft } from "../lib/drafts.js";
 import { radius, space, type, usePalette } from "../theme.js";
 import { Sheet, SheetOption, Tappable } from "./components.js";
 import { Icon } from "./Icon.js";
-import { pastePhoto, pickPhotos, takePhoto } from "./photos.js";
+import { pastePhoto, pickDocuments, pickPhotos, takePhoto } from "./photos.js";
 
-type Source = "library" | "camera" | "paste";
+type Source = "library" | "camera" | "paste" | "documents";
 
 /**
- * Photos picked for one message, and the sheet that adds more from the library, the camera, or the clipboard. A
+ * Photos and files picked for one message, and the sheet that adds more from the library, the camera, the phone's
+ * files, or the clipboard. A
  * text box cannot take a pasted image on a phone, so a copied image comes in through Paste instead. With `draftKey`
- * they stay when the screen closes, like the words typed there.
+ * they stay when the screen closes, like the words typed there. `more` adds the screen's own choices to the sheet.
  */
-export function usePhotoDrafts(onError: (message: string | undefined) => void, draftKey?: string) {
+export function usePhotoDrafts(
+  onError: (message: string | undefined) => void,
+  draftKey?: string,
+  more?: (close: () => void, photos: readonly PhotoDraft[]) => ReactNode,
+) {
+  const link = useLink();
   const own = useId();
   const key = draftKey ?? own;
   const photos = usePhotoDraft(key);
@@ -35,12 +43,13 @@ export function usePhotoDrafts(onError: (message: string | undefined) => void, d
         ? await pickPhotos(room, photos.length)
         : source === "camera"
           ? await takePhoto(photos.length)
-          : await pastePhoto(photos.length);
+          : source === "documents"
+            ? await pickDocuments(link, room)
+            : await pastePhoto(photos.length);
     setAttaching(false);
-    if ("error" in outcome) onError(outcome.error);
-    else if (outcome.photos.length > 0) {
-      setPhotos((current) => [...current, ...outcome.photos].slice(0, MAX_ATTACHMENTS));
-    }
+    if (outcome.error) onError(outcome.error);
+    const added = outcome.photos ?? [];
+    if (added.length > 0) setPhotos((current) => [...current, ...added].slice(0, MAX_ATTACHMENTS));
   };
   return {
     photos,
@@ -55,28 +64,41 @@ export function usePhotoDrafts(onError: (message: string | undefined) => void, d
     sheet: (
       <Sheet
         visible={open}
-        title="Attach photos"
-        subtitle={`Up to ${room} more with this message. They are sent smaller, as JPEG.`}
+        title="Add to your message"
+        subtitle={
+          room > 0 ? `Up to ${room} more photos or files` : `A message takes ${MAX_ATTACHMENTS} photos and files`
+        }
         onClose={() => setOpen(false)}
       >
         <SheetOption
           icon="image"
           label="Photo library"
           description="Pick photos or screenshots from this phone."
+          disabled={room === 0}
           onPress={() => void attach("library")}
         />
         <SheetOption
           icon="camera"
           label="Take a photo"
           description="Use the camera, for a screen or a sketch."
+          disabled={room === 0}
           onPress={() => void attach("camera")}
+        />
+        <SheetOption
+          icon="file"
+          label="Files"
+          description="A PDF, a spreadsheet or any document, up to 5 MB."
+          disabled={room === 0}
+          onPress={() => void attach("documents")}
         />
         <SheetOption
           icon="copy"
           label="Paste image"
           description="The image you copied last, from any app."
+          disabled={room === 0}
           onPress={() => void attach("paste")}
         />
+        {more?.(() => setOpen(false), photos)}
       </Sheet>
     ),
   };
@@ -161,10 +183,11 @@ export function PhotoStrip({
     >
       {photos.map((photo) => (
         <View key={photo.id} style={local.photo}>
-          {photo.mimeType === "text/plain" ? (
-            <View style={[local.thumb, local.file, { backgroundColor: palette.well }]}>
-              <Text style={[local.fileName, { color: palette.muted }]} numberOfLines={3}>
-                {photo.name}
+          {photo.path || photo.mimeType === "text/plain" ? (
+            <View style={[local.document, { backgroundColor: palette.well }]}>
+              <Icon name="file" size={18} color={palette.muted} />
+              <Text style={[local.fileName, { color: palette.text }]} numberOfLines={2}>
+                {photo.path ? fileName(photo.path) : photo.name}
               </Text>
             </View>
           ) : (
@@ -189,7 +212,7 @@ export function PhotoStrip({
       {attaching ? (
         <View
           style={[local.thumb, local.loading, { backgroundColor: palette.well }]}
-          accessibilityLabel="Preparing photos"
+          accessibilityLabel="Getting it ready"
         >
           <Icon name="image" size={20} color={palette.dim} />
         </View>
@@ -213,8 +236,16 @@ const local = StyleSheet.create({
   photos: { gap: space.sm, paddingHorizontal: space.xs, paddingTop: space.xs, paddingBottom: space.xs },
   photo: { paddingTop: 6, paddingRight: 6 },
   thumb: { width: 60, height: 60, borderRadius: radius.sm + 2 },
-  file: { justifyContent: "center", padding: space.xs },
-  fileName: { ...type.caption },
+  document: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    height: 60,
+    maxWidth: 180,
+    paddingHorizontal: space.md,
+    borderRadius: radius.sm + 2,
+  },
+  fileName: { ...type.caption, flexShrink: 1 },
   loading: { alignItems: "center", justifyContent: "center", marginTop: 6 },
   remove: {
     position: "absolute",

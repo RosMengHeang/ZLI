@@ -17,6 +17,7 @@ import { PairScreen } from "./screens/PairScreen.js";
 import { usePalette } from "./theme.js";
 import { EmptyState } from "./ui/components.js";
 import { ErrorBoundary } from "./ui/ErrorBoundary.js";
+import { KeyboardFreeInsets } from "./ui/keyboard.js";
 
 type Boot =
   | { kind: "loading" }
@@ -27,13 +28,15 @@ type Boot =
 export function App() {
   return (
     <SafeAreaProvider>
-      <PrefsProvider>
-        <ErrorBoundary>
-          <AppLock>
-            <Root />
-          </AppLock>
-        </ErrorBoundary>
-      </PrefsProvider>
+      <KeyboardFreeInsets>
+        <PrefsProvider>
+          <ErrorBoundary>
+            <AppLock>
+              <Root />
+            </AppLock>
+          </ErrorBoundary>
+        </PrefsProvider>
+      </KeyboardFreeInsets>
     </SafeAreaProvider>
   );
 }

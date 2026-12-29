@@ -79,6 +79,7 @@ import {
   rememberActionApproval,
   usePluginContributions,
 } from "../plugins/plugins.js";
+import { phonePrompts } from "../prompts/phonePrompts.js";
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
 import { copyFilesFrom, pullRequestBranch } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
@@ -120,6 +121,7 @@ import {
   worktreeOnBranch,
 } from "../sessions/launch.js";
 import type { NewAgentPrefill, NewAgentRequest } from "../sessions/NewAgentDialog.js";
+import { runsLaunching, usePhoneRuns } from "../sessions/phoneRuns.js";
 import { recordRunResult, runPrompt } from "../sessions/runLineups.js";
 import {
   type AgentSession,
@@ -462,6 +464,7 @@ function WorkspaceApp() {
     const publish = () => void phones.publish(chatSwitches.summary()).catch(() => undefined);
     const stops = [
       phones.onRequest(async (action) => {
+        if (action.action === "prompts") return { prompts: await phonePrompts(dispatch, action.projectId) };
         if (action.action !== "context") return chatSwitches.act(action);
         const thread = runtimeStore.getSnapshot()?.threads.find((entry) => entry.threadId === action.threadId);
         const context = thread?.continues && (await chatSwitchContext(runtimeStore, dispatch, thread.continues));
@@ -2096,7 +2099,11 @@ function WorkspaceApp() {
     return undefined;
   };
   /** Starts one agent per run, each in a new worktree that copies the files the runs start from. */
-  const startRuns = async (source: AgentSession, request: StartRunsRequest): Promise<string | undefined> => {
+  const startRuns = async (
+    source: AgentSession,
+    request: StartRunsRequest,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<string | undefined> => {
     const sourceWorktree = findWorktree(source.worktreeId);
     const project = projection?.projects.find((entry) => entry.projectId === sourceWorktree?.projectId);
     if (!projection || !sourceWorktree || !project) return "The worktree for this agent is gone.";
@@ -2155,8 +2162,9 @@ function WorkspaceApp() {
       ...state,
       pending: [...state.pending, ...launches],
       groups: [...state.groups, group],
-      activeSessionId: launches[0]?.sessionId ?? state.activeSessionId,
-      maximizedSessionId: undefined,
+      ...(quiet
+        ? {}
+        : { activeSessionId: launches[0]?.sessionId ?? state.activeSessionId, maximizedSessionId: undefined }),
     }));
     return undefined;
   };
@@ -2190,23 +2198,30 @@ function WorkspaceApp() {
     });
   };
 
-  const keepRun = async (group: RunGroup, kept: AgentSession, parts: KeepParts = []) => {
-    setKeepRequest(undefined);
+  /** Answers what could not be done. `quiet` leaves the window on the chat it shows. */
+  const keepRun = async (
+    group: RunGroup,
+    kept: AgentSession,
+    parts: KeepParts = [],
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<string | undefined> => {
+    setKeepRequest((open) => (open?.group.groupId === group.groupId ? undefined : open));
     // Files from the other runs go in first; if a copy fails, nothing is deleted and Compare stays open.
     for (const part of parts) {
       try {
         await copyFilesFrom(dispatch, kept.worktreeId, part.from.worktreeId, part.paths);
       } catch (cause) {
-        showError(cause instanceof Error ? cause.message : "The files could not be copied. Nothing was deleted.");
-        return;
+        const problem = cause instanceof Error ? cause.message : "The files could not be copied. Nothing was deleted.";
+        showError(problem);
+        return problem;
       }
     }
-    setCompareGroupId(undefined);
+    setCompareGroupId((open) => (open === group.groupId ? undefined : open));
     const current = projectionRef.current;
-    if (!current) return;
+    if (!current) return "The runtime is not connected.";
     recordKept(group, kept);
     updateWorkbench((state) => ({ ...state, groups: state.groups.filter((entry) => entry.groupId !== group.groupId) }));
-    focusSession(kept);
+    if (!quiet) focusSession(kept);
     const discarded = keepRunCleanup(current, sessionsRef.current, group, kept.sessionId);
     // Previews and checks still running in a discarded folder would keep Windows from deleting it.
     const removed = new Set(discarded.flatMap(({ worktree }) => (worktree ? [worktree.worktreeId] : [])));
@@ -2220,8 +2235,35 @@ function WorkspaceApp() {
     await Promise.all(running().map(({ terminalId }) => send({ type: "terminal.stop", terminalId })));
     const deadline = Date.now() + 8000;
     while (running().length > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
-    await Promise.all(discarded.map(({ session, worktree }) => deleteSession(session, worktree !== undefined, true)));
+    const deleted = await Promise.all(
+      discarded.map(({ session, worktree }) => deleteSession(session, worktree !== undefined, true)),
+    );
+    return deleted.every(Boolean)
+      ? undefined
+      : "The run was kept, but not every other run could be deleted. Check them on the computer.";
   };
+  usePhoneRuns(
+    runtimeStore,
+    {
+      groups: workbench.groups,
+      sessions,
+      launching: runsLaunching(workbench.groups, workbench.pending, workbench.firstMessages),
+    },
+    {
+      start: (source, { prompt, runs }) =>
+        startRuns(
+          source,
+          {
+            prompt,
+            runs,
+            from: { kind: "worktree", worktreeId: source.worktreeId },
+            permissionMode: source.thread?.permissionMode ?? "supervised",
+          },
+          { quiet: true },
+        ),
+      keep: (group, kept) => keepRun(group, kept, [], { quiet: true }),
+    },
+  );
 
   const moveApi = bridge?.machine?.move;
   const askMove = (session: AgentSession) => {
@@ -2290,7 +2332,12 @@ function WorkspaceApp() {
     return undefined;
   };
 
-  const deleteSession = async (session: AgentSession, removeWorktree: boolean, deleteBranch = false): Promise<void> => {
+  /** False when the chat or its worktree could not be deleted. */
+  const deleteSession = async (
+    session: AgentSession,
+    removeWorktree: boolean,
+    deleteBranch = false,
+  ): Promise<boolean> => {
     setNotice(undefined);
     const worktree = removeWorktree ? findWorktree(session.worktreeId) : undefined;
     // Windows keeps a folder locked while a process runs inside it, so the agent must exit before git removes it.
@@ -2300,7 +2347,7 @@ function WorkspaceApp() {
     }
     if (session.terminal || session.thread) {
       const deleted = await send({ type: "session.delete", sessionId: session.sessionId });
-      if (!deleted) return;
+      if (!deleted) return false;
     }
     const wasOpen = activeSessionIdRef.current === session.sessionId;
     const projectWorktrees = projectionRef.current?.worktrees ?? [];
@@ -2312,10 +2359,9 @@ function WorkspaceApp() {
       const projectId = projectWorktrees.find((entry) => entry.worktreeId === session.worktreeId)?.projectId;
       if (projectId) setSelectedProjectId(projectId);
     }
-    if (!worktree) return;
+    if (!worktree) return true;
     if (worktree.status !== "ready" && worktree.status !== "failed") {
-      await send({ type: "worktree.cancel", worktreeId: worktree.worktreeId });
-      return;
+      return send({ type: "worktree.cancel", worktreeId: worktree.worktreeId });
     }
     // The person confirmed that uncommitted changes in the folder are lost.
     const removed = await send({
@@ -2325,6 +2371,7 @@ function WorkspaceApp() {
       ...(deleteBranch ? { deleteBranch: true } : {}),
     });
     if (removed && worktree.worktreeId === selectedWorktreeId) setSelectedWorktreeId(undefined);
+    return removed;
   };
 
   const renameProject = async (projectId: string, name: string) => {

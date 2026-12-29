@@ -120,4 +120,20 @@ describe("renderInline", () => {
     expect((children[1] as { type: string; props: { children: string } }).props.children).toBe("gateway.browser.*");
     expect(children[2]).toBe(")");
   });
+
+  // Kept short so the old pattern, which doubled its work per character, fails in seconds instead of hanging the run.
+  it.each(["ning.** The build keeps going after a", "ning. *The build keeps going after a"])(
+    "reads an unclosed marker as text without slowing down: %s",
+    (text) => {
+      const start = performance.now();
+      expect(renderInline(text)).toEqual([text]);
+      expect(performance.now() - start).toBeLessThan(500);
+    },
+  );
+
+  it("keeps bold around a lone backtick", () => {
+    const nodes = renderInline("**press the ` key**");
+    expect(nodes).toHaveLength(1);
+    expect((nodes[0] as { type: string }).type).toBe("strong");
+  });
 });

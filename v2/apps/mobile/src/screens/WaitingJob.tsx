@@ -15,6 +15,7 @@ export function WaitingJob({
   draft,
   online,
   onDraftSent,
+  onDraftBack,
   onError,
 }: {
   task: TaskProjection;
@@ -24,6 +25,8 @@ export function WaitingJob({
   draft: string;
   online: boolean;
   onDraftSent: () => void;
+  /** The typed answer did not arrive, so it goes back in the box. */
+  onDraftBack: (text: string) => void;
   onError: (error: string) => void;
 }) {
   const link = useLink();
@@ -33,13 +36,14 @@ export function WaitingJob({
   const typed = draft.trim();
   const { threadId } = task;
   const answer = async (text: string) => {
-    if (!question) return;
+    if (!question) return false;
     const outcome = await sendCommand(
       link,
       { type: "task.question.answer", taskId: task.taskId, questionId: question.questionId, answer: text },
       "The answer did not reach the desktop.",
     );
     if (!outcome.ok) onError(outcome.error);
+    return outcome.ok;
   };
   const keepGoing = async () => {
     const outcome = await sendCommand(
@@ -50,7 +54,7 @@ export function WaitingJob({
     if (!outcome.ok) onError(outcome.error);
   };
   return (
-    <View style={[local.card, { backgroundColor: palette.tones.amber.soft, borderColor: palette.border }]}>
+    <View style={[local.card, { backgroundColor: palette.attention, borderColor: palette.border }]}>
       <Text style={[type.meta, { color: palette.tones.amber.ink, fontWeight: "600" }]}>
         {buddyName ? `${buddyName} needs you` : "Needs you"} · {task.goal.slice(0, 60)}
       </Text>
@@ -74,7 +78,9 @@ export function WaitingJob({
             disabled={!online}
             onPress={() => {
               onDraftSent();
-              void answer(typed);
+              void answer(typed).then((arrived) => {
+                if (!arrived) onDraftBack(typed);
+              });
             }}
           />
         ) : null}

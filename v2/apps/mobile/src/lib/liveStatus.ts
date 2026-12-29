@@ -2,7 +2,9 @@ import { type ApprovalView, buddyPlace, describeApproval, type RequestChoice } f
 import type { RuntimeProjection, ThreadProjection, ThreadRequestProjection } from "@zli-v2/contracts";
 
 import { branchLine, describeRequest, lastReply } from "./alerts.js";
-import { agentTitle } from "./views.js";
+import { chatName } from "./chatName.js";
+import { isHelper } from "./subAgents.js";
+import { chatRoots } from "./views.js";
 
 /**
  * A button on the lock screen, in the Dynamic Island, or on the Android notification. The system hands
@@ -11,22 +13,26 @@ import { agentTitle } from "./views.js";
  */
 export type LiveAction = { target: string; label: string; kind: "approve" | "reject" | "stop" | "open" };
 
-/** The one agent the live status features, and how many others are busy. */
+/** What the live status shows: the agent that needs you, the only one at work, or a list when several work. */
 export type LiveStatus = {
+  /** The agent it is about. In a list, the one that leads it. */
   threadId: string;
   /** For a buddy, the page of its conversation, since its own thread is hidden. */
   page?: string;
   needsYou: boolean;
+  /** The title: the agent's name, or how many work. */
   agent: string;
-  /** What the agent is doing or asks for, in a few words, shown beside its name. */
+  /** What the agent asks for, in a few words, shown beside its name. Empty when the title or detail says it. */
   state: string;
   detail: string;
   /** A word or two for the compact Dynamic Island and the Android status bar chip. */
   badge: string;
-  /** The other agents that need you or are working, or nothing when the featured one is alone. */
+  /** Under the detail: the rest of the list, a name per line, or how many others are busy while one needs you. */
   others: string | undefined;
   /** Agents that need you or are working, the featured one included. */
   count: number;
+  /** What a tap opens: the agent, or the chats when several work. */
+  url: string;
   actions: LiveAction[];
 };
 
@@ -109,16 +115,42 @@ function answerAction(request: ThreadRequestProjection, choice: RequestChoice, s
   };
 }
 
+/** Names a list shows before the rest become a number. Four lines are what an iPhone's lock screen has room for. */
+const LISTED = 4;
+/** Longer names would wrap, and a list that wraps no longer reads as one name per line. */
+const NAME_LENGTH = 40;
+
+function shortName(name: string): string {
+  return name.length > NAME_LENGTH ? `${name.slice(0, NAME_LENGTH - 1).trimEnd()}…` : name;
+}
+
+/** The first name, and the rest under it. */
+function nameList(names: readonly string[]): { first: string; rest: string } {
+  const listed = names.length > LISTED ? names.slice(0, LISTED - 1) : names;
+  const [first = "", ...rest] = listed.map(shortName);
+  const more = names.length - listed.length;
+  return { first, rest: [...rest, ...(more > 0 ? [`and ${more} more`] : [])].join("\n") };
+}
+
+/** Who else is busy while one agent needs you. */
+function othersLine(waiting: number, working: number): string | undefined {
+  const parts = [
+    ...(waiting > 0 ? [`${waiting} more ${waiting === 1 ? "needs" : "need"} you`] : []),
+    ...(working > 0 ? [`${working} working`] : []),
+  ];
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
+
 function stopAction(thread: ThreadProjection): LiveAction {
   return { target: `stop/${encodeURIComponent(thread.threadId)}`, label: "Stop", kind: "stop" };
 }
 
 /**
  * What the lock screen, the Dynamic Island, and the Android notification show while an agent is busy:
- * one quiet status for the active agent (needs-you first, approvals before questions, else a single
- * "Working" status without per-step command updates or 1-second timers). `room` is the display's; without it
- * nothing can be approved. `featured` is the agent shown until now: it stays while it works and nobody needs you, so
- * its Stop button never turns into another agent's.
+ * the agent that needs you first (approvals before questions), else the one at work, or a list when several work.
+ * It stays quiet, with no per-step updates or ticking timers. `room` is the display's; without it nothing can be
+ * approved. `featured` is the agent shown until now: it stays while it works and nobody needs you, so its Stop button
+ * never turns into another agent's, and the list keeps its order.
  */
 export function liveStatus(
   projection: RuntimeProjection | undefined,
@@ -130,7 +162,20 @@ export function liveStatus(
   const asking = new Set(requests.map((request) => request.threadId));
   const live = projection.threads.filter((thread) => thread.status !== "stopped" && thread.status !== "failed");
   const needYou = live.filter((thread) => asking.has(thread.threadId) || thread.status === "waiting");
-  const working = live.filter((thread) => !needYou.includes(thread) && busyStatuses.has(thread.status));
+  const busyThreads = live.filter((thread) => !needYou.includes(thread) && busyStatuses.has(thread.status));
+  // A helper works for its chat, so it counts by itself only once that chat is done, as on Home.
+  const rootOf = chatRoots(projection);
+  const insideOneOf = (thread: ThreadProjection, chats: readonly ThreadProjection[]) => {
+    const root = isHelper(thread) ? rootOf(thread) : thread;
+    return root !== thread && chats.includes(root);
+  };
+  const working = busyThreads.filter((thread) => !insideOneOf(thread, [...needYou, ...busyThreads]));
+  const waitingCount = needYou.filter((thread) => !insideOneOf(thread, needYou)).length;
+  const asks = {
+    badge: waitingCount > 1 ? `${waitingCount} need you` : "Needs you",
+    others: othersLine(waitingCount - 1, working.length),
+    count: waitingCount + working.length,
+  };
 
   const byThread = (request: ThreadRequestProjection) => needYou.find((thread) => thread.threadId === request.threadId);
   const request =
@@ -139,7 +184,7 @@ export function liveStatus(
   const asked = request ? byThread(request) : undefined;
   if (request && asked) {
     const place = buddyPlace(projection, asked, request);
-    const agent = place?.title ?? agentTitle(asked, projection.providers);
+    const agent = place?.title ?? chatName(projection, asked);
     const described = describeRequest(asked, request);
     const answer = described.kind === "approval" ? liveAnswer(asked, request, room) : undefined;
     const actions = answer?.choices.map((choice) => answerAction(request, choice, answer.shown)) ?? [stopAction(asked)];
@@ -156,9 +201,8 @@ export function liveStatus(
       agent,
       state: described.state,
       detail: answer ? (answer.shown ?? `Open to review. ${described.body}`) : described.body,
-      badge: "Needs you",
-      others: undefined,
-      count: 1,
+      ...asks,
+      url: agentLink({ threadId: asked.threadId, page: place?.page }),
       actions,
     };
   }
@@ -166,7 +210,7 @@ export function liveStatus(
   const waiting = needYou[0];
   if (waiting) {
     const place = buddyPlace(projection, waiting);
-    const agent = place?.title ?? agentTitle(waiting, projection.providers);
+    const agent = place?.title ?? chatName(projection, waiting);
     return {
       threadId: waiting.threadId,
       ...(place ? { page: place.page } : {}),
@@ -174,9 +218,8 @@ export function liveStatus(
       agent,
       state: "Needs you",
       detail: lastReply(projection, waiting) ?? branchLine(projection, waiting),
-      badge: "Needs you",
-      others: undefined,
-      count: 1,
+      ...asks,
+      url: agentLink({ threadId: waiting.threadId, page: place?.page }),
       actions: [stopAction(waiting)],
     };
   }
@@ -184,17 +227,39 @@ export function liveStatus(
   const busy = working.find((thread) => thread.threadId === featured) ?? [...working].sort(newestFirst)[0];
   if (!busy) return undefined;
   const place = buddyPlace(projection, busy);
-  const agent = place?.title ?? agentTitle(busy, projection.providers);
+  const agent = place?.title ?? chatName(projection, busy);
+  if (working.length > 1) {
+    const rest = working.filter((thread) => thread !== busy);
+    const { first, rest: others } = nameList([
+      agent,
+      ...rest.map((thread) => buddyPlace(projection, thread)?.title ?? chatName(projection, thread)),
+    ]);
+    return {
+      threadId: busy.threadId,
+      needsYou: false,
+      agent: `${working.length} agents working`,
+      state: "",
+      detail: first,
+      badge: `${working.length} working`,
+      others,
+      count: working.length,
+      url: CHATS_LINK,
+      // Stop would not say which one it stops, so it waits for a tap and the agent's own page.
+      actions: [],
+    };
+  }
+  const branch = projection.worktrees.find((worktree) => worktree.worktreeId === busy.worktreeId)?.branch;
   return {
     threadId: busy.threadId,
     ...(place ? { page: place.page } : {}),
     needsYou: false,
     agent,
-    state: "Working",
-    detail: "Working",
+    state: "",
+    detail: branch ? `Working on ${branch}` : "Working",
     badge: "Working",
     others: undefined,
     count: 1,
+    url: agentLink({ threadId: busy.threadId, page: place?.page }),
     actions: [stopAction(busy)],
   };
 }
@@ -256,9 +321,28 @@ export function liveCommand(
 }
 
 const AGENT_LINK = "zli-remote://agent/";
+/** What a tap on a list of working agents opens. */
+export const CHATS_LINK = "zli-remote://chats";
 
-/** What a tap outside the app opens: an agent, or for a buddy the page of its conversation. */
-export type Target = { threadId: string; page?: string | undefined };
+/** What a tap outside the app opens: an agent, here or on another machine, or for a buddy the page of its conversation. */
+export type Target = {
+  threadId: string;
+  page?: string | undefined;
+  machine?: { id: string; name: string } | undefined;
+};
+
+/** What a tapped notification is about, from the data it was sent with. */
+export function targetOfData(data: Record<string, unknown> | null | undefined): Target | undefined {
+  const { threadId, page, machineId, machineName } = data ?? {};
+  if (typeof threadId !== "string") return undefined;
+  if (typeof machineId === "string") {
+    return {
+      threadId,
+      machine: { id: machineId, name: typeof machineName === "string" ? machineName : "Remote computer" },
+    };
+  }
+  return { threadId, ...(typeof page === "string" ? { page } : {}) };
+}
 
 /** The link a tap on the live status opens, back to the featured agent. */
 export function agentLink({ threadId, page }: Target): string {

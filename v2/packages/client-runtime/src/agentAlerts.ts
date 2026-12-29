@@ -19,6 +19,8 @@ import { describeApproval, describeQuestions } from "./requestView.js";
 
 export type AgentAlertKind = "approval" | "question" | "finished" | "failed" | "stopped";
 
+export type AlertMachine = { id: string; name: string };
+
 export type AgentAlert = {
   /** One notification per request, and one per agent for status changes, so a newer one replaces the older. */
   key: string;
@@ -26,6 +28,8 @@ export type AgentAlert = {
   threadId: string;
   /** For a buddy, the page of its conversation: its id, or `group:` and a group's id. Its thread is hidden. */
   page?: string;
+  /** The other machine the chat is on. Unset for the desktop's own chats. */
+  machine?: AlertMachine;
   /** The agent's name, and the group's for something a buddy says there. */
   title: string;
   /** What happened, in a few words, shown beside the name. */
@@ -39,12 +43,12 @@ export function providerName(provider: string, providers: readonly ProviderDisco
   return providers?.find((entry) => entry.provider === provider)?.displayName ?? provider;
 }
 
-/** The name the person gave the agent, or its provider's name, as the desktop shows it. */
+/** The name the person gave the agent, the title ZLI gave its chat, or its provider's name. */
 export function agentTitle(
-  thread: Pick<ThreadProjection, "name" | "provider">,
+  thread: Pick<ThreadProjection, "name" | "chatTitle" | "provider">,
   providers: readonly ProviderDiscovery[] | undefined,
 ): string {
-  return thread.name?.trim() || providerName(thread.provider, providers);
+  return thread.name?.trim() || thread.chatTitle || providerName(thread.provider, providers);
 }
 
 /** Where a buddy's hidden chat shows, and who to name: the buddy, or the buddy and its group. */
@@ -86,9 +90,37 @@ export function isUrgentAlert(alert: Pick<AgentAlert, "kind">): boolean {
   return alert.kind === "approval" || alert.kind === "question" || alert.kind === "failed";
 }
 
+/** An alert about a chat on another machine: it says which one, and never replaces an alert from elsewhere. */
+export function machineAlert(alert: AgentAlert, machine: AlertMachine): AgentAlert {
+  // A body that is only the branch reads "On fix-login", and one "On" is enough.
+  const body = alert.body.replace(/^On (?=\S+$)/u, "");
+  return {
+    ...alert,
+    key: `machine:${machine.id}:${alert.key}`,
+    machine: { id: machine.id, name: machine.name },
+    body: `On ${machine.name} · ${body}`,
+  };
+}
+
 function oneLine(text: string): string {
   const line = text.replace(/\s+/gu, " ").trim();
   return line.length > BODY_LIMIT ? `${line.slice(0, BODY_LIMIT - 1)}…` : line;
+}
+
+/** More than an alert holds, so a long reply is not read whole for its first words. */
+const REPLY_SOURCE = 1_200;
+
+/** A reply without its Markdown marks, which a notification would show as they are typed. */
+export function plainReply(text: string): string {
+  return text
+    .slice(0, REPLY_SOURCE)
+    .replace(/^\s*(?:```|~~~).*$/gmu, "")
+    .replace(/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+(?:\s*:?-{2,}:?\s*)?$/gmu, "")
+    .replace(/^\s*(?:#{1,6}|>+|[-*+])\s+(?:\[[ xX]\]\s+)?/gmu, "")
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/gu, "$1")
+    .replace(/(\*\*|~~)(?=\S)(.+?)(?<=\S)\1/gu, "$2")
+    .replace(/(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])/gu, "$1")
+    .replace(/`+([^`\n]+)`+/gu, "$1");
 }
 
 export function branchLine(projection: RuntimeProjection, thread: ThreadProjection): string {
@@ -100,7 +132,7 @@ export function lastReply(projection: RuntimeProjection, thread: ThreadProjectio
   const reply = threadMessages(projection, thread.threadId)
     .filter((message) => message.role === "assistant" && message.text.trim())
     .at(-1);
-  return reply ? oneLine(reply.text) : undefined;
+  return reply ? oneLine(plainReply(reply.text)) || undefined : undefined;
 }
 
 /** What an agent asks for, as a short state and one line, for notifications, the live status, and Home. */

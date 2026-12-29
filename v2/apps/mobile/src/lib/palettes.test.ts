@@ -20,7 +20,15 @@ function contrast(foreground: string, background: string): number {
 }
 
 describe.each(Object.entries(PALETTES) as [string, Palette][])("the %s palette", (_, palette) => {
-  const grounds = [palette.canvas, palette.surface, palette.raised, palette.well];
+  const grounds = [
+    palette.canvas,
+    palette.surface,
+    palette.attention,
+    palette.sheet,
+    palette.thumb,
+    palette.raised,
+    palette.well,
+  ];
 
   it("keeps every text step at WCAG AA on every ground", () => {
     for (const ground of grounds) {
@@ -30,9 +38,11 @@ describe.each(Object.entries(PALETTES) as [string, Palette][])("the %s palette",
     }
   });
 
-  it("keeps state colors readable as text on islands", () => {
+  it("keeps state colors readable as text on the page and on boxes", () => {
     for (const tone of Object.values(palette.tones)) {
-      expect(contrast(tone.ink, palette.surface)).toBeGreaterThanOrEqual(4.5);
+      for (const ground of [palette.canvas, palette.surface, palette.attention]) {
+        expect(contrast(tone.ink, ground)).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 

@@ -1,70 +1,94 @@
 import type { ThreadActivityTodo } from "@zli-v2/contracts";
-import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { radius, space, TAP, type, usePalette } from "../theme.js";
-import { Tappable } from "../ui/components.js";
+import { radius, space, type, usePalette } from "../theme.js";
 import { Icon } from "../ui/Icon.js";
 
-/** The plan the agent works through this turn: how far it is and the step it is on, with every step a tap away. */
-export function PlanCard({ todos }: { todos: readonly ThreadActivityTodo[] }) {
+const SAID = { completed: "Done", in_progress: "Working on", pending: "To do" } as const;
+
+/** More pieces than this would be too thin to tell apart, so a longer plan gets one plain bar. */
+const MOST_PIECES = 20;
+
+/** The step the plan is on: the one being worked on, or else the next one to start. */
+export function currentStep(todos: readonly ThreadActivityTodo[]): number {
+  const working = todos.findIndex((todo) => todo.status === "in_progress");
+  return working >= 0 ? working : todos.findIndex((todo) => todo.status === "pending");
+}
+
+/** How much of the plan is done, one piece for each step. */
+export function PlanTrack({ todos }: { todos: readonly ThreadActivityTodo[] }) {
   const palette = usePalette();
-  const [open, setOpen] = useState(false);
   const done = todos.filter((todo) => todo.status === "completed").length;
-  const now = todos.find((todo) => todo.status === "in_progress") ?? todos.find((todo) => todo.status === "pending");
+  const pieces =
+    todos.length > MOST_PIECES
+      ? [
+          { size: done, filled: true },
+          { size: todos.length - done, filled: false },
+        ]
+      : todos.map((_, index) => ({ size: 1, filled: index < done }));
   return (
-    <View style={[local.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-      <Tappable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`Plan, ${done} of ${todos.length} done${now ? `, now ${now.text}` : ""}`}
-        onPress={() => setOpen((value) => !value)}
-        focusRadius={radius.island}
-        style={({ pressed }) => [local.head, pressed ? { backgroundColor: palette.raised } : null]}
-      >
-        <Text style={[local.count, { color: palette.muted }]}>{`${done}/${todos.length}`}</Text>
-        <Text style={[local.now, { color: palette.text }]} numberOfLines={1}>
-          {now?.text ?? "Plan finished"}
-        </Text>
-        <Icon name={open ? "chevronUp" : "chevronDown"} size={15} color={palette.dim} />
-      </Tappable>
-      {open ? (
-        <View style={local.steps}>
-          {todos.map((todo, index) => {
-            const finished = todo.status === "completed";
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: two steps can read the same, and the plan redraws as a whole.
-              <View key={index} style={local.step}>
-                <View style={local.mark}>
-                  {finished ? (
-                    <Icon name="check" size={14} color={palette.tones.green.ink} strokeWidth={2.25} />
-                  ) : (
-                    <View
-                      style={[
-                        local.dot,
-                        { backgroundColor: todo.status === "in_progress" ? palette.accent : palette.borderStrong },
-                      ]}
-                    />
-                  )}
-                </View>
-                <Text style={[local.stepText, { color: finished ? palette.muted : palette.text }]}>{todo.text}</Text>
-              </View>
-            );
-          })}
-        </View>
-      ) : null}
+    <View style={local.track}>
+      {pieces.map(({ size, filled }, index) => (
+        <View
+          // biome-ignore lint/suspicious/noArrayIndexKey: the pieces have no identity beyond their place.
+          key={index}
+          style={[local.piece, { flex: size, backgroundColor: filled ? palette.text : palette.borderStrong }]}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** Steps of the plan the agent works through this turn. */
+export function PlanSteps({
+  todos,
+  onStepLayout,
+}: {
+  todos: readonly ThreadActivityTodo[];
+  /** Where a step sits in the list. */
+  onStepLayout?: (index: number, y: number) => void;
+}) {
+  const palette = usePalette();
+  const current = currentStep(todos);
+  return (
+    <View>
+      {todos.map((todo, index) => {
+        const now = index === current;
+        return (
+          <View
+            // biome-ignore lint/suspicious/noArrayIndexKey: two steps can read the same, and the plan redraws as a whole.
+            key={index}
+            style={[local.step, now ? { backgroundColor: palette.overlay } : null]}
+            onLayout={({ nativeEvent }) => onStepLayout?.(index, nativeEvent.layout.y)}
+            accessible
+            accessibilityLabel={`${SAID[todo.status]}: ${todo.text}`}
+          >
+            <View style={local.mark}>
+              {todo.status === "completed" ? (
+                <Icon name="check" size={16} color={palette.muted} strokeWidth={2} />
+              ) : null}
+            </View>
+            <Text style={[local.stepText, now ? local.now : null, { color: now ? palette.text : palette.muted }]}>
+              {todo.text}
+            </Text>
+          </View>
+        );
+      })}
     </View>
   );
 }
 
 const local = StyleSheet.create({
-  card: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
-  head: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: TAP, paddingHorizontal: space.md },
-  count: { ...type.meta, fontVariant: ["tabular-nums"], fontWeight: "600" },
-  now: { ...type.footnote, flex: 1 },
-  steps: { gap: space.sm, paddingHorizontal: space.md, paddingBottom: space.md },
-  step: { flexDirection: "row", gap: space.sm },
+  track: { flexDirection: "row", gap: 3, height: 3 },
+  piece: { height: 3, borderRadius: 1.5 },
+  step: {
+    flexDirection: "row",
+    gap: space.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm + 1,
+    borderRadius: radius.md,
+  },
   mark: { width: 16, height: 19, alignItems: "center", justifyContent: "center" },
-  dot: { width: 7, height: 7, borderRadius: 4 },
   stepText: { ...type.footnote, flex: 1 },
+  now: { fontWeight: "600" },
 });
