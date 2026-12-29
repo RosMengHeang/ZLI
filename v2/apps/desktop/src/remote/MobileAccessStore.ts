@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import {
+  AlertChoices,
   generateKeyPair,
   type KeyPair,
   keyPairFromSecret,
@@ -32,7 +33,14 @@ const StoredDevice = z.object({
   lastSeenAt: z.string().datetime({ offset: true }).optional(),
   lastRoute: z.enum(["lan", "relay"]).optional(),
   /** Where Expo delivers push notifications for this phone, set by the phone itself. */
-  push: z.object({ token: PushToken, platform: PushPlatform, content: NotificationContent.optional() }).optional(),
+  push: z
+    .object({
+      token: PushToken,
+      platform: PushPlatform,
+      content: NotificationContent.optional(),
+      alerts: AlertChoices.optional(),
+    })
+    .optional(),
 });
 export type StoredDevice = z.infer<typeof StoredDevice>;
 export type DevicePush = NonNullable<StoredDevice["push"]>;
@@ -53,6 +61,17 @@ const StoredSettings = z.object({
 });
 type StoredSettings = z.infer<typeof StoredSettings>;
 export type RelaySettings = StoredSettings["relay"];
+
+function samePush(left: DevicePush | undefined, right: DevicePush | undefined): boolean {
+  return (
+    left?.token === right?.token &&
+    left?.platform === right?.platform &&
+    left?.content === right?.content &&
+    left?.alerts?.needsYou === right?.alerts?.needsYou &&
+    left?.alerts?.finished === right?.alerts?.finished &&
+    left?.alerts?.failed === right?.alerts?.failed
+  );
+}
 
 const MAX_DEVICES = 20;
 const RELAY_SECRET_BYTES = 32;
@@ -265,13 +284,7 @@ export class MobileAccessStore {
   /** Sets or clears a phone's push token. Returns whether anything changed. */
   async setPush(deviceId: string, push: DevicePush | undefined): Promise<boolean> {
     const device = this.#settings.devices.find((entry) => entry.deviceId === deviceId);
-    if (
-      !device ||
-      (device.push?.token === push?.token &&
-        device.push?.platform === push?.platform &&
-        device.push?.content === push?.content)
-    )
-      return false;
+    if (!device || samePush(device.push, push)) return false;
     const devices = this.#settings.devices.map((entry) => {
       if (entry.deviceId !== deviceId) return entry;
       const { push: _old, ...rest } = entry;

@@ -1,8 +1,9 @@
-import { type AgentAlert, agentAlerts, isUrgentAlert } from "@zli-v2/client-runtime";
+import { type AgentAlert, agentAlerts, isUrgentAlert, machineAlert } from "@zli-v2/client-runtime";
 import type { RuntimeProjection } from "@zli-v2/contracts";
-import { type NotificationContent, notificationPreview } from "@zli-v2/remote-protocol";
+import { alertWanted, type NotificationContent, notificationPreview } from "@zli-v2/remote-protocol";
 
 import type { DevicePush, MobileAccessStore } from "./MobileAccessStore.js";
+import type { WatchedMachine } from "./PhoneMachines.js";
 
 export const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 /** Expo takes at most 100 messages per request. */
@@ -22,14 +23,14 @@ export type ExpoPushMessage = {
   title: string;
   subtitle?: string;
   body: string;
-  data?: { threadId: string; page?: string };
+  data?: { threadId: string; page?: string; machineId?: string; machineName?: string };
   channelId: string;
   priority: "high";
   sound?: "default";
 };
 
 export interface PhonePushOptions {
-  store: Pick<MobileAccessStore, "enabled" | "devices" | "device" | "setPush">;
+  store: Pick<MobileAccessStore, "enabled" | "otherMachines" | "devices" | "device" | "setPush">;
   /** Phones that show their own alerts right now, so pushing to them would alert twice. */
   attentive: () => Set<string>;
   fetch: PushFetch;
@@ -56,7 +57,13 @@ export function pushMessage(
   };
 }
 
-type Outgoing = { deviceId: string; push: DevicePush; message: ExpoPushMessage };
+function wants(push: DevicePush, alert: AgentAlert): boolean {
+  // An older app would look for the chat on the desktop itself. It sends no choices, which tells it apart.
+  if (alert.machine && !push.alerts) return false;
+  return alertWanted(alert.kind, push.alerts);
+}
+
+type Outgoing = { deviceId: string; push: DevicePush; alert: AgentAlert; message: ExpoPushMessage };
 
 /**
  * Sends the phone's agent alerts through Expo's push service to paired phones that are not
@@ -65,6 +72,8 @@ type Outgoing = { deviceId: string; push: DevicePush; message: ExpoPushMessage }
 export class PhonePush {
   readonly #options: PhonePushOptions;
   #previous: RuntimeProjection | undefined;
+  /** Each other machine's last projection, by the id phones know it by. */
+  readonly #machines = new Map<string, RuntimeProjection>();
   #sending: Promise<void> = Promise.resolve();
 
   constructor(options: PhonePushOptions) {
@@ -74,17 +83,38 @@ export class PhonePush {
   update(projection: RuntimeProjection): void {
     const previous = this.#previous;
     this.#previous = projection;
-    const { store } = this.#options;
-    if (!previous || !store.enabled) return;
-    const alerts = agentAlerts(previous, projection);
+    if (previous && this.#options.store.enabled) this.#push(agentAlerts(previous, projection));
+  }
+
+  /** The other machines phones may see. One that is new, or was missing, only sets what to compare with. */
+  updateMachines(machines: readonly WatchedMachine[]): void {
+    const listed = new Set(machines.map((machine) => machine.id));
+    for (const id of [...this.#machines.keys()]) if (!listed.has(id)) this.#machines.delete(id);
+    for (const { id, name, projection } of machines) {
+      const previous = this.#machines.get(id);
+      if (!projection || projection === previous) continue;
+      this.#machines.set(id, projection);
+      if (!previous || !this.#options.store.enabled) continue;
+      this.#push(
+        agentAlerts(previous, projection)
+          // A buddy's chat on another machine has no page on the phone.
+          .filter((alert) => !alert.page)
+          .map((alert) => machineAlert(alert, { id, name })),
+      );
+    }
+  }
+
+  #push(alerts: readonly AgentAlert[]): void {
     if (alerts.length === 0) return;
+    const { store } = this.#options;
     const attentive = this.#options.attentive();
     const outgoing: Outgoing[] = store.devices().flatMap((device) => {
       const push = device.push;
       if (!push || attentive.has(device.deviceId)) return [];
       return alerts.flatMap((alert) => {
+        if (!wants(push, alert)) return [];
         const message = pushMessage(alert, push.token, push.content);
-        return message ? [{ deviceId: device.deviceId, push, message }] : [];
+        return message ? [{ deviceId: device.deviceId, push, alert, message }] : [];
       });
     });
     if (outgoing.length === 0) return;
@@ -102,9 +132,10 @@ export class PhonePush {
       const { store } = this.#options;
       if (!store.enabled) return;
       // Consent may have changed while a preceding batch was in flight.
-      const batch = outgoing.slice(start, start + BATCH_SIZE).filter(({ deviceId, push }) => {
+      const batch = outgoing.slice(start, start + BATCH_SIZE).filter(({ deviceId, push, alert }) => {
+        if (alert.machine && !store.otherMachines) return false;
         const current = store.device(deviceId)?.push;
-        return current?.token === push.token && current.content === push.content;
+        return current?.token === push.token && current.content === push.content && wants(current, alert);
       });
       if (batch.length) await this.#sendBatch(batch);
     }

@@ -22,6 +22,9 @@ export type OpenedMachine = {
   projection(): RuntimeProjection | undefined;
 };
 
+/** A machine's whole projection, under the id and name phones know it by. */
+export type WatchedMachine = { id: string; name: string; projection: RuntimeProjection | undefined };
+
 const LIST_INTERVAL_MS = 1_000;
 export const MACHINES_OFF = "Chats from other computers are turned off on the desktop.";
 const MACHINE_GONE = "That computer is no longer in ZLI on the desktop.";
@@ -31,6 +34,7 @@ export class PhoneMachines {
   readonly #source: PhoneMachineSource;
   readonly #enabled: () => boolean;
   readonly #followers = new Set<(machines: PhoneMachine[]) => void>();
+  readonly #watchers = new Set<(machines: WatchedMachine[]) => void>();
   /** Open connections, each with a check that ends it once it may not go on. */
   readonly #open = new Set<() => void>();
   #sent = "";
@@ -45,8 +49,12 @@ export class PhoneMachines {
       source.onView(() => {
         this.#check();
         this.#changed();
+        this.#watched();
       }),
-      source.onMachineProjection(() => this.#changed()),
+      source.onMachineProjection(() => {
+        this.#changed();
+        this.#watched();
+      }),
     ];
   }
 
@@ -70,10 +78,18 @@ export class PhoneMachines {
     return () => this.#followers.delete(listener);
   }
 
+  /** Gives every machine now and on each change, or none while the setting is off. */
+  watch(listener: (machines: WatchedMachine[]) => void): () => void {
+    this.#watchers.add(listener);
+    listener(this.#machines());
+    return () => this.#watchers.delete(listener);
+  }
+
   /** Call after the setting changed. Turned off, every open machine chat ends and the lists empty. */
   settingChanged(): void {
     this.#check();
     this.#publish();
+    this.#watched();
   }
 
   /** A connection to one machine, or why there is none. `lost` is called once if it ends by itself. */
@@ -120,10 +136,28 @@ export class PhoneMachines {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     this.#followers.clear();
+    this.#watchers.clear();
   }
 
   #check(): void {
     for (const check of [...this.#open]) check();
+  }
+
+  #machines(): WatchedMachine[] {
+    if (!this.#enabled()) return [];
+    const machines = this.#source.remotes();
+    const names = phoneMachineNames(machines.map((machine) => machine.config));
+    return machines.map((machine) => ({
+      id: phoneMachineId(machine.config.machineId),
+      name: names.get(machine.config.machineId) ?? "Remote computer",
+      projection: machine.projection(),
+    }));
+  }
+
+  #watched(): void {
+    if (this.#watchers.size === 0) return;
+    const machines = this.#machines();
+    for (const watcher of [...this.#watchers]) watcher(machines);
   }
 
   #changed(): void {
