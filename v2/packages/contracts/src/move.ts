@@ -10,6 +10,12 @@ export const MOVE_CHUNK_BYTES = 1024 * 1024;
 export const MAX_MOVE_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_MOVE_FILES = 50;
 
+/** Whether a path is a file that usually holds secrets for one computer, and not a template for one. */
+export const isEnvFile = (path: string): boolean => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return /^\.env(?:rc|\..+)?$/iu.test(name) && !/\.(?:example|sample|template|dist|defaults)$/iu.test(name);
+};
+
 const ObjectId = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u);
 const Sha256 = z.string().regex(/^[0-9a-f]{64}$/u);
 const RelativePath = z.string().min(1).max(4_000);
@@ -44,8 +50,10 @@ export const MoveFolderSource = z.object({
   changedFiles: z.number().int().nonnegative(),
   /** Files Git ignores near the top of the folder, offered one by one and never chosen for the person. */
   ignored: z.array(z.object({ path: RelativePath, bytes: z.number().int().nonnegative() })).max(MAX_MOVE_FILES),
-  /** Untracked paths too big to send. */
+  /** Untracked paths that stay: .env files, too big, a Git repository of their own, or not readable by Git there. */
   leftOut: z.array(RelativePath).max(2_000),
+  /** .env files that go, because Git tracks them. Absent when there are none, or from an older ZLI. */
+  envFiles: z.array(RelativePath).max(20).optional(),
   /** Commits of this branch, newest first and thinning out, so the other machine can say which it has. */
   commits: z.array(ObjectId).max(400),
   /** Changed or tracked paths that some systems cannot store, by what is wrong with them. */

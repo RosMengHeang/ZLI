@@ -41,7 +41,12 @@ beforeEach(async () => {
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
+const chunkAt = (offset: number) => ({
+  data: Buffer.alloc(Math.min(MOVE_CHUNK_BYTES, PACKAGE.bytes - offset)).toString("base64"),
+});
+
 class Refusal extends Error {}
+
 type Fault = { at: number; when: "before" | "after" };
 
 /** Two runtimes that keep only what a move changes, and a link that can break at any numbered request. */
@@ -65,8 +70,7 @@ function world() {
   const live = () => (source.state !== "departed" ? 1 : 0) + (target.stage === "live" ? 1 : 0);
 
   const onSource = (command: MoveCommand) => {
-    if (source.state === "here" && state.packed && command.type === "machine.move.read")
-      return { data: String(Math.min(MOVE_CHUNK_BYTES, PACKAGE.bytes - command.offset)) };
+    if (source.state === "here" && state.packed && command.type === "machine.move.read") return chunkAt(command.offset);
     switch (command.type) {
       case "machine.move.pack-folder":
         state.packed = true;
@@ -99,7 +103,7 @@ function world() {
         return PACKAGE;
       case "machine.move.read":
         if (source.state !== "locked") throw new Refusal("This move was cancelled.");
-        return { data: String(Math.min(MOVE_CHUNK_BYTES, PACKAGE.bytes - command.offset)) };
+        return chunkAt(command.offset);
       case "machine.move.depart":
         if (source.state === "here") throw new Refusal("This move was cancelled.");
         source.state = "departed";
@@ -129,7 +133,7 @@ function world() {
       case "machine.move.write":
         if (target.stage === "none") target.stage = "receiving";
         if (target.stage === "receiving" && command.offset === target.received) {
-          target.received += Number(command.data);
+          target.received += Buffer.from(command.data, "base64").byteLength;
           target.written += 1;
         }
         break;
@@ -263,7 +267,7 @@ describe("moving a chat between two machines", () => {
     expect(await settled(moves)).toMatchObject({ step: "done", nextThreadId: NEXT });
     expect(steps).toEqual(["waiting", "packing", "sending", "preparing", "handing-over", "done"]);
     expect([on.source.state, on.target.stage, on.state.maxLive]).toEqual(["departed", "live", 1]);
-    expect(on.target.written).toBe(3);
+    expect(on.target.received).toBe(PACKAGE.bytes);
     expect(new MoveJournal(join(dir, "moves.json")).list()).toEqual([]);
 
     const again = world();
@@ -411,7 +415,7 @@ describe("moving a chat between two machines", () => {
 
   it("says an older ZLI may be why a machine does not answer", async () => {
     const on = world();
-    (on.machines[HERE] as MoveMachine).command = () => new Promise(() => undefined);
+    (on.machines[THERE] as MoveMachine).command = () => new Promise(() => undefined);
     await expect(coordinator(on).made.check({ threadId: CHAT, from: HERE, to: THERE })).rejects.toThrow("older");
   });
 });
@@ -458,6 +462,46 @@ describe("sending a folder for a new chat", () => {
     await expect.poll(() => left(on)).toEqual(["here", false, "live"]);
   });
 
+  it("waits for this computer to read a big folder, but not for a machine that says nothing", async () => {
+    const on = world();
+    const slow = (id: typeof HERE, type: string) => {
+      const machine = on.machines[id] as MoveMachine;
+      const { command } = machine;
+      machine.command = async (request) => {
+        if (request.command.type === type) await new Promise((resolve) => setTimeout(resolve, 400));
+        return command(request);
+      };
+    };
+    slow(HERE, "machine.move.describe-folder");
+    expect((await coordinator(on).made.checkFolder(send)).problems).toEqual([]);
+    slow(THERE, "providers.discover");
+    await expect(coordinator(on).made.checkFolder(send)).rejects.toThrow("There did not answer");
+    (on.machines[THERE] as MoveMachine).howToUpdate = "Stop it first.";
+    await expect(coordinator(on).made.checkFolder(send)).rejects.toThrow(
+      /may be older than this one\. Stop it first\.$/u,
+    );
+  });
+
+  it("waits for another machine to read a big folder too, once that one says its ZLI knows how", async () => {
+    const back = { ...send, from: THERE, to: HERE };
+    const facing = (folders: boolean) => {
+      const on = world();
+      const here = (on.machines[HERE] as MoveMachine).command;
+      const there = (on.machines[THERE] as MoveMachine).command;
+      on.state.folders = folders;
+      (on.machines[THERE] as MoveMachine).command = async (request) => {
+        if (request.command.type !== "machine.move.describe-folder") return there(request);
+        if (!folders) return new Promise(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return here(request);
+      };
+      (on.machines[HERE] as MoveMachine).command = there;
+      return coordinator(on).made.checkFolder(back);
+    };
+    expect((await facing(true)).problems).toEqual([]);
+    await expect(facing(false)).rejects.toThrow("The ZLI on There is older");
+  });
+
   it("changes nothing on either machine for a check and lists remote folders", async () => {
     const on = world();
     const check = await coordinator(on).made.checkFolder(send);
@@ -481,6 +525,56 @@ describe("sending a folder for a new chat", () => {
       }
   });
 
+  it("keeps several small pieces on the way, but never more than one chunk in all", async () => {
+    const on = world();
+    const there = on.machines[THERE] as MoveMachine;
+    const { command } = there;
+    let flying = 0;
+    let most = 0;
+    let bytes = 0;
+    let mostBytes = 0;
+    there.command = async (request) => {
+      if (request.command.type !== "machine.move.write") return command(request);
+      const size = Buffer.from(request.command.data, "base64").byteLength;
+      flying += 1;
+      bytes += size;
+      most = Math.max(most, flying);
+      mostBytes = Math.max(mostBytes, bytes);
+      const answer = command(request);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      flying -= 1;
+      bytes -= size;
+      return answer;
+    };
+    await coordinator(on).made.sendFolder(send);
+    expect(most).toBeGreaterThan(1);
+    expect(mostBytes).toBeLessThanOrEqual(MOVE_CHUNK_BYTES);
+  });
+
+  it("lets every piece on the way end before it clears up after one is refused", async () => {
+    const on = world();
+    const there = on.machines[THERE] as MoveMachine;
+    const { command } = there;
+    const log: string[] = [];
+    let writes = 0;
+    there.command = async (request) => {
+      const { type } = request.command;
+      if (type === "machine.move.undo") log.push("undo");
+      if (type !== "machine.move.write") return command(request);
+      writes += 1;
+      if (writes === 1) {
+        const error = { code: "invalid_request" as const, message: "The disk is full.", retryable: false };
+        return { commandId: request.commandId, accepted: false, error };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      log.push("write");
+      return command(request);
+    };
+    await expect(coordinator(on, { retries: 2 }).made.sendFolder(send)).rejects.toThrow("The disk is full.");
+    expect(log.length).toBeGreaterThan(1);
+    expect(log.indexOf("undo")).toBe(log.length - 1);
+  });
+
   it("clears both sides when it is cancelled or refused", async () => {
     const on = world();
     const { made, folder } = coordinator(on);
@@ -501,6 +595,8 @@ describe("sending a folder for a new chat", () => {
     const old = world();
     old.state.folders = false;
     expect((await coordinator(old).made.checkFolder(send)).problems[0]).toContain("The ZLI on There is older");
+    (old.machines[THERE] as MoveMachine).howToUpdate = "Stop it first.";
+    expect((await coordinator(old).made.checkFolder(send)).problems[0]).toMatch(/new chat\. Stop it first\.$/u);
     const full = world();
     full.state.freeBytes = 1_000;
     await expect(coordinator(full).made.sendFolder(send)).rejects.toThrow("does not have enough free disk space");

@@ -230,6 +230,16 @@ describe("MoveDialog", () => {
     expect(made.move.start).toHaveBeenCalledWith(expect.objectContaining({ files: [".env"] }));
   });
 
+  it("names .env files that stay, until one is ticked, and those Git sends", async () => {
+    const check = checkOf([agentOf("claude-code", { models, login: mine })]);
+    check.source = { ...check.source, leftOut: [".env", "big.bin"], envFiles: ["app/.env.shared"] };
+    await dialog(bridge([local, machineOf("ssh:box", "Box")], check));
+    expect(document.body.textContent).toContain("Secrets in .env, 1 new item (too big");
+    expect(document.body.textContent).toContain("Git tracks app/.env.shared, so it goes too");
+    await act(async () => document.querySelector<HTMLInputElement>(".move-ignored input")?.click());
+    expect(document.body.textContent).not.toContain("Secrets in .env");
+  });
+
   it("stops at a problem with its reason, and at a failed check with a way to repeat it", async () => {
     await dialog(
       bridge([local, machineOf("ssh:box", "Box")], checkOf([], { problems: ["This chat is in a huddle."] })),

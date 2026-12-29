@@ -240,6 +240,14 @@ export function useMachineControls(
         run: () => run(() => machine.disconnect(entry.machineId)),
       });
     }
+    if (connected && entry.runtime === "running") {
+      list.push({
+        label: `Stop ZLI on ${kind}…`,
+        icon: "stop",
+        title: `Stops every agent and terminal there. Opening the ${kind} starts ZLI again, updated if needed.`,
+        run: () => run(() => machine.stop(entry.machineId)),
+      });
+    }
     if (state === "running" && CLOUD_PROVIDER_PLANS[provider].canPause) {
       list.push({
         label: "Pause sandbox",

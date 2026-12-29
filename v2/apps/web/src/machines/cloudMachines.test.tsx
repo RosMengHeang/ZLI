@@ -383,6 +383,29 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     expect(bridge.machine?.switchTo).toHaveBeenCalledWith("ssh:instabox-m_box1");
   });
 
+  it("stops ZLI on a connected sandbox, so opening it again starts the updated version", async () => {
+    const entry = {
+      machineId: "ssh:instabox-m_box1" as const,
+      kind: "ssh" as const,
+      label: "agent-box",
+      host: "instabox-m_box1",
+      cloud: { provider: "instabox" as const, remoteId: "m_box1", state: "running" as const },
+      link: "connected" as const,
+      runtime: "running" as const,
+    };
+    const bridge = makeBridge({ ...localView, machines: [...localView.machines, entry] });
+    mount(bridge);
+    await flush();
+    act(() => labelled("Actions for agent-box")?.click());
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (one) => one.textContent === "Stop ZLI on sandbox…",
+    );
+    act(() => item?.click());
+    await flush();
+    expect(bridge.machine?.stop).toHaveBeenCalledWith("ssh:instabox-m_box1");
+    expect(bridge.machine?.cloud?.stop).not.toHaveBeenCalled();
+  });
+
   it("renders guided setup checklist for a remote machine needing host key check", async () => {
     const view: MachineView = {
       activeMachineId: "local",

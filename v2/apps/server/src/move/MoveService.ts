@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import {
   type AgentLogin,
   CommandId,
+  isEnvFile,
   MAX_MOVE_FILES,
   MOVE_CHUNK_BYTES,
   MOVE_COMMAND_TYPES,
@@ -29,7 +30,7 @@ import {
 } from "@zli-v2/contracts";
 import * as z from "zod";
 
-import type { GitProcess } from "../git/GitProcess.js";
+import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
 import type { Engine } from "../orchestration/Engine.js";
 import { conversationRecap } from "../providers/conversationRecap.js";
 import { MAX_ATTACHMENT_BYTES } from "../rpc/attachments.js";
@@ -48,6 +49,7 @@ import { checkFile, collectFiles, PackedFile, renameFiles, storedFilePath, store
 import {
   canReturnWork,
   checkoutWork,
+  envFiles,
   fetchWork,
   guardedGit,
   MoveError,
@@ -272,7 +274,7 @@ export class MoveService {
 
   async #folder(projection: RuntimeProjection, worktreeId: string, cwd: string): Promise<MoveFolderSource> {
     const { git } = this.options;
-    const [root, remote, listed, dirty, ignoredList, links, work] = await Promise.all([
+    const [root, remote, listed, dirty, ignoredList, links, work, tracked] = await Promise.all([
       optionalLine(git, ["rev-list", "--max-parents=0", "HEAD"], cwd),
       optionalLine(git, ["remote", "get-url", "origin"], cwd),
       git.run(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd }).catch(() => undefined),
@@ -281,7 +283,8 @@ export class MoveService {
         .run(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], { cwd })
         .catch(() => undefined),
       optionalLine(git, ["ls-files", "--stage", "--", ":(glob)**/.gitmodules"], cwd),
-      readWork(git, cwd).catch((error: unknown) => messageOf(error)),
+      readWork(git, cwd).catch((error: unknown) => unreadable(error)),
+      envFiles(git, cwd, "--cached").catch(() => []),
     ]);
     const blockers: string[] = [];
     const rootCommit = root?.split(/\r?\n/u).at(-1);
@@ -292,9 +295,14 @@ export class MoveService {
     // Field three describes a submodule: S, then whether its commit, its files or its untracked files changed.
     if (links && changes.some((entry) => /^[12u] \S+ S\S*[MU]/u.test(entry)))
       blockers.push("A submodule has changes of its own. Commit and push them first.");
-    const paths = entries(listed?.stdout);
+    const leftOut = typeof work === "string" ? [] : work.leftOut;
+    // What stays here cannot be in the way there.
+    const paths = entries(listed?.stdout).filter(
+      (path) => !leftOut.some((left) => path === left || path.startsWith(`${left}/`)),
+    );
     const ignored: MoveSource["ignored"] = [];
-    for (const path of entries(ignoredList?.stdout)) {
+    // An .env file left out of the work can still be picked, as one Git ignores can.
+    for (const path of [...leftOut.filter(isEnvFile), ...entries(ignoredList?.stdout)]) {
       if (ignored.length >= MAX_MOVE_FILES) break;
       if (path.endsWith("/") || path.split("/").length > 4) continue;
       const bytes = await plainFileSize(join(cwd, path));
@@ -310,7 +318,8 @@ export class MoveService {
       branch: typeof work === "string" ? "HEAD" : work.branch,
       changedFiles: changes.length,
       ignored,
-      leftOut: typeof work === "string" ? [] : work.leftOut,
+      leftOut,
+      ...(tracked.length > 0 ? { envFiles: tracked.slice(0, 20) } : {}),
       commits: await sampleCommits(git, cwd),
       ...pathProblems(paths),
       blockers,
@@ -1168,6 +1177,13 @@ export async function freeBranch(git: GitProcess, repo: string, wanted: string, 
 
 const entries = (text: string | undefined) => (text ?? "").split("\0").filter(Boolean);
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** Why a folder's work cannot be read. A blocker holds 500 characters, and Git can put hundreds of warnings first. */
+function unreadable(error: unknown): string {
+  if (error instanceof MoveError) return error.message;
+  const said = error instanceof GitProcessError ? error.stderr.split(/\r?\n/u) : [];
+  const reason = said.filter((line) => line.trim() && !/^(?:warning|hint):/u.test(line)).join(" ");
+  return `Git could not read this folder's files: ${(reason || messageOf(error)).slice(0, 400)}`;
+}
 const exists = (path: string) =>
   stat(path).then(
     () => true,
