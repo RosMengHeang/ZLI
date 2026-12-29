@@ -292,6 +292,26 @@ describe("DroidClient context", () => {
     await client.close();
   });
 
+  it("sends the next message in the new session when Stop lands while it loads", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => ({ newSessionId: "sess-2", removedCount: 3 });
+      droid.handlers["droid.load_session"] = () => undefined;
+    });
+    await client.compactSession();
+    const droid = child(children);
+    await vi.waitFor(() => expect(droid.requests("droid.load_session")).toHaveLength(1));
+    await client.interruptTurn();
+    const sending = client.sendTurn({ text: "Next" });
+    await tick();
+    expect(droid.requests("droid.add_user_message")).toEqual([]);
+    const id = droid.requests("droid.load_session")[0]?.id;
+    droid.send({ jsonrpc: "2.0", type: "response", factoryApiVersion: "1.0.0", id, result: {} });
+    await sending;
+    expect(events).toContainEqual({ type: "session.identified", sessionId: "sess-2" });
+    expect(droid.requests("droid.add_user_message")).toHaveLength(1);
+    await client.close();
+  });
+
   it("stops while compacting without ending the turn twice", async () => {
     const { client, children, events } = await harness({}, (droid) => {
       droid.handlers["droid.compact_session"] = () => undefined;

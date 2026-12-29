@@ -157,14 +157,7 @@ function idleCompactDue(
   const blocked =
     !!projection.queuedMessages?.some((entry) => entry.threadId === threadId) ||
     !!projection.requests?.some((entry) => entry.threadId === threadId) ||
-    !!projection.activities?.some((step) => step.threadId === threadId && step.subAgent && step.status === "running") ||
-    // An agent it started reports back when it is done, and that starts the chat's next turn.
-    projection.threads.some(
-      (entry) =>
-        entry.startedBy &&
-        BUSY.has(entry.status) &&
-        conversationHeadThread(projection.threads, entry.startedBy) === thread,
-    );
+    agentsBusy(projection, threadId);
   return {
     at: Math.max(expiresAt - LEAD_MS, reportedAt + minAwayMs),
     expiresAt,
@@ -172,4 +165,35 @@ function idleCompactDue(
     askedAt: Date.parse(lastAsk.createdAt ?? ""),
     blocked,
   };
+}
+
+/**
+ * Whether an agent this chat started, or one of theirs, is still at work. It reports back when it is done, and that
+ * starts the chat's next turn.
+ */
+function agentsBusy(projection: RuntimeProjection, threadId: string): boolean {
+  const headOf = (id: string): string => conversationHeadThread(projection.threads, id)?.threadId ?? id;
+  const started = [
+    ...projection.threads.map((entry) => ({
+      id: headOf(entry.threadId),
+      startedBy: entry.startedBy,
+      busy: BUSY.has(entry.status),
+    })),
+    ...projection.terminals.map((entry) => ({
+      id: entry.terminalId as string,
+      startedBy: entry.startedBy,
+      busy: entry.status === "starting" || (entry.status === "running" && entry.activity === "working"),
+    })),
+  ];
+  const tree = new Set<string>([threadId]);
+  // A set walks what is added to it on the way, so this reaches every level.
+  for (const id of tree) {
+    for (const entry of started) if (entry.startedBy && headOf(entry.startedBy) === id) tree.add(entry.id);
+  }
+  return (
+    started.some((entry) => entry.busy && tree.has(entry.id)) ||
+    !!projection.activities?.some(
+      (step) => step.subAgent && step.status === "running" && tree.has(headOf(step.threadId)),
+    )
+  );
 }

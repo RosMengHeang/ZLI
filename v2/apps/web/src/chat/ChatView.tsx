@@ -628,7 +628,7 @@ export function ChatView({
         views.set(compaction.requestId, {
           compaction: end === "failed" && !compaction.outcome ? { ...compaction, outcome: "failed" } : compaction,
           kept,
-          state: running && !sentAfter ? "compacting" : end === "stopped" ? "stopped" : "done",
+          state: running && !sentAfter ? "compacting" : end === "stopped" && !compaction.outcome ? "stopped" : "done",
           tokens: nativeCompactedTokens({
             requestId: request.messageId,
             messages: said,

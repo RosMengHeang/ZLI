@@ -38,18 +38,11 @@ describe("nextUnread", () => {
     expect(nextUnread(marked, before({ a: "working" }), [compacting("a", "ready")], undefined)).toBe(marked);
   });
 
-  it("keeps the mark through the moment a compaction works before its message shows", () => {
-    const marked = new Set(["a"]);
-    expect(nextUnread(marked, before({ a: "ready" }), [session("a", "working")], undefined)).toBe(marked);
-    const compacting = { ...session("a", "working"), compacted: true as const };
-    expect(nextUnread(marked, before({ a: "working" }), [compacting], undefined)).toBe(marked);
-  });
-
   it("keeps a mark until the chat is opened, deleted, or set to work again", () => {
     const marked = new Set(["a", "b", "c", "gone"]);
     const unread = nextUnread(
       marked,
-      before({ a: "ready", b: "ready", c: "working" }),
+      before({ a: "ready", b: "ready", c: "ready" }),
       [session("a", "ready"), session("b", "ready"), session("c", "working")],
       "b",
     );

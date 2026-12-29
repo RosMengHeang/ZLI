@@ -187,6 +187,8 @@ export const ThreadProjection = z.object({
   activeTurnId: TurnId.optional(),
   capabilities: ProviderCapabilities,
   errorMessage: z.string().min(1).optional(),
+  /** The latest thing sent was a request to compact, known from the moment it is sent, before its message shows. */
+  compactSent: z.literal(true).optional(),
   /**
    * Set while the agent is stopped at the plan's usage limit. With autoResume, ZLI tells it to carry on
    * once the limit resets.

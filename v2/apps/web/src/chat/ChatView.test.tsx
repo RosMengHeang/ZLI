@@ -2202,6 +2202,24 @@ describe("ChatView compacting", () => {
     expect(container.textContent).not.toContain("Nothing to compact.");
   });
 
+  it("says there was nothing to compact when the session was new and no turn ran", async () => {
+    const { container } = await render(
+      projectionWith({
+        threads: [native],
+        providers,
+        messages: [
+          { messageId: "m1", threadId, role: "user", text: "Go", createdAt: "2026-11-21T10:00:00.000Z" },
+          { messageId: "m2", threadId, role: "user", text: "/compact", createdAt: "2026-11-21T10:05:00.000Z" },
+          { messageId: "m3", threadId, role: "assistant", text: "Nothing to compact." },
+        ] as RuntimeProjection["messages"],
+        turns: [
+          { threadId, turnId: "t1", startedAt: "2026-11-21T10:00:01.000Z", status: "completed" },
+        ] as RuntimeProjection["turns"],
+      }),
+    );
+    expect(container.querySelector(".chat-compaction")?.textContent).toBe("Nothing to compact");
+  });
+
   it("warns as the context runs low and offers to compact before the agent does it by itself", async () => {
     const lowContext = [
       { ...fullContext[0], usage: { contextTokens: 164_000, contextWindow: 200_000 } },

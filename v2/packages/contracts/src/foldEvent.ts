@@ -1,3 +1,4 @@
+import { isCompactionRequest } from "./compaction.js";
 import type { RuntimeEvent } from "./events.js";
 import { finishTurnActivities, type RuntimeProjection, recordTurnStatus } from "./projections.js";
 import { withSuggestion } from "./provider.js";
@@ -79,11 +80,14 @@ export function foldSharedEvent(projection: RuntimeProjection, event: SharedEven
         threads: projection.threads.map((thread) => {
           if (thread.threadId !== event.threadId) return thread;
           // A send is the person going on, so an earlier Stop no longer holds.
-          const { stopRequested: _, ...rest } = thread;
+          const { stopRequested: _, compactSent: __, ...rest } = thread;
+          const compact = !event.fromThreadId && isCompactionRequest({ role: "user", text: event.text });
           // Working from the moment a message is accepted, so a second message queues instead of racing it.
           return {
             ...withSuggestion(rest, undefined),
-            ...(thread.status === "idle" ? { status: "working" as const, updatedAt: at } : {}),
+            // Compacting is housekeeping, so it does not make the chat recent.
+            ...(thread.status === "idle" ? { status: "working" as const, ...(compact ? {} : { updatedAt: at }) } : {}),
+            ...(compact ? { compactSent: true as const } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
           };

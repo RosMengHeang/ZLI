@@ -704,6 +704,17 @@ describe("queued messages", () => {
     }
   });
 
+  it("knows a chat is compacting from the moment it is sent, without making it recent", () => {
+    const state = withThread("idle");
+    const before = state.threads[0]?.updatedAt;
+    const compacting = apply(state, { type: "thread.send", threadId, text: "/compact" });
+    expect(compacting.threads[0]).toMatchObject({ status: "working", compactSent: true });
+    expect(compacting.threads[0]?.updatedAt).toBe(before);
+    const ready = next(compacting, { type: "thread.status.changed", threadId, status: "idle" });
+    expect(ready.threads[0]?.compactSent).toBe(true);
+    expect(apply(ready, { type: "thread.send", threadId, text: "Go on" }).threads[0]).not.toHaveProperty("compactSent");
+  });
+
   it("drops an idle compact when the chat moved on after ZLI looked", () => {
     const compact: RuntimeCommand = { ...queue("c1", "/compact"), ifIdleSince: "u1" } as RuntimeCommand;
     const used = (status: "idle" | "working" | "stopped", usageId = "u1"): RuntimeProjection => ({

@@ -180,6 +180,8 @@ export class DroidClient {
   private active: ActiveTurn | undefined;
   private sending = false;
   private settle: Settle | undefined;
+  /** The move to the session a compaction made. The next turn waits for it, so it runs in that session. */
+  private loading: Promise<void> | undefined;
   private peer: DroidPeer | undefined;
   private ready = false;
   private starting: Promise<void> | undefined;
@@ -269,6 +271,7 @@ export class DroidClient {
     try {
       if (input.permissionMode) this.permissionMode = input.permissionMode;
       await this.settle?.done;
+      await this.loading;
       await this.ensureSession();
       await this.applySettings(input.model?.trim() || this.model, input.reasoningEffort?.trim() || undefined);
       const turn = newTurn(randomUUID());
@@ -299,8 +302,10 @@ export class DroidClient {
       if (this.active !== turn) return;
       const next = typeof result.newSessionId === "string" ? result.newSessionId.trim() : "";
       if (next && next !== this.sessionId) {
-        await this.request("droid.load_session", { sessionId: next });
-        this.noteSession(next);
+        // Once asked, the CLI moves to the new session even after a Stop, so it is noted either way.
+        const loading = this.request("droid.load_session", { sessionId: next }).then(() => this.noteSession(next));
+        this.loading = loading.catch(() => undefined);
+        await loading;
       }
       if (this.active !== turn) return;
       if (result.removedCount === 0) this.emitText(turn, "Nothing to compact.", "compact");

@@ -156,7 +156,7 @@ export function deriveSessions(
     const thread = entry.threads?.find((candidate) => candidate.threadId === chosen) ?? entry.threads?.at(-1);
     if (thread) {
       entry.thread = thread;
-      if (compacted.has(thread.threadId)) entry.compacted = true;
+      if (thread.compactSent || compacted.has(thread.threadId)) entry.compacted = true;
       // A chat can move to another agent before its first message, so the tile follows the chat on screen.
       if (entry.lastKind === "chat") {
         entry.provider = thread.provider;

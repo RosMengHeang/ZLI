@@ -48,9 +48,6 @@ describe("useUnread", () => {
     status = "working";
     publish();
     await wait(20);
-    // The turn's message comes just after it starts.
-    publish();
-    await wait(20);
     expect(element.textContent).toBe("");
     root.unmount();
   });

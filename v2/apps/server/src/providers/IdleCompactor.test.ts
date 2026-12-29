@@ -22,6 +22,7 @@ type Setup = { thread?: Partial<ThreadProjection>; tokens?: number; cacheMinutes
 function setup({ thread, tokens = 240_000, cacheMinutes = 60, lastAsk = "add the tests", ...rest }: Setup = {}) {
   const sent: RpcRequest[] = [];
   const projection = {
+    terminals: [],
     threads: [
       {
         threadId,
@@ -175,6 +176,25 @@ describe("IdleCompactor", () => {
     ] as const) {
       const { at, projection } = setup();
       projection.threads.push({ threadId: child, startedBy: threadId, status, capabilities: {} } as never);
+      expect(await at(58)).toHaveLength(count);
+    }
+  });
+
+  it("leaves a chat alone while an agent further down, or one in a terminal, still works", async () => {
+    const child = ThreadId.parse("00000000-0000-4000-8000-000000000103");
+    const grandchild = ThreadId.parse("00000000-0000-4000-8000-000000000104");
+    const nested = setup();
+    nested.projection.threads.push(
+      { threadId: child, startedBy: threadId, status: "idle", capabilities: {} } as never,
+      { threadId: grandchild, startedBy: child, status: "waiting", capabilities: {} } as never,
+    );
+    expect(await nested.at(58)).toEqual([]);
+    for (const [activity, count] of [
+      ["working", 0],
+      ["idle", 1],
+    ] as const) {
+      const { at, projection } = setup();
+      projection.terminals.push({ terminalId: "x", startedBy: threadId, status: "running", activity } as never);
       expect(await at(58)).toHaveLength(count);
     }
   });
