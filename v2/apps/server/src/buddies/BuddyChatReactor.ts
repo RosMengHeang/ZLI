@@ -572,7 +572,7 @@ export class BuddyChatReactor {
     const [recent, used] = await looking;
     const state = await this.engine.projection();
     const now = (this.options.now?.() ?? new Date()).getTime();
-    const pickFrom = (providers: readonly ProviderDiscovery[], tryAgain = false) =>
+    const pickFrom = (providers: readonly ProviderDiscovery[], tryAgain = false, limits = used) =>
       pickEngine({
         buddy,
         // The chat does the work itself, browser included: it is picked like a web job, not a quick question.
@@ -584,7 +584,7 @@ export class BuddyChatReactor {
         },
         records: trackRecords(state.tasks ?? []),
         quality: qualityFor(buddy, state.buddySettings),
-        used,
+        used: limits,
         now: (this.options.now?.() ?? new Date()).toISOString(),
       });
     // The person may have signed in since the last look, so nobody hears "no agent" from an old list.
@@ -625,12 +625,16 @@ export class BuddyChatReactor {
         );
         return undefined;
       }
+      // One that would run but for its limit needs time, not a sign-in.
+      const held = pickFrom(known, true, new Map());
       await this.giveUp(
         state,
         buddy,
         waiting,
         `no-agent:${first.messageId}`,
-        "No agent is set up to answer. Sign in to one in Settings.",
+        held
+          ? `${nameOf(held.provider)} is almost at its plan limit, so I can't answer now. Send your message again when it resets, or pick another agent in my Settings tab.`
+          : "No agent is set up to answer. Sign in to one in Settings.",
       );
       return undefined;
     }

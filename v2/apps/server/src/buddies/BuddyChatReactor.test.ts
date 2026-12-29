@@ -942,6 +942,16 @@ describe("BuddyChatReactor edge cases", () => {
     expect(last("b1")).toMatchObject({ from: "b2", text: "Yes, it is fine." });
   });
 
+  it("says a plan limit holds it, not to sign in, when every agent it could use is near its limit", async () => {
+    const { engine, settle } = await setup({
+      usage: async () => new Map(providers.map((entry) => [entry.provider, 95])),
+    });
+    await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-l", text: "hi" } as RuntimeCommand);
+    const text = (await settle()).buddyMessages?.at(-1)?.text;
+    expect(text).toMatch(/plan limit/u);
+    expect(text).not.toMatch(/sign in/iu);
+  });
+
   it("says to sign in when no agent is set up", async () => {
     const { engine, settle } = await setup({ providers: async () => [] });
     await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-n", text: "hi" } as RuntimeCommand);
