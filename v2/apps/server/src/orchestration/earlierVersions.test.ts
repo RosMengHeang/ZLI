@@ -99,6 +99,8 @@ const WRITE_FULL_SNAPSHOT: readonly string[] = [
   "task.result.recorded",
   "task.review.attached",
   "task.revised",
+  "task.continued",
+  "task.waiting",
   "task.shipped",
   "task.cancelled",
   "task.closed",

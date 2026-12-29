@@ -10,6 +10,7 @@ import {
   type GoalProjection,
   groupTargets,
   isBuddyHome,
+  isBusyTask,
   isOpenTask,
   isTeam,
   MANAGE,
@@ -397,7 +398,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
         );
       if (parent && parent.buddyId === buddy.buddyId && command.task.origin.kind === "agent")
         throw new DomainError("handoff_invalid", "Hand this to another buddy, not yourself.");
-      const open = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId && isOpenTask(task)).length;
+      const open = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId && isBusyTask(task)).length;
       if (open >= MAX_OPEN_JOBS)
         throw new DomainError(
           "job_limit",
@@ -484,6 +485,16 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       if (!task.threadId || !["ready", "working", "needs_you", "failed", "stopped"].includes(task.status))
         throw new DomainError("task_closed", "This job can no longer be changed. Give a new job instead.");
       return [{ type: "task.revised", taskId: task.taskId, note: command.note }];
+    }
+    case "task.continue": {
+      const task = requireTask(projection, command.taskId);
+      if (task.status !== "working") return [];
+      return [{ type: "task.continued", taskId: task.taskId, note: command.note }];
+    }
+    case "task.wait": {
+      const task = requireTask(projection, command.taskId);
+      if (task.status !== "working" || task.waitsUntil === command.until) return [];
+      return [{ type: "task.waiting", taskId: task.taskId, ...(command.until ? { until: command.until } : {}) }];
     }
     case "task.ship": {
       const task = requireTask(projection, command.taskId);

@@ -120,6 +120,32 @@ describe("decideBuddy", () => {
     expect(paused.tasks?.map((task) => task.taskId)).toEqual(["t1"]);
   });
 
+  it("sends only a running job on, and notes when one waits", () => {
+    const go: RuntimeCommand = { type: "task.continue", taskId: "t1", note: "Run the tests." };
+    const status = (to: "working" | "ready"): RuntimeCommand => ({ type: "task.status", taskId: "t1", status: to });
+    const working = run([create("a", "Builder"), assign("t1", "a"), status("working")]);
+    expect(run([go], working).tasks?.[0]?.tries).toHaveLength(1);
+    expect(decide(run([status("ready")], working), go)).toEqual([]);
+    expect(decide(run([{ type: "task.cancel", taskId: "t1" }], working), go)).toEqual([]);
+    const until = "2026-11-15T12:00:00.000Z";
+    const waiting = run([{ type: "task.wait", taskId: "t1", until }], working);
+    expect(waiting.tasks?.[0]?.waitsUntil).toBe(until);
+    expect(decide(waiting, { type: "task.wait", taskId: "t1", until })).toEqual([]);
+    expect(run([{ type: "task.wait", taskId: "t1" }], waiting).tasks?.[0]).not.toHaveProperty("waitsUntil");
+    expect(decide(working, { type: "task.wait", taskId: "t1" })).toEqual([]);
+  });
+
+  it("counts only unfinished jobs against how many a buddy may have open", () => {
+    const ids = Array.from({ length: 12 }, (_, index) => `t${index}`);
+    const full = run([create("a", "Builder"), ...ids.map((id) => assign(id, "a"))]);
+    expect(() => run([assign("more", "a")], full)).toThrow(/12 jobs open/u);
+    const done = ids.flatMap((taskId): RuntimeCommand[] => [
+      { type: "task.status", taskId, status: "working" },
+      { type: "task.status", taskId, status: "ready" },
+    ]);
+    expect(run([...done, assign("more", "a")], full).tasks).toHaveLength(13);
+  });
+
   it("ignores status moves that skip the job's lifecycle", () => {
     const state = run([
       create("a", "Builder"),

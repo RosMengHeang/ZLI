@@ -115,6 +115,8 @@ export const MAX_PENDING_NOTES = 10;
 /** Playbooks a buddy keeps, across all its projects. */
 export const MAX_PLAYBOOKS = 24;
 export const MAX_PLAYBOOK_STEPS = 12;
+/** How often ZLI sends a job on by itself before the person has their say. */
+export const MAX_TRIES = 8;
 export const MAX_TASKS_KEPT = 500;
 export const MAX_GOAL = 4_000;
 export const ROUTINE_FAILURES_BEFORE_PAUSE = 3;
@@ -445,7 +447,12 @@ const TaskEvidence = z.object({
   remaining: z.string().trim().max(1000).optional(),
 });
 
+/** What stands behind a result: a check that passed, something to look at, or only the job's word. */
+export const TaskProof = z.enum(["checked", "shown", "unchecked"]);
+export type TaskProof = z.infer<typeof TaskProof>;
+
 export const TaskResult = z.object({
+  proof: TaskProof.optional(),
   ...TaskEvidence.shape,
   commit: z
     .string()
@@ -513,6 +520,13 @@ export const TaskProjection = z.object({
   result: TaskResult.optional(),
   /** The job ended idle without task_done once and got a nudge. */
   nudged: z.literal(true).optional(),
+  /** Each time ZLI sent the job on since the person last had their say, oldest first. */
+  tries: z
+    .array(z.object({ note: z.string().min(1).max(2_000), at: Time }))
+    .max(20)
+    .optional(),
+  /** Its agent hit a usage limit, and it goes on by itself then. */
+  waitsUntil: Time.optional(),
   /** No notification when ready, for routine runs that found nothing. */
   quiet: z.literal(true).optional(),
   /** The person undid the job: its branch and worktree are gone. */
@@ -1077,6 +1091,10 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.result"), taskId: Id, result: TaskResult }),
   z.object({ type: z.literal("task.review.attach"), taskId: Id, review: TaskReview }),
   z.object({ type: z.literal("task.revise"), taskId: Id, note: z.string().trim().min(1).max(2_000) }),
+  /** Internal: the job stopped before it was done and is sent on. */
+  z.object({ type: z.literal("task.continue"), taskId: Id, note: z.string().trim().min(1).max(2_000) }),
+  /** Internal: the job waits for a usage limit to reset. Without a time it no longer waits. */
+  z.object({ type: z.literal("task.wait"), taskId: Id, until: Time.optional() }),
   z.object({ type: z.literal("task.ship"), taskId: Id, prUrl: z.string().url().max(2_000).optional() }),
   z.object({ type: z.literal("task.cancel"), taskId: Id }),
   /** Closes a finished job. undo also drops its branch. */
@@ -1282,6 +1300,8 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.result.recorded"), taskId: Id, result: TaskResult }),
   z.object({ type: z.literal("task.review.attached"), taskId: Id, review: TaskReview }),
   z.object({ type: z.literal("task.revised"), taskId: Id, note: z.string().min(1).max(2_000) }),
+  z.object({ type: z.literal("task.continued"), taskId: Id, note: z.string().min(1).max(2_000) }),
+  z.object({ type: z.literal("task.waiting"), taskId: Id, until: Time.optional() }),
   z.object({ type: z.literal("task.shipped"), taskId: Id, prUrl: z.string().url().max(2_000).optional() }),
   z.object({ type: z.literal("task.cancelled"), taskId: Id }),
   z.object({ type: z.literal("task.closed"), taskId: Id, undone: z.boolean().optional() }),
@@ -1378,6 +1398,12 @@ export type BuddyState = {
 /** The jobs that belong to a goal: the lead's planning turns and every job it gave out. */
 export function goalTasks(state: Pick<BuddyState, "tasks">, goalId: string): TaskProjection[] {
   return (state.tasks ?? []).filter((task) => task.origin.goalId === goalId);
+}
+
+const UNTIL_DONE: ReadonlySet<string> = new Set(["chat", "buddy", "primary", "palette", "agent"]);
+/** Whether ZLI keeps the job going until its work is proven. Reviews, routines, hand-offs and goals have their own rules. */
+export function runsUntilDone(task: Pick<TaskProjection, "kind" | "origin">): boolean {
+  return task.kind === "job" && !task.origin.goalId && UNTIL_DONE.has(task.origin.kind);
 }
 
 /** Jobs still to run or running. A finished job waiting for the person to ship it no longer holds the goal up. */
@@ -1701,6 +1727,8 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
     tasks = tasks.map((task) => {
       if (task.taskId !== taskId) return task;
       changed = { ...change(task), updatedAt: at };
+      // Only a running job waits for a usage limit.
+      if (changed.status !== "working") delete changed.waitsUntil;
       return changed;
     });
     if (changed && line) buddies = withLine(buddies, changed, at);
@@ -1968,6 +1996,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
           question.questionId === event.questionId ? { ...question, answer: event.answer } : question,
         );
         const next: TaskProjection = { ...task, questions };
+        delete next.tries;
         if (task.needs?.kind === "question" && !openQuestion(next)) {
           delete next.needs;
           next.status = "working";
@@ -2013,6 +2042,30 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
         delete next.finished;
         delete next.nudged;
         delete next.needs;
+        delete next.tries;
+        delete next.waitsUntil;
+        return next;
+      });
+      break;
+    case "task.continued":
+      updateTask(event.taskId, (task) => {
+        const next: TaskProjection = {
+          ...task,
+          status: "working",
+          tries: [...(task.tries ?? []), { note: event.note, at }].slice(-20),
+        };
+        delete next.finished;
+        delete next.nudged;
+        delete next.needs;
+        delete next.waitsUntil;
+        return next;
+      });
+      break;
+    case "task.waiting":
+      updateTask(event.taskId, (task) => {
+        const next: TaskProjection = { ...task };
+        if (event.until) next.waitsUntil = event.until;
+        else delete next.waitsUntil;
         return next;
       });
       break;
@@ -2045,6 +2098,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
           "finished",
           "result",
           "nudged",
+          "tries",
           "endedAt",
         ] as const)
           delete next[key];
