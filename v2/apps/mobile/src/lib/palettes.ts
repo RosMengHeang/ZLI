@@ -3,10 +3,16 @@ import type { Tone } from "./views.js";
 
 export type Palette = {
   readonly scheme: "light" | "dark";
-  /** The window: screens and the space between islands. */
+  /** The page. Lists, settings and replies sit straight on it. */
   readonly canvas: string;
-  /** Islands: grouped lists, the terminal, request cards. */
+  /** A box on the page: the composer, a request, the terminal. Never an ordinary row. */
   readonly surface: string;
+  /** The box around what waits on the person. Opaque, because swipe actions hide behind its rows. */
+  readonly attention: string;
+  /** A sheet over the page. */
+  readonly sheet: string;
+  /** The picked option on a segmented track. */
+  readonly thumb: string;
   /** Controls, the composer, and the user's own messages. */
   readonly raised: string;
   /** Pressed controls. */
@@ -32,13 +38,34 @@ export type Palette = {
   readonly dangerPressed: string;
   readonly dangerInk: string;
   readonly tones: Record<Tone, { readonly ink: string; readonly soft: string }>;
+  /** Code colors, the same as the desktop theme's. */
+  readonly syntax: Readonly<Record<SyntaxName, string>>;
 };
 
-/** The desktop's Dark (onyx) theme, with islands lifted one step off the black canvas. */
+export type SyntaxName =
+  | "keyword"
+  | "string"
+  | "regexp"
+  | "number"
+  | "comment"
+  | "function"
+  | "type"
+  | "property"
+  | "variable"
+  | "operator"
+  | "punctuation"
+  | "heading"
+  | "deleted"
+  | "invalid";
+
+/** The desktop's Dark (onyx) theme, with boxes lifted one step off the black page. */
 export const dark: Palette = {
   scheme: "dark",
   canvas: "#000000",
   surface: "#111113",
+  attention: "#1c1710",
+  sheet: "#111113",
+  thumb: "#2b2b31",
   raised: "#18181b",
   overlay: "#26262b",
   well: "#0a0a0b",
@@ -65,14 +92,33 @@ export const dark: Palette = {
     amber: { ink: "#e3b45f", soft: "rgba(227, 180, 95, 0.13)" },
     red: { ink: "#ef7b7b", soft: "rgba(239, 123, 123, 0.13)" },
   },
+  syntax: {
+    keyword: "#b3a6dc",
+    string: "#a3c49a",
+    regexp: "#d3a283",
+    number: "#d8b67e",
+    comment: "#8a8a8a",
+    function: "#8fb0e3",
+    type: "#80bfb8",
+    property: "#a9bad6",
+    variable: "#dcdcdc",
+    operator: "#a3a3a3",
+    punctuation: "#8a8a8a",
+    heading: "#e6e6e6",
+    deleted: "#de8f8f",
+    invalid: "#ec7272",
+  },
 };
 
-/** The desktop's Light (daylight) theme: white islands on a soft gray ground. */
+/** The desktop's Light (daylight) theme: the page is the desktop's white work card, and boxes are its soft gray. */
 export const light: Palette = {
   scheme: "light",
-  canvas: "#ececeb",
-  surface: "#ffffff",
-  raised: "#f5f5f4",
+  canvas: "#ffffff",
+  surface: "#f7f7f5",
+  attention: "#fbf4e6",
+  sheet: "#ffffff",
+  thumb: "#ffffff",
+  raised: "#eeeeec",
   overlay: "#e4e4e1",
   well: "#f3f3f1",
   separator: "rgba(0, 0, 0, 0.07)",
@@ -98,13 +144,32 @@ export const light: Palette = {
     amber: { ink: "#875500", soft: "rgba(135, 85, 0, 0.1)" },
     red: { ink: "#b3261e", soft: "rgba(179, 38, 30, 0.1)" },
   },
+  syntax: {
+    keyword: "#7c3aed",
+    string: "#15803d",
+    regexp: "#b45309",
+    number: "#a16207",
+    comment: "#71717a",
+    function: "#1d4ed8",
+    type: "#0f766e",
+    property: "#475a7a",
+    variable: "#27272a",
+    operator: "#52525b",
+    punctuation: "#71717a",
+    heading: "#18181b",
+    deleted: "#b91c1c",
+    invalid: "#dc2626",
+  },
 };
 
-/** The desktop's Midnight theme: near black with soft charcoal islands and a calm blue accent. */
+/** The desktop's Midnight theme: near black with soft charcoal boxes and a calm blue accent. */
 export const midnight: Palette = {
   ...dark,
   canvas: "#0f0f0f",
   surface: "#1a1a1a",
+  attention: "#221e16",
+  sheet: "#1a1a1a",
+  thumb: "#313131",
   raised: "#212121",
   overlay: "#2c2c2c",
   well: "#121212",
@@ -122,6 +187,9 @@ export const tide: Palette = {
   scheme: "dark",
   canvas: "#070b16",
   surface: "#0d1324",
+  attention: "#1c1c1e",
+  sheet: "#0d1324",
+  thumb: "#243156",
   raised: "#131b31",
   overlay: "#1c2643",
   well: "#0a0f1d",
@@ -148,6 +216,29 @@ export const tide: Palette = {
     amber: { ink: "#f2c46b", soft: "rgba(242, 196, 107, 0.13)" },
     red: { ink: "#ff7d8f", soft: "rgba(255, 125, 143, 0.13)" },
   },
+  syntax: {
+    keyword: "#a99bff",
+    string: "#7fd8b4",
+    regexp: "#f0a97a",
+    number: "#f2c46b",
+    comment: "#7d8ab0",
+    function: "#7aa2ff",
+    type: "#5fd3e6",
+    property: "#b6c4ea",
+    variable: "#e8eeff",
+    operator: "#97a5cc",
+    punctuation: "#7d8ab0",
+    heading: "#ffffff",
+    deleted: "#ff7d8f",
+    invalid: "#ff5c73",
+  },
 };
 
 export const PALETTES: Record<ThemeName, Palette> = { light, dark, midnight, tide };
+
+/** `from` moved toward `to` by `amount`, from 0 to 1. Both are `#rrggbb`. */
+export function mixHex(from: string, to: string, amount: number): string {
+  const channel = (hex: string, at: number) => Number.parseInt(hex.slice(at, at + 2), 16);
+  const mixed = [1, 3, 5].map((at) => Math.round(channel(from, at) + (channel(to, at) - channel(from, at)) * amount));
+  return `#${mixed.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}

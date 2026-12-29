@@ -1,4 +1,6 @@
-import type { NotificationContent } from "@zli-v2/remote-protocol";
+import type { AlertChoices, NotificationContent } from "@zli-v2/remote-protocol";
+
+export { alertWanted } from "@zli-v2/remote-protocol";
 
 /** The desktop's built-in themes, by the names its Appearance settings show. */
 export type ThemeName = "light" | "dark" | "midnight" | "tide";
@@ -18,9 +20,9 @@ export type Prefs = {
   chatText: ChatTextSize;
   /** Whether each turn's tool steps start folded into one line or listed. */
   steps: "folded" | "open";
-  /** How the Chats tab arranges chats: activity feed ("recent") or grouped by project ("folders"). */
+  /** How the Chats tab arranges chats: by what they need ("recent") or by project ("folders"). */
   homeView: HomeView;
-  /** One line per chat in the Chats list, as the desktop's sidebar option. */
+  /** Leaves the project and branch out of the Chats list, as the desktop's sidebar option. */
   compactList: boolean;
   /** Projects folded shut in the Chats list, by project id. */
   collapsedProjects: readonly string[];
@@ -30,21 +32,13 @@ export type Prefs = {
   projectOrder: readonly string[];
   /** Chats the person marked as done on this phone, by thread id. */
   doneThreads: readonly string[];
-  /** Which agent alerts show while the phone is connected. */
-  alerts: AlertPrefs;
+  /** Which agent alerts this phone gets, connected or not. */
+  alerts: AlertChoices;
   notificationContent: NotificationContent;
   /** What a new chat starts with: the last model picked, and the permissions set here or picked last. */
   newChat: NewChatPrefs;
   /** The bottom bar: a solid strip, or a floating glass bar. "default" is glass on iOS and solid on Android. */
   tabBar: "default" | "standard" | "glass";
-};
-
-export type AlertPrefs = {
-  /** Approvals and questions. */
-  needsYou: boolean;
-  finished: boolean;
-  /** Failed or stopped. */
-  failed: boolean;
 };
 
 export type NewChatPrefs = {
@@ -59,7 +53,7 @@ export const DEFAULT_PREFS: Prefs = {
   whileWorking: "queue",
   chatText: "default",
   steps: "folded",
-  homeView: "folders",
+  homeView: "recent",
   compactList: false,
   collapsedProjects: [],
   pinnedProjects: [],
@@ -133,7 +127,7 @@ function flag(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
-function parseAlerts(value: unknown): AlertPrefs {
+function parseAlerts(value: unknown): AlertChoices {
   const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const base = DEFAULT_PREFS.alerts;
   return {
@@ -156,16 +150,6 @@ function parseNewChat(value: unknown): NewChatPrefs {
     ...(model ? { model } : {}),
     permissionMode: pick(raw.permissionMode, ["read-only", "supervised", "full-access"], "full-access"),
   };
-}
-
-/** Whether an alert of this kind shows, as the person set it in Settings > Notifications. */
-export function alertWanted(
-  kind: "approval" | "question" | "finished" | "failed" | "stopped",
-  alerts: AlertPrefs,
-): boolean {
-  if (kind === "approval" || kind === "question") return alerts.needsYou;
-  if (kind === "finished") return alerts.finished;
-  return alerts.failed;
 }
 
 /** Whether the bottom bar is glass, given the phone's system: iOS is glass by default, Android solid. */

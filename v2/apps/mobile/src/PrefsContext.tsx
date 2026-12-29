@@ -1,10 +1,13 @@
 import * as SecureStore from "expo-secure-store";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
+import { latestWrite } from "./lib/latestWrite.js";
 import { DEFAULT_PREFS, type Prefs, parsePrefs } from "./lib/prefs.js";
 
 const PREFS_KEY = "zli.remote.prefs.v1";
 const SEEN_KEY = "zli.remote.buddySeen.v1";
+
+const savePrefs = latestWrite((prefs: Prefs) => SecureStore.setItemAsync(PREFS_KEY, JSON.stringify(prefs)));
 
 let initialPrefs: Promise<Prefs> | undefined;
 function loadPrefs(): Promise<Prefs> {
@@ -17,6 +20,12 @@ let contentOverride: Prefs["notificationContent"] | undefined;
 export async function notificationContent(): Promise<Prefs["notificationContent"]> {
   const stored = await loadPrefs().catch(() => undefined);
   return contentOverride ?? stored?.notificationContent ?? "off";
+}
+
+let alertsOverride: Prefs["alerts"] | undefined;
+export async function alertChoices(): Promise<Prefs["alerts"]> {
+  const stored = await loadPrefs().catch(() => undefined);
+  return alertsOverride ?? stored?.alerts ?? DEFAULT_PREFS.alerts;
 }
 
 /** When the person last had each buddy chat open, by buddy id, so the list can mark new replies. */
@@ -36,6 +45,9 @@ const PrefsContext = createContext<PrefsValue>({
   markBuddySeen: () => {},
 });
 
+/** Apart from the rest, because everything with a color reads it and would redraw for any other setting. */
+const ThemeChoice = createContext<Pick<Prefs, "theme" | "darkTheme">>(DEFAULT_PREFS);
+
 function parseSeen(raw: string | null): BuddySeen {
   if (!raw) return {};
   try {
@@ -54,7 +66,13 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
   const [buddySeen, setBuddySeen] = useState<BuddySeen>({});
   useEffect(() => {
     void loadPrefs()
-      .then((stored) => setPrefs({ ...stored, notificationContent: contentOverride ?? stored.notificationContent }))
+      .then((stored) =>
+        setPrefs({
+          ...stored,
+          notificationContent: contentOverride ?? stored.notificationContent,
+          alerts: alertsOverride ?? stored.alerts,
+        }),
+      )
       .catch(() => {});
     void SecureStore.getItemAsync(SEEN_KEY)
       .then((raw) => setBuddySeen((current) => ({ ...parseSeen(raw), ...current })))
@@ -62,9 +80,10 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
   }, []);
   const setPref = useCallback(<K extends keyof Prefs>(key: K, value: Prefs[K]) => {
     if (key === "notificationContent") contentOverride = value as Prefs["notificationContent"];
+    if (key === "alerts") alertsOverride = value as Prefs["alerts"];
     setPrefs((current) => {
       const next = { ...current, [key]: value };
-      void SecureStore.setItemAsync(PREFS_KEY, JSON.stringify(next)).catch(() => {});
+      savePrefs(next);
       return next;
     });
   }, []);
@@ -81,7 +100,17 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     () => ({ prefs, setPref, buddySeen, markBuddySeen }),
     [prefs, setPref, buddySeen, markBuddySeen],
   );
-  return <PrefsContext.Provider value={value}>{children}</PrefsContext.Provider>;
+  const { theme, darkTheme } = prefs;
+  const themeChoice = useMemo(() => ({ theme, darkTheme }), [theme, darkTheme]);
+  return (
+    <PrefsContext.Provider value={value}>
+      <ThemeChoice.Provider value={themeChoice}>{children}</ThemeChoice.Provider>
+    </PrefsContext.Provider>
+  );
+}
+
+export function useThemeChoice(): Pick<Prefs, "theme" | "darkTheme"> {
+  return useContext(ThemeChoice);
 }
 
 export function usePrefs(): PrefsValue {
