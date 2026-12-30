@@ -18,13 +18,13 @@ describe("AgentSettingsStore", () => {
     const path = join(dir, "agent-settings.json");
     const store = new AgentSettingsStore(path);
     const saves = await Promise.all([
-      store.save({ claudeAutoCompactTokens: 100_000 }),
-      store.save({ claudeAutoCompactTokens: 200_000 }),
-      store.save({ claudeAutoCompactTokens: 300_000 }),
+      store.save({ suggestPrompts: true }),
+      store.save({ historyRetentionDays: 30 }),
+      store.save({ suggestPrompts: false }),
     ]);
-    expect(saves.map((saved) => saved.claudeAutoCompactTokens)).toEqual([100_000, 200_000, 300_000]);
-    expect(store.read().claudeAutoCompactTokens).toBe(300_000);
-    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ claudeAutoCompactTokens: 300_000 });
+    expect(saves).toEqual([{ suggestPrompts: true }, { historyRetentionDays: 30 }, { suggestPrompts: false }]);
+    expect(store.read()).toEqual({ suggestPrompts: false });
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ suggestPrompts: false });
     // No temporary file is left behind.
     expect(await readdir(dir)).toEqual(["agent-settings.json"]);
   });

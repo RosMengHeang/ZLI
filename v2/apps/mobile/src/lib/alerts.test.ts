@@ -34,6 +34,19 @@ describe("agentAlerts", () => {
     ]);
   });
 
+  it("says nothing when an agent only compacted its chat", () => {
+    const messages = [
+      { messageId: "c1", threadId: ids.waiting, role: "user", text: "/compact" },
+    ] as unknown as RuntimeProjection["messages"];
+    const quiet = { ...sampleProjection(), requests: [] };
+    const before = withThread(quiet, ids.waiting, { status: "working" });
+    const after = withThread(quiet, ids.waiting, { status: "idle" });
+    expect(agentAlerts(before, after)).toMatchObject([{ kind: "finished" }]);
+    expect(agentAlerts({ ...before, messages }, { ...after, messages })).toEqual([]);
+    const broken = withThread(quiet, ids.waiting, { status: "failed", errorMessage: "Signed out" });
+    expect(agentAlerts({ ...before, messages }, { ...broken, messages })).toMatchObject([{ kind: "failed" }]);
+  });
+
   it("stays quiet about a report, except where the person asked to be told", () => {
     const before = sampleProjection();
     const report = (kind: string) =>

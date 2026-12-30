@@ -3,6 +3,7 @@ import {
   type Account,
   buddyChatRule,
   buddyWorkRule,
+  compactedChats,
   isBuddyHome,
   isWorktreeSetupBlocking,
   type ListedProviderKind,
@@ -52,6 +53,7 @@ import { forkWorktree } from "../chat/checkpointClient.js";
 import { addCodeReference } from "../chat/codeReferences.js";
 import type { DraftChange, DraftMessage } from "../chat/DraftChat.js";
 import { guestBranchName, guestDiscardCommand, guestPermission } from "../chat/guestWork.js";
+import { useIdleCompactPlan } from "../chat/idleCompact.js";
 import { textBase64 } from "../chat/pastedText.js";
 import { requestSideQuestion } from "../chat/SideChat.js";
 import { type ScratchPlace, ScratchPlaceContext } from "../chat/scratchPlace.js";
@@ -300,6 +302,7 @@ function WorkspaceApp() {
   const framedMachineId = framed?.visible ? framed.machineId : undefined;
   const [workbench, updateWorkbench] = useWorkbenchState();
   const settings = useAppSettings();
+  useIdleCompactPlan();
   const { state: accountsState, accounts } = useAccounts();
   const loadedAccounts = accountsState.status === "ready" ? accounts : undefined;
   // Agents switched off in Settings > Providers are never a new chat's default. Read when called, so a callback
@@ -549,10 +552,11 @@ function WorkspaceApp() {
     () => buddyChatRule({ buddies: projection?.buddies, tasks: projection?.tasks }),
     [projection?.buddies, projection?.tasks],
   );
+  const compacted = useMemo(() => compactedChats(projection?.messages), [projection?.messages]);
   const sessions = useMemo(
     () =>
       projection
-        ? deriveSessions(projection, workbench.pending, workbench.chats).filter(
+        ? deriveSessions(projection, workbench.pending, workbench.chats, compacted).filter(
             (session) =>
               !sideChatIds.has(session.sessionId) &&
               // A side chat the person opened on their phone.
@@ -560,7 +564,7 @@ function WorkspaceApp() {
               !(session.thread && isBuddyChat(session.thread)),
           )
         : [],
-    [projection, workbench.pending, workbench.chats, sideChatIds, isBuddyChat],
+    [projection, workbench.pending, workbench.chats, sideChatIds, isBuddyChat, compacted],
   );
   /** Asks one tile to open its New chat menu, so the person picks blank or recent context each time. */
   const readyWorktreeIds = useMemo(() => {

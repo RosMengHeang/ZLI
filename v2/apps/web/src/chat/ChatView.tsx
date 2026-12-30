@@ -93,6 +93,7 @@ import {
 import { ChatImageScope } from "./ChatImage.js";
 import { AssistantMessage, SubAgentRelay, UserMessage, WorkingStatus } from "./ChatMessages.js";
 import { ChatWork, TurnFold } from "./ChatRows.js";
+import { CompactFirst } from "./CompactFirst.js";
 import { CompactionDivider, type CompactionState } from "./CompactionDivider.js";
 import { Composer, type ComposerAttachment, type ComposerBestOf } from "./Composer.js";
 import { ConnectorCard } from "./ConnectorCard.js";
@@ -101,12 +102,15 @@ import {
   type CompactionCheckpoint,
   checkpointBefore,
   checkpointContext,
+  compactionCheckpoint,
   pendingNativeCheckpoint,
 } from "./checkpoint.js";
 import { type ChatQuote, flashCitedMessage } from "./citations.js";
 import { clearCodeReferences, removeCodeReference, useCodeReferences } from "./codeReferences.js";
 import { type CompactAction, CompactActionContext } from "./compactAction.js";
 import {
+  AUTO_COMPACT_AT,
+  type CompactedTokens,
   type Compaction,
   compactFocus,
   compactionMode,
@@ -120,10 +124,13 @@ import {
   isCompactionNotice,
   isCompactionRequest,
   latestSummary,
-  nativeTokensSaved,
+  nativeCompactedAt,
+  nativeCompactedTokens,
+  nativeCompactionEnd,
+  returnCompactAt,
   shouldAutoCompact,
+  summaryCompactedTokens,
   summaryContext,
-  summaryTokensSaved,
   withKnownWindow,
 } from "./compaction.js";
 import type { ComposerCommand, MentionOption } from "./composerTriggers.js";
@@ -369,10 +376,18 @@ export function ChatView({
     useCallback((value: RuntimeProjection | undefined) => entriesForThread(value?.usage, threadId), [threadId]),
     shallowArrayEqual,
   );
+  const ownTurns = useRuntimeSelector(
+    useCallback((value: RuntimeProjection | undefined) => entriesForThread(value?.turns, threadId), [threadId]),
+    shallowArrayEqual,
+  );
+  const compactedAt = useMemo(
+    () => nativeCompactedAt(messages, thread.status === "working" || thread.status === "starting", ownTurns),
+    [messages, thread.status, ownTurns],
+  );
   // An agent that leaves its window out of its report gets the model's known window, so the ring can fill.
   const context = useMemo(
-    () => withKnownWindow(latestContext(usage), shownModel ?? thread.model),
-    [usage, shownModel, thread.model],
+    () => withKnownWindow(latestContext(usage, compactedAt), shownModel ?? thread.model),
+    [usage, compactedAt, shownModel, thread.model],
   );
   // A chat that moved to another agent or model is one conversation across the threads it went through.
   const chain = useMemo(() => conversationThreads(thread, projection.threads), [thread, projection.threads]);
@@ -601,7 +616,7 @@ export function ChatView({
       {
         compaction: Compaction;
         state: CompactionState;
-        saved: number | undefined;
+        tokens: CompactedTokens | undefined;
         kept: CompactionCheckpoint | undefined;
       }
     >();
@@ -617,24 +632,26 @@ export function ChatView({
         .slice(said.indexOf(request) + 1)
         .some((message) => (message.role === "user" || message.role === "agent") && !isCompactionRequest(message));
       if (compaction.mode === "native") {
+        const turns = turnTimes.filter((turn) => turn.threadId === request.threadId);
+        const end = nativeCompactionEnd(request, said, turns);
         views.set(compaction.requestId, {
-          compaction,
+          compaction: end === "failed" && !compaction.outcome ? { ...compaction, outcome: "failed" } : compaction,
           kept,
-          state: running && !sentAfter ? "compacting" : "done",
-          saved: nativeTokensSaved({
+          state: running && !sentAfter ? "compacting" : end === "stopped" && !compaction.outcome ? "stopped" : "done",
+          tokens: nativeCompactedTokens({
             requestId: request.messageId,
             messages: said,
-            turns: turnTimes.filter((turn) => turn.threadId === request.threadId),
+            turns,
             usage: usageOf,
           }),
         });
         continue;
       }
       const next = chain[chain.findIndex((entry) => entry.threadId === request.threadId) + 1];
-      const before = usageOf.findLast((record) => record.usage.contextTokens !== undefined)?.usage.contextTokens;
+      const before = usageOf.findLast((record) => record.usage.contextTokens)?.usage.contextTokens;
       const fresh = next
-        ? chainUsage.find((record) => record.threadId === next.threadId && record.usage.contextTokens !== undefined)
-            ?.usage.contextTokens
+        ? chainUsage.find((record) => record.threadId === next.threadId && record.usage.contextTokens)?.usage
+            .contextTokens
         : undefined;
       // The summary way finishes once the chat carries on in its fresh session.
       const state: CompactionState = next
@@ -651,7 +668,7 @@ export function ChatView({
         compaction,
         kept,
         state,
-        saved: summaryTokensSaved({ before, freshContext: fresh, summary: compaction.summary }),
+        tokens: summaryCompactedTokens({ before, freshContext: fresh, summary: compaction.summary }),
       });
     }
     return views;
@@ -841,6 +858,8 @@ export function ChatView({
     steer?: boolean;
     messageId?: string;
     toSubAgent?: SubAgentRecipient;
+    /** What ZLI keeps from before a compaction queued ahead of this message. */
+    kept?: string | undefined;
   };
   const sendToHost = async (
     text: string,
@@ -913,9 +932,15 @@ export function ChatView({
     // After the agent's own /compact, the same session reads what ZLI kept word for word with the next message.
     const nativeKept = firstHere
       ? undefined
-      : checkpointContext(
-          pendingNativeCheckpoint(messages, [...earlierMessages, ...messages], [...earlierActivities, ...activities]),
-        );
+      : (options.kept ??
+        checkpointContext(
+          pendingNativeCheckpoint(
+            messages,
+            [...earlierMessages, ...messages],
+            [...earlierActivities, ...activities],
+            ownTurns,
+          ),
+        ));
     const parent = thread.startedBy && conversationHeadThread(projection.threads, thread.startedBy);
     const inventory =
       firstHere && subAgents.length
@@ -1737,8 +1762,18 @@ export function ChatView({
         : editing
           ? "The person edited their previous message. This message replaces it: follow this version, and undo or drop what you did for the earlier one where it no longer applies."
           : undefined;
+      // Back after the cache expired: the queue runs the compaction first, then this message. The agent's own
+      // commands, such as /review, go as they are.
+      let kept: string | undefined;
+      if (compactFirst && !compactFirst.keep && !text.trim().startsWith("/")) {
+        kept = checkpointContext(
+          compactionCheckpoint([...earlierMessages, ...messages], [...earlierActivities, ...activities]),
+        );
+        if (!(await compactNow(autoCompactFocus))) return false;
+      }
       const sent = await sendToHost(text, attachments, {
         messageId,
+        ...(kept ? { kept } : {}),
         ...(note ? { note } : {}),
         ...(steer ? { steer } : {}),
       });
@@ -2210,17 +2245,18 @@ export function ChatView({
   const conversationStarted = messages.some(
     (message) => (message.role === "user" || message.role === "agent") && !isCompactionRequest(message),
   );
-  const compactUnavailable = ended
-    ? "This chat has ended."
-    : compactWay === "summary" && !onSwitchAgent
-      ? "This chat cannot move to a fresh session."
-      : !conversationStarted
-        ? "Nothing to compact yet."
-        : undefined;
+  // After ZLI restarts a chat is stopped until its next message, which resumes it. So does compacting it.
+  const compactUnavailable =
+    ended && !resumable
+      ? "This chat has ended."
+      : compactWay === "summary" && !onSwitchAgent
+        ? "This chat cannot move to a fresh session."
+        : !conversationStarted
+          ? "Nothing to compact yet."
+          : undefined;
   const compacting =
-    queued.some((entry) =>
-      isCompactionRequest({ messageId: entry.queueId, threadId, role: "user", text: entry.text }),
-    ) || [...compactions.values()].some((view) => view.state === "compacting");
+    queued.some((entry) => isCompactionRequest({ role: "user", text: entry.text })) ||
+    [...compactions.values()].some((view) => view.state === "compacting");
   // For now only: a turn is running, a request waits on the person, or the chat has just compacted.
   const compactBlocked =
     threadStatus === "working" || threadStatus === "starting"
@@ -2248,11 +2284,11 @@ export function ChatView({
       : compactWay === "summary"
         ? { note: contextCarryText(displayName, contextCarry(thread.capabilities)) }
         : {}),
-    ...(autoCompact.enabled ? { autoAt: autoCompact.at } : {}),
+    ...(autoCompact.enabled ? { autoAt: AUTO_COMPACT_AT } : {}),
   };
   const contextLow = contextLowNote({
     context,
-    autoAt: autoCompact.enabled && !compactUnavailable ? autoCompact.at : undefined,
+    autoAt: autoCompact.enabled && !compactUnavailable ? AUTO_COMPACT_AT : undefined,
     quiet: compacting || endsWithCompaction(messages),
   });
   // Once the summary is in, the chat carries on in a fresh session of the same agent and model. The
@@ -2274,12 +2310,13 @@ export function ChatView({
       setError(`The chat could not move to a fresh session. ${failure}`);
     });
   }, [summaryRequestId, onSwitchAgent, thread.provider, thread.model, model, threadId]);
+  // Automatic compacting asks the agent to keep the work in hand, where its command takes a focus.
+  const autoCompactFocus = thread.capabilities.compactionInstructions ? DEFAULT_COMPACT_FOCUS : undefined;
   // After a turn that leaves the context nearly full, the chat compacts by itself, once per turn.
   const autoFor = useRef<string>(undefined);
   const latestUsageId = usage.at(-1)?.usageId;
   const autoDue = shouldAutoCompact({
     enabled: autoCompact.enabled && !compactUnavailable && (!waitingSwitch || waitingSwitch.failed !== undefined),
-    threshold: autoCompact.at,
     context,
     idle: threadStatus === "idle",
     busy: compacting || queued.length > 0 || waitingCount > 0,
@@ -2289,9 +2326,33 @@ export function ChatView({
   useEffect(() => {
     if (!autoDue || !latestUsageId || autoFor.current === latestUsageId) return;
     autoFor.current = latestUsageId;
-    // Automatic compacting asks the agent to keep the work in hand, where its command takes a focus.
-    void compactNow(thread.capabilities.compactionInstructions ? DEFAULT_COMPACT_FOCUS : undefined);
+    void compactNow(autoCompactFocus);
   }, [autoDue, latestUsageId]);
+  // Coming back to a long chat whose prompt cache has expired: the next message compacts it first, unless the
+  // person chose to keep the full history. Only for agents that compact their own session, where the queue can
+  // run both in order.
+  const returnAt =
+    autoCompact.enabled &&
+    compactWay === "native" &&
+    !compactRefusal &&
+    !compacting &&
+    !autoDue &&
+    !waitingSwitch &&
+    !editing &&
+    queued.length === 0
+      ? returnCompactAt(context)
+      : undefined;
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (returnAt === undefined || returnAt <= clock) return;
+    const timer = setTimeout(() => setClock(Date.now()), Math.max(0, returnAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [returnAt, clock]);
+  const [keptFullFor, setKeptFullFor] = useState<string>();
+  const compactFirst =
+    context && returnAt !== undefined && returnAt <= clock
+      ? { tokens: context.tokens, keep: latestUsageId !== undefined && keptFullFor === latestUsageId }
+      : undefined;
   // "/" in the message box: what this chat can do, and what the agent's own CLI takes as a message.
   const composerCommands: ComposerCommand[] = [
     { name: "new", description: "Start a new chat", run: onRestart },
@@ -2380,7 +2441,12 @@ export function ChatView({
           (() => {
             const view = compactions.get(compactionRequestId(item.message));
             return view ? (
-              <CompactionDivider compaction={view.compaction} state={view.state} saved={view.saved} kept={view.kept} />
+              <CompactionDivider
+                compaction={view.compaction}
+                state={view.state}
+                tokens={view.tokens}
+                kept={view.kept}
+              />
             ) : null;
           })()
         ) : isSwitchNotice(item.message) ? (
@@ -3087,7 +3153,20 @@ export function ChatView({
                 branch={worktree?.branch ?? "this worktree"}
                 // While a card above the box holds the agent up, the plan waits in its place.
                 tray={pendingRequests.length > 0 || connectorActivity?.connector ? switchLine : traySections}
-                meter={context ? <ContextMeter context={context} session={sessionUsage} /> : undefined}
+                meter={
+                  context || conversationStarted ? (
+                    <ContextMeter context={context} agentName={displayName} session={sessionUsage} />
+                  ) : undefined
+                }
+                beforeSend={
+                  compactFirst ? (
+                    <CompactFirst
+                      tokens={compactFirst.tokens}
+                      keep={compactFirst.keep}
+                      onToggle={() => setKeptFullFor(compactFirst.keep ? undefined : latestUsageId)}
+                    />
+                  ) : undefined
+                }
                 chips={
                   <PullRequestStrip
                     worktreeId={worktree?.worktreeId}

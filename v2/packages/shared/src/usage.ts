@@ -47,6 +47,8 @@ export function compactUsage(usage: { [K in keyof ProviderUsage]?: number | unde
     if (value !== undefined) result[key] = value;
   }
   if (result.contextWindow === 0) delete result.contextWindow;
+  // A running session always holds at least its instructions, so an empty context means the agent did not say.
+  if (result.contextTokens === 0) delete result.contextTokens;
   return Object.keys(result).length > 0 ? result : undefined;
 }
 

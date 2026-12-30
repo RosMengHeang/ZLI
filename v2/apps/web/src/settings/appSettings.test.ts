@@ -57,7 +57,7 @@ describe("app settings", () => {
       chatBackdrop: { style: "off", intensity: 60, imageEffect: "photo", animate: true },
       pinnedAgents: [],
       pinnedModels: [],
-      autoCompact: { enabled: true, at: 0.85 },
+      autoCompact: { enabled: true },
       agentsOff: [],
       accountsOff: [],
     });
@@ -111,15 +111,10 @@ describe("app settings", () => {
     ).toEqual({ enabled: true, hidden: [], combined: ["droid"] });
   });
 
-  it("compacts chats by itself at 85% unless the person changed it", () => {
-    expect(parseAppSettings(null).autoCompact).toEqual({ enabled: true, at: 0.85 });
+  it("compacts chats by itself unless the person turned it off, and drops the old percentage", () => {
+    expect(parseAppSettings(null).autoCompact).toEqual({ enabled: true });
     expect(parseAppSettings(JSON.stringify({ autoCompact: { enabled: false, at: 0.7 } })).autoCompact).toEqual({
       enabled: false,
-      at: 0.7,
-    });
-    expect(parseAppSettings(JSON.stringify({ autoCompact: { at: 2 } })).autoCompact).toEqual({
-      enabled: true,
-      at: 0.85,
     });
   });
 

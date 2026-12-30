@@ -18,7 +18,6 @@ import {
   migrateBackdropStyle,
   normalizeHex,
 } from "../chat/backdrop.js";
-import { DEFAULT_AUTO_COMPACT_AT } from "../chat/compaction.js";
 import { useExternalStore } from "../runtime/useExternalStore.js";
 import type { SessionMode } from "../sessions/sessions.js";
 import { parseTeammates, type Teammate } from "../teammates/teammates.js";
@@ -150,7 +149,7 @@ export type AppSettings = {
   accountsOff: string[];
 };
 
-export type AutoCompact = { enabled: boolean; at: number };
+export type AutoCompact = { enabled: boolean };
 
 /**
  * `background`: the theme's own sidebar color, the same color as the chats, or a tint. A tint mixes `color`
@@ -222,7 +221,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sidebarLimits: { enabled: true, hidden: [] },
   pinnedAgents: [],
   pinnedModels: [],
-  autoCompact: { enabled: true, at: DEFAULT_AUTO_COMPACT_AT },
+  autoCompact: { enabled: true },
   agentsOff: [],
   accountsOff: [],
   theme: SYSTEM_THEME,
@@ -424,9 +423,7 @@ export function parseSidebarLook(value: unknown): SidebarLook {
 
 function parseAutoCompact(value: unknown): AutoCompact {
   const record = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-  const at =
-    typeof record.at === "number" && record.at >= 0.5 && record.at <= 0.95 ? record.at : DEFAULT_AUTO_COMPACT_AT;
-  return { enabled: record.enabled !== false, at };
+  return { enabled: record.enabled !== false };
 }
 
 /** Pins are short "provider:id" keys; anything else, and any past the first fifty, is dropped. */

@@ -1,7 +1,7 @@
 import { ThreadId } from "@zli-v2/contracts";
 import type { DroidProviderEvent, DroidTranscriptTurn } from "@zli-v2/provider-droid";
 import { DroidProviderError } from "@zli-v2/provider-droid";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { DroidProviderAdapter } from "./DroidProviderAdapter.js";
 import { type ProviderEvent, ProviderRegistry, ProviderService } from "./ProviderService.js";
@@ -65,6 +65,21 @@ describe("DroidProviderAdapter", () => {
       undefined,
     ]);
   });
+  it("sends /compact to Droid's own compaction, with its focus, and other commands as messages", async () => {
+    const turn = { providerTurnId: "00000000-0000-4000-8000-000000000922" };
+    const compactSession = vi.fn(async () => turn);
+    const client = Object.assign(new FakeClient(), { compactSession });
+    const sendTurn = vi.spyOn(client, "sendTurn");
+    const adapter = new DroidProviderAdapter({ createClient: async () => client });
+    await adapter.startSession({ threadId, cwd: "/work/tree" });
+    await expect(adapter.sendTurn({ threadId, text: "/compact" })).resolves.toEqual({ turnId: turn.providerTurnId });
+    await adapter.sendTurn({ threadId, text: "/compact keep the API decisions" });
+    expect(compactSession.mock.calls).toEqual([[{}], [{ instructions: "keep the API decisions" }]]);
+    expect(sendTurn).not.toHaveBeenCalled();
+    await adapter.sendTurn({ threadId, text: "/compacted is a word" });
+    expect(sendTurn).toHaveBeenCalledOnce();
+  });
+
   it("keeps capability flags honest and maps a live turn, including turn.started", async () => {
     const client = new FakeClient();
     const adapter = new DroidProviderAdapter({ createClient: async () => client });
@@ -78,6 +93,8 @@ describe("DroidProviderAdapter", () => {
       conversationRollback: false,
       modelSwitch: "in-session",
       permissionSwitch: "in-session",
+      compaction: "native",
+      compactionInstructions: true,
     });
     await expect(adapter.startSession({ threadId, cwd: "/work/tree" })).resolves.toMatchObject({
       threadId,

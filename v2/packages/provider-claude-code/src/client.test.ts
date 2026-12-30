@@ -1197,7 +1197,7 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
     ]);
   });
 
-  it("names the session, sets auto-compact and ZLI's instructions, and waits for MCP servers on resume", async () => {
+  it("names the session, sets ZLI's instructions, and waits for MCP servers on resume", async () => {
     const child = new FakeProcess();
     let args: readonly string[] = [];
     let env: NodeJS.ProcessEnv = {};
@@ -1209,7 +1209,6 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
         cwd: "/work/tree",
         resumeSessionId: "sess-old",
         name: "Fix login",
-        autoCompactTokens: 200_000,
         appendSystemPromptFile: "/data/instructions/claude-zli-instructions.md",
         mcpConfig: "/data/mcp/claude.json",
         spawnProcess: (_command, spawnedArgs, options) => {
@@ -1224,13 +1223,11 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
       if (saved === undefined) delete process.env.MCP_CONNECTION_NONBLOCKING;
       else process.env.MCP_CONNECTION_NONBLOCKING = saved;
     }
-    expect(args.slice(-10)).toEqual([
+    expect(args.slice(-8)).toEqual([
       "--resume",
       "sess-old",
       "--name",
       "Fix login",
-      "--autocompact",
-      "200000",
       "--append-system-prompt-file",
       "/data/instructions/claude-zli-instructions.md",
       "--mcp-config",
@@ -1431,6 +1428,19 @@ describe("ClaudeCodeClient usage", () => {
         usage: { outputTokens: 10, costUsd: expect.closeTo(0.03, 9) },
       },
     ]);
+  });
+
+  it("keeps the last real context when Claude Code adds a notice of its own with zero counts", async () => {
+    const { client, peer, events } = await startedClient();
+    await client.sendTurn({ text: "One" });
+    const say = (id: string, usage: Record<string, number>) =>
+      peer.emit({ type: "assistant", message: { id, role: "assistant", content: [], usage } });
+    say("m1", { input_tokens: 20, cache_read_input_tokens: 90_000, output_tokens: 80 });
+    say("m2", { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 });
+    peer.emit({ type: "result", subtype: "success", result: "", usage: { output_tokens: 80 } });
+    expect(events.findLast((event) => event.type === "usage.updated")).toMatchObject({
+      usage: { contextTokens: 90_100 },
+    });
   });
 
   it("reports the context a /compact left, from Claude Code's compact_boundary", async () => {

@@ -2,6 +2,7 @@ import { buddyPageSession, buddyTurns, conversationPage, messageGroups, requestM
 import {
   type BuddyMessage,
   type BuddyProjection,
+  compactedChats,
   isZliCard,
   type RuntimeProjection,
   type TerminalProjection,
@@ -109,6 +110,8 @@ function buddyPlace(
 export function detectAgentAlerts(previous: AlertState, projection: AlertProjection): AgentAlert[] {
   const alerts: AgentAlert[] = [];
   const threadsById = new Map(projection.threads.map((thread) => [thread.threadId as string, thread]));
+  // Compacting is housekeeping, often while the person is away, so its end is not news. An agent that failed is.
+  let compacted: ReturnType<typeof compactedChats> | undefined;
   for (const thread of projection.threads) {
     const before = previous.threads.get(thread.threadId);
     if (before === undefined || before === thread.status) continue;
@@ -117,6 +120,8 @@ export function detectAgentAlerts(previous: AlertState, projection: AlertProject
     const sessionId = place?.sessionId ?? thread.sessionId ?? thread.threadId;
     const branch = place ? place.group : branchOf(projection, thread.worktreeId);
     if (before === "working" && thread.status === "idle") {
+      compacted ??= compactedChats(projection.messages);
+      if (compacted.has(thread.threadId)) continue;
       alerts.push({
         key: `thread:${thread.threadId}:finished:${thread.activeTurnId ?? thread.updatedAt ?? ""}`,
         kind: "finished",

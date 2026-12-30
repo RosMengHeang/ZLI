@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { hostname } from "node:os";
 
-import { type ProviderUsage, spawnCli, touchesPrivateFile } from "@zli-v2/shared";
+import { compactUsage, type ProviderUsage, spawnCli, tokenCount, touchesPrivateFile } from "@zli-v2/shared";
 
 import {
   type DroidPermissionMode,
@@ -29,6 +29,8 @@ import {
 
 const VERSION_PROBE_MS = 1_000;
 const REQUEST_TIMEOUT_MS = 60_000;
+/** Compacting reads the whole conversation through the model, which takes minutes on a long one. */
+const COMPACT_TIMEOUT_MS = 10 * 60_000;
 /** How long a new turn waits for Droid to wind down a turn that ended early on this side. */
 const SETTLE_MS = 5_000;
 const MESSAGE_SEPARATOR = "\n\n";
@@ -178,6 +180,8 @@ export class DroidClient {
   private active: ActiveTurn | undefined;
   private sending = false;
   private settle: Settle | undefined;
+  /** The move to the session a compaction made. The next turn waits for it, so it runs in that session. */
+  private loading: Promise<void> | undefined;
   private peer: DroidPeer | undefined;
   private ready = false;
   private starting: Promise<void> | undefined;
@@ -240,6 +244,25 @@ export class DroidClient {
     reasoningEffort?: string;
     permissionMode?: DroidPermissionMode;
   }): Promise<DroidTurnResult> {
+    return this.runTurn(input, async (turn) => {
+      // The message id comes back as agent_turn_completed's turnId, which ties completions to turns.
+      await this.request("droid.add_user_message", { text: input.text, messageId: turn.id });
+    });
+  }
+
+  /** Droid's own compaction of the session, run as a turn. The session keeps its id. */
+  async compactSession(
+    input: { instructions?: string; model?: string; permissionMode?: DroidPermissionMode } = {},
+  ): Promise<DroidTurnResult> {
+    return this.runTurn(input, async (turn) => {
+      void this.compact(turn, input.instructions?.trim());
+    });
+  }
+
+  private async runTurn(
+    input: { model?: string; reasoningEffort?: string; permissionMode?: DroidPermissionMode },
+    begin: (turn: ActiveTurn) => Promise<void>,
+  ): Promise<DroidTurnResult> {
     this.assertOpen();
     if (this.active || this.sending) {
       throw new DroidProviderError("request_failed", "Droid CLI already has a turn in progress.");
@@ -248,13 +271,13 @@ export class DroidClient {
     try {
       if (input.permissionMode) this.permissionMode = input.permissionMode;
       await this.settle?.done;
+      await this.loading;
       await this.ensureSession();
       await this.applySettings(input.model?.trim() || this.model, input.reasoningEffort?.trim() || undefined);
       const turn = newTurn(randomUUID());
       this.active = turn;
       try {
-        // The message id comes back as agent_turn_completed's turnId, which ties completions to turns.
-        await this.request("droid.add_user_message", { text: input.text, messageId: turn.id });
+        await begin(turn);
       } catch (error) {
         if (this.active === turn) this.active = undefined;
         throw error;
@@ -266,6 +289,41 @@ export class DroidClient {
     } finally {
       this.sending = false;
     }
+  }
+
+  private async compact(turn: ActiveTurn, instructions: string | undefined): Promise<void> {
+    try {
+      const result = await this.request(
+        "droid.compact_session",
+        instructions ? { customInstructions: instructions } : {},
+        COMPACT_TIMEOUT_MS,
+      );
+      // Stopped meanwhile: the CLI is still on the full session, and a later turn may already run there.
+      if (this.active !== turn) return;
+      const next = typeof result.newSessionId === "string" ? result.newSessionId.trim() : "";
+      if (next && next !== this.sessionId) {
+        // Once asked, the CLI moves to the new session even after a Stop, so it is noted either way.
+        const loading = this.request("droid.load_session", { sessionId: next }).then(() => this.noteSession(next));
+        this.loading = loading.catch(() => undefined);
+        await loading;
+      }
+      if (this.active !== turn) return;
+      if (result.removedCount === 0) this.emitText(turn, "Nothing to compact.", "compact");
+      await this.reportContext(turn, {});
+    } catch (error) {
+      if (this.active !== turn) return;
+      // Said in the reply, not as a failed turn: the session is as it was, so the next message can still go.
+      this.emitText(turn, `Compaction failed: ${error instanceof Error ? error.message : String(error)}`, "compact");
+    }
+    if (this.active === turn) this.finishTurn("completed");
+  }
+
+  /** Adds how full the session's context is to a turn's usage. A CLI too old to say leaves the usage as it is. */
+  private async reportContext(turn: ActiveTurn, usage: ProviderUsage): Promise<void> {
+    const stats = await this.request("droid.get_context_stats", {}).catch(() => undefined);
+    const context = compactUsage({ contextTokens: tokenCount(stats?.used), contextWindow: tokenCount(stats?.limit) });
+    if (this.closed || context?.contextTokens === undefined) return;
+    this.turnEvent(turn, { type: "usage.updated", providerTurnId: turn.id, usage: { ...usage, ...context } });
   }
 
   async interruptTurn(providerTurnId?: string): Promise<void> {
@@ -462,7 +520,11 @@ export class DroidClient {
     await peer?.close().catch(() => undefined);
   }
 
-  private request(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ): Promise<Record<string, unknown>> {
     const peer = this.peer;
     if (!peer) return Promise.reject(new DroidProviderError("closed", "Droid CLI session is closed."));
     const id = randomUUID();
@@ -470,7 +532,7 @@ export class DroidClient {
       const timer = setTimeout(() => {
         this.requests.delete(id);
         reject(new DroidProviderError("request_failed", `Droid CLI did not answer ${method}.`));
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
       timer.unref?.();
       this.requests.set(id, { method, resolve, reject, timer });
       try {
@@ -809,6 +871,7 @@ export class DroidClient {
     const turn = this.active;
     if (!turn || (message.turnId && message.turnId !== turn.id)) return;
     if (message.usage) this.turnEvent(turn, { type: "usage.updated", providerTurnId: turn.id, usage: message.usage });
+    void this.reportContext(turn, message.usage ?? {});
     if (message.reason === "completed" && !(turn.error && !turn.sawText)) {
       this.finishTurn("completed");
       return;

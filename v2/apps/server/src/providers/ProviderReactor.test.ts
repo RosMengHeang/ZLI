@@ -1769,6 +1769,45 @@ describe("ProviderReactor resume", () => {
     await cleanup();
   });
 
+  it("keeps the recap for the next message when a compact finds the conversation gone", async () => {
+    const adapter = new IdentifiedAdapter();
+    const { reactor, dispatch, thread, messages, cleanup } = await setup(adapter);
+    await dispatch({ type: "thread.queue", queueId: "r0", threadId, text: "SAID BEFORE" });
+    await reactor.waitForIdle();
+    adapter.emit({ type: "turn.completed", threadId, turnId: "turn-1", status: "completed" });
+    await reactor.waitForIdle();
+    adapter.failResumeAtStart = true;
+    await dispatch({ type: "thread.stop", threadId });
+    await reactor.waitForIdle();
+    adapter.turnInputs.length = 0;
+
+    await dispatch({ type: "thread.queue", queueId: "r1", threadId, text: "/compact keep it" });
+    await dispatch({ type: "thread.queue", queueId: "r2", threadId, text: "carry on" });
+    await reactor.waitForIdle();
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs).toHaveLength(1);
+    expect(adapter.turnInputs[0]?.text).toContain("SAID BEFORE");
+    expect(adapter.turnInputs[0]?.text).toContain("carry on");
+    expect((await messages()).slice(-3)).toEqual([
+      ["user", "/compact keep it"],
+      ["assistant", "Nothing to compact."],
+      ["user", "carry on"],
+    ]);
+    expect((await thread())?.status).toBe("working");
+    await cleanup();
+  });
+
+  it("records a turn the person stopped as stopped", async () => {
+    const adapter = new IdentifiedAdapter();
+    const { engine, reactor, dispatch, cleanup } = await setup(adapter);
+    await dispatch({ type: "thread.queue", queueId: "r0", threadId, text: "/compact" });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.interrupt", threadId });
+    await reactor.waitForIdle();
+    expect((await engine.projection()).turns).toMatchObject([{ status: "stopped" }]);
+    await cleanup();
+  });
+
   it("starts over and sends the message again when the first resumed turn fails", async () => {
     const adapter = new (class extends IdentifiedAdapter {
       override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
@@ -2960,7 +2999,7 @@ describe("ProviderReactor reasoning", () => {
         turnId: "turn-r",
         startedAt: expect.any(String),
         completedAt: expect.any(String),
-        status: "completed",
+        status: "stopped",
       }),
     ]);
     reactor.stop();

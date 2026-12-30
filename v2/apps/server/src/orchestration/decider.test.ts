@@ -756,6 +756,30 @@ describe("queued messages", () => {
     }
   });
 
+  it("knows a chat is compacting from the moment it is sent, without making it recent", () => {
+    const state = withThread("idle");
+    const before = state.threads[0]?.updatedAt;
+    const compacting = apply(state, { type: "thread.send", threadId, text: "/compact" });
+    expect(compacting.threads[0]).toMatchObject({ status: "working", compactSent: true });
+    expect(compacting.threads[0]?.updatedAt).toBe(before);
+    const ready = next(compacting, { type: "thread.status.changed", threadId, status: "idle" });
+    expect(ready.threads[0]?.compactSent).toBe(true);
+    expect(apply(ready, { type: "thread.send", threadId, text: "Go on" }).threads[0]).not.toHaveProperty("compactSent");
+  });
+
+  it("drops an idle compact when the chat moved on after ZLI looked", () => {
+    const compact: RuntimeCommand = { ...queue("c1", "/compact"), ifIdleSince: "u1" } as RuntimeCommand;
+    const used = (status: "idle" | "working" | "stopped", usageId = "u1"): RuntimeProjection => ({
+      ...withThread(status),
+      usage: [{ usageId, threadId, turnId: "t1", provider: "codex", usage: { contextTokens: 300_000 } }],
+    });
+    expect(decide(used("idle"), compact).length).toBeGreaterThan(0);
+    expect(decide(used("working"), compact)).toEqual([]);
+    expect(decide(used("stopped"), compact)).toEqual([]);
+    expect(decide(used("idle", "u2"), compact)).toEqual([]);
+    expect(decide({ ...used("idle"), queuedMessages: [{ queueId: "q", threadId, text: "hi" }] }, compact)).toEqual([]);
+  });
+
   it("rejects messages for an ended agent, past the queue limit, or with a mode the agent cannot take", () => {
     expect(() => decide(withThread("stopped"), queue("q1"))).toThrow(/has ended/u);
     let state = withThread("working");
