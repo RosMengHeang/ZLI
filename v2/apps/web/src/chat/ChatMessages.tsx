@@ -1,4 +1,4 @@
-import type { SubAgentRecipient, ThreadMessageProjection } from "@zli-v2/contracts";
+import { type SubAgentRecipient, type ThreadMessageProjection, withoutRoutes } from "@zli-v2/contracts";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 
 import type { FileLinks } from "../files/FileIndex.js";
@@ -11,9 +11,9 @@ import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import { ChatImage, isImagePath } from "./ChatImage.js";
 import { FileBadge } from "./FileBadge.js";
-import { linkedText } from "./LinkedText.js";
 import { liveness } from "./liveStatus.js";
 import { Markdown } from "./Markdown.js";
+import { MessageText } from "./modelMentions.js";
 import { CitationContext, citationsFor, type Source, SourcesRow } from "./Sources.js";
 import { relayedWords } from "./subAgentMessages.js";
 import { elapsedLabel } from "./WorkLog.js";
@@ -226,7 +226,11 @@ export const UserMessage = memo(function UserMessage({
           })}
         </ul>
       ) : null}
-      {said ? <p className={long && !expanded ? "is-clamped" : undefined}>{linkedText(said)}</p> : null}
+      {said ? (
+        <p className={long && !expanded ? "is-clamped" : undefined}>
+          <MessageText text={said} />
+        </p>
+      ) : null}
       {long ? (
         <button
           type="button"
@@ -256,7 +260,7 @@ export function SubAgentRelay({
   recipient: SubAgentRecipient;
   onOpen?: (() => void) | undefined;
 }) {
-  const words = relayedWords(message.text, recipient);
+  const words = withoutRoutes(relayedWords(message.text, recipient));
   return (
     <button
       type="button"

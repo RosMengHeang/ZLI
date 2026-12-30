@@ -1,4 +1,4 @@
-import type { ThreadActivityProjection, ThreadTurnProjection } from "@zli-v2/contracts";
+import { type ThreadActivityProjection, type ThreadTurnProjection, withoutRoutes } from "@zli-v2/contracts";
 
 import type { TimelineItem } from "../sessions/sessions.js";
 import { isAgentHandoffMessage } from "./agentHandoff.js";
@@ -58,7 +58,7 @@ const promptTexts = new WeakMap<object, string>();
 function promptText(message: { text: string }): string {
   let text = promptTexts.get(message);
   if (text === undefined) {
-    text = splitAttachedContext(splitAttachedFiles(message.text).text).body.trim();
+    text = withoutRoutes(splitAttachedContext(splitAttachedFiles(message.text).text).body.trim());
     promptTexts.set(message, text);
   }
   return text;

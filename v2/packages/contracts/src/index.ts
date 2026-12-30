@@ -40,6 +40,7 @@ export * from "./mobileLogs.js";
 export * from "./mobilePackages.js";
 export * from "./mobileWireless.js";
 export * from "./mobileWorkspace.js";
+export * from "./modelMentions.js";
 export * from "./move.js";
 export * from "./moveView.js";
 export * from "./openIn.js";

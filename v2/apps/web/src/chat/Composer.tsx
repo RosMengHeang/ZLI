@@ -72,6 +72,15 @@ import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
 import { ComposerLinks } from "./LinkedText.js";
 import {
+  copyWithRoutes,
+  draftInBox,
+  hideRoutes,
+  MentionLayer,
+  selectNameBeforeCaret,
+  useModelSpans,
+  useOfferedModels,
+} from "./modelMentions.js";
+import {
   attachmentOnlyMessage,
   isLongPaste,
   lineCount,
@@ -969,11 +978,16 @@ export function Composer({
     ...builtInCommands.map((command) => ({ ...command, source: "zli" as const })),
     ...commands.filter((command) => command.source === "agent"),
   ];
+  const namedModels = useModelSpans(draft);
+  const shownDraft = hideRoutes(draft, namedModels);
+  const offeredModels = useOfferedModels(provider);
   const menu = useComposerMenu({
     draft,
     setDraft,
     textareaRef,
     mentions,
+    models: offeredModels,
+    namedModels,
     worktreeId,
     projectId,
     provider,
@@ -1384,13 +1398,15 @@ export function Composer({
           <div className="composer-input">
             <textarea
               ref={textareaRef}
-              value={draft}
+              value={shownDraft}
               onChange={(event) => {
-                setDraft(event.target.value);
+                setDraft(draftInBox(event.target));
                 menu.trackCaret(event);
               }}
               onSelect={menu.trackCaret}
               onPaste={onPaste}
+              onCopy={copyWithRoutes}
+              onCut={copyWithRoutes}
               {...menu.inputProps}
               onKeyDown={(event) => {
                 if (menu.onKeyDown(event)) return;
@@ -1424,6 +1440,7 @@ export function Composer({
                   setPicks((current) => current.slice(0, -1));
                   return;
                 }
+                selectNameBeforeCaret(event, namedModels);
                 if (
                   bestOf &&
                   event.key === "Enter" &&
@@ -1450,6 +1467,9 @@ export function Composer({
               aria-label={`Message ${displayName}`}
               rows={2}
             />
+            {namedModels.length > 0 ? (
+              <MentionLayer text={shownDraft} spans={namedModels} textareaRef={textareaRef} />
+            ) : null}
             {offered ? (
               // Drawn over the box, because a placeholder cannot hold a button. The placeholder stays for screen readers.
               <div className="composer-suggestion">

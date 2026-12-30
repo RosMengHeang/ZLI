@@ -13,6 +13,7 @@ import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetAccountsStore } from "../accounts/accounts.js";
 import { FileIndexProvider } from "../files/FileIndex.js";
 import type { SavedPrompt } from "../prompts/prompts.js";
 import type { ZliBridge } from "../runtime/bridge.js";
@@ -22,6 +23,7 @@ import { Composer, resetKeptBoxesForTests } from "./Composer.js";
 import { resetComposerSkillCache, useComposerMenu } from "./ComposerMenu.js";
 import type { ComposerCommand, MentionOption } from "./composerTriggers.js";
 import { resetContextSourceCache } from "./contextSources.js";
+import { revealRoutes } from "./modelMentions.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -54,8 +56,11 @@ const skills = {
 
 let root: Root | undefined;
 let requests: string[] = [];
+let accounts: { id: string; provider: string; label: string; kind: string }[] = [];
 
 afterEach(() => {
+  accounts = [];
+  resetAccountsStore();
   act(() => root?.unmount());
   root = undefined;
   requests = [];
@@ -118,11 +123,13 @@ function bridge(source: RuntimeProjection = projection): ZliBridge {
               ? skills
               : request.command.type === "terminal.read"
                 ? { terminalId, text: "PASS a\nFAIL b\n", truncated: false }
-                : request.command.type === "files.diff"
-                  ? { path: "src/chat/Composer.tsx", binary: false, patch: "+one line", truncated: false }
-                  : request.command.type === "review.git.branches"
-                    ? { current: "main", local: ["main"], remote: [] }
-                    : {};
+                : request.command.type === "accounts.list"
+                  ? { accounts }
+                  : request.command.type === "files.diff"
+                    ? { path: "src/chat/Composer.tsx", binary: false, patch: "+one line", truncated: false }
+                    : request.command.type === "review.git.branches"
+                      ? { current: "main", local: ["main"], remote: [] }
+                      : {};
         return { commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"), accepted: true, result };
       },
     },
@@ -512,6 +519,147 @@ describe("chips in the message box", () => {
     await press("Enter");
     await vi.waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0]?.[0]).toBe("@Reviewer check this");
+  });
+
+  it("writes a picked model into the sentence, draws its logo there, and takes it out in one Backspace", async () => {
+    const onSubmit = vi.fn(async (_text: string) => true);
+    await renderComposer(onSubmit, {
+      ...busy,
+      providers: [
+        {
+          provider: "claude-code",
+          displayName: "Claude Code",
+          status: "found",
+          models: [{ id: "opus", label: "Claude Opus 5.6" }],
+        },
+      ],
+    } as unknown as RuntimeProjection);
+    const layer = () => document.querySelector(".composer-mentions");
+    await type("Get @opus");
+    await vi.waitFor(() => expect(options()[0]).toContain("Claude Opus 5.6"));
+    expect(layer()).toBeNull();
+    await press("Enter");
+    expect(chipLabels()).toEqual([]);
+    const only = "@Claude Opus 5.6 · Claude Code [claude-code/usual/opus]";
+    expect(revealRoutes(box().value)).toBe(`Get ${only} `);
+    expect(layer()?.textContent?.replace(/[\ufe00-\ufe0f]/gu, "")).toBe("Get @Claude Opus 5.6 \u200b");
+    expect(layer()?.querySelector(".model-mention.is-claude-code svg")).not.toBeNull();
+
+    // Inside the name the list stays shut, so Enter there sends.
+    await act(async () => {
+      box().setSelectionRange(8, 8);
+      box().dispatchEvent(new Event("select", { bubbles: true }));
+    });
+    expect(listbox()).toBeNull();
+
+    await type("Get @Claude Opus 5.6");
+    await press("Backspace");
+    expect([box().selectionStart, box().selectionEnd]).toEqual([4, 20]);
+
+    await type("Get @Claude Opus 5.6 to review");
+    await press("Enter");
+    await vi.waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0]?.[0]).toBe("Get @Claude Opus 5.6 to review");
+  });
+
+  it("keeps the only account that can run a model, without asking", async () => {
+    accounts = [{ id: "acct-work", provider: "droid", label: "Work", kind: "api-key" }];
+    await renderComposer(
+      vi.fn(async () => true),
+      {
+        ...busy,
+        providers: [
+          {
+            provider: "droid",
+            displayName: "Droid",
+            status: "found",
+            login: { status: "signed-out" },
+            models: [{ id: "opus", label: "Claude Opus 5.5" }],
+          },
+        ],
+      } as unknown as RuntimeProjection,
+    );
+    await type("Ask @opus");
+    await vi.waitFor(() => expect(options()[0]).toContain("Claude Opus 5.5"));
+    await press("Enter");
+    expect(listbox()).toBeNull();
+    expect(revealRoutes(box().value)).toBe("Ask @Claude Opus 5.5 · Droid · Work [droid/acct-work/opus] ");
+  });
+
+  it("forgets where a picked model runs when its name is edited, and leaves the caret there", async () => {
+    await renderComposer(vi.fn(async () => true));
+    await type("Ask @Claude Opus 5.6 · Droid · Work [droid/acct-work/opus] to check");
+    const field = box();
+    const shown = field.value;
+    expect(shown).not.toContain("Droid");
+    const at = shown.indexOf("Opus");
+    await act(async () => {
+      field.setRangeText("S", at, at + "Opus".length, "end");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(field.value).toBe("Ask @Claude S 5.6 to check");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([at + 1, at + 1]);
+  });
+
+  it("asks which agent and account when a picked model has several, and lets the person skip it", async () => {
+    accounts = [{ id: "acct-work", provider: "droid", label: "Work", kind: "api-key" }];
+    const models = [{ id: "opus", label: "Claude Opus 5.5" }];
+    const onSubmit = vi.fn(async (_text: string) => true);
+    await renderComposer(onSubmit, {
+      ...busy,
+      providers: [
+        { provider: "droid", displayName: "Droid", status: "found", models },
+        { provider: "claude-code", displayName: "Claude Code", status: "found", models },
+      ],
+    } as unknown as RuntimeProjection);
+    const pickModel = async () => {
+      await type("Get @opus");
+      await vi.waitFor(() => expect(options()[0]).toContain("Claude Opus 5.5"));
+      await press("Enter");
+      await vi.waitFor(() => expect(listbox()?.getAttribute("aria-label")).toBe("Where to run Claude Opus 5.5"));
+    };
+    await pickModel();
+    expect(options()).toEqual([
+      "Let ZLI chooseClaude Code, on this chat's account",
+      "Claude Code",
+      "DroidUsual login",
+      "DroidWork",
+    ]);
+
+    // Enter again keeps the plain name and does not send.
+    await press("Enter");
+    expect(box().value).toBe("Get @Claude Opus 5.5 ");
+    expect(listbox()).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Typing on, or Escape, leaves the list behind too.
+    await pickModel();
+    await type("Get @Claude Opus 5.5 to");
+    expect(listbox()).toBeNull();
+    await pickModel();
+    await press("Escape");
+    expect(listbox()).toBeNull();
+    expect(box().value).toBe("Get @Claude Opus 5.5 ");
+
+    await pickModel();
+    await press("ArrowUp");
+    await press("Enter");
+    // The box shows the model only; the choice stays behind it, on hover and in what is sent.
+    expect(box().value).not.toContain("Droid");
+    expect(revealRoutes(box().value)).toBe("Get @Claude Opus 5.5 · Droid · Work [droid/acct-work/opus] ");
+    expect(listbox()).toBeNull();
+    const layer = document.querySelector<HTMLElement>(".composer-mentions .model-mention");
+    expect(layer?.dataset.route).toBe("Runs on Droid, Work");
+    expect(layer?.textContent).not.toContain("Droid");
+    const named = "Get @Claude Opus 5.5 · Droid · Work [droid/acct-work/opus]";
+    await type(named);
+    await press("Backspace");
+    expect([box().selectionStart, box().selectionEnd]).toEqual([4, named.length]);
+
+    await type(`${named} to review`);
+    await press("Enter");
+    await vi.waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0]?.[0]).toBe(`${named} to review`);
   });
 
   it("keeps the chips when sending fails", async () => {

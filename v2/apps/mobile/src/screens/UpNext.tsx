@@ -1,4 +1,4 @@
-import type { ThreadQueuedMessage } from "@zli-v2/contracts";
+import { type ThreadQueuedMessage, withoutRoutes } from "@zli-v2/contracts";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -11,7 +11,7 @@ import { IconButton, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 
 const words = (entry: ThreadQueuedMessage) =>
-  splitAttachedContext(splitAttachedFiles(entry.text).text).body.trim() || entry.text;
+  withoutRoutes(splitAttachedContext(splitAttachedFiles(entry.text).text).body.trim()) || entry.text;
 
 /**
  * Messages waiting for the agent's turn to end, in the order they go: one line with the next of them, which opens the

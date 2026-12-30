@@ -24,6 +24,7 @@ import {
   teamDefaults,
   type WorktreeProjection,
   worksForBuddy,
+  withoutRoutes,
 } from "@zli-v2/contracts";
 import {
   Fragment,
@@ -142,6 +143,7 @@ import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { createLiveTimeline } from "./liveTimeline.js";
 import { NativeTaskView } from "./NativeTaskView.js";
+import { buildModelCatalog } from "./modelMentions.js";
 import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
 import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
@@ -1659,9 +1661,11 @@ export function ChatView({
     const team = (projection.buddies ?? []).filter(
       (buddy) => !buddy.archived && !callable.some((person) => agentNameKey(person.name) === agentNameKey(buddy.name)),
     );
+    const modelNames = buildModelCatalog(projection.providers).models.map((model) => model.label);
     const asked = leadingMentions(
       text,
       team.map((buddy) => buddy.name),
+      modelNames,
     );
     if (asked.names.length > 0 && worktree) {
       if (delegation === "solo") {
@@ -1711,10 +1715,11 @@ export function ChatView({
       callable.some((person) => agentNameKey(person.name) === agentNameKey(name))
         ? undefined
         : peers.find((peer) => agentNameKey(nameOfThread(peer)) === agentNameKey(name));
-    const { names, rest } = leadingMentions(text, [
-      ...callable.map((person) => person.name),
-      ...peers.map((peer) => nameOfThread(peer)),
-    ]);
+    const { names, rest } = leadingMentions(
+      text,
+      [...callable.map((person) => person.name), ...peers.map((peer) => nameOfThread(peer))],
+      modelNames,
+    );
     if (names.length === 0) {
       if (chatSwitches.hold(threadId, { text, ...(attachments.length > 0 ? { files: attachments } : {}) })) {
         setEditing(undefined);
@@ -3249,7 +3254,7 @@ function QueuedMessages({
       <ol className="chat-queue-list">
         {queued.map((message, index) => {
           const typed = splitAttachedFiles(message.text);
-          const preview = splitAttachedContext(typed.text).body.trim().split(/\r?\n/u)[0] ?? "";
+          const preview = withoutRoutes(splitAttachedContext(typed.text).body.trim().split(/\r?\n/u)[0] ?? "");
           const uploads = message.attachments ?? [];
           const files = [...uploads.map((file) => file.name), ...typed.paths.map(fileName)];
           const onlyImages = typed.paths.length === 0 && uploads.every((file) => file.mimeType !== "text/plain");
@@ -3258,7 +3263,7 @@ function QueuedMessages({
               <span className="chat-queue-index" aria-hidden="true">
                 {index + 1}
               </span>
-              <span className="chat-queue-text" title={message.text}>
+              <span className="chat-queue-text" title={withoutRoutes(message.text)}>
                 {preview}
               </span>
               {files.length > 0 ? (
@@ -3469,7 +3474,9 @@ function lastTurnId(messages: readonly ThreadMessageProjection[]): string | unde
 /** A short name for the chat, from its first message, for the chats branched from it. */
 function displayTitle(messages: readonly ThreadMessageProjection[]): string {
   const first = messages.find((message) => message.role === "user" && message.text.trim())?.text.trim() ?? "a chat";
-  const line = splitAttachedContext(splitAttachedFiles(first).text).body.split(/\r?\n/u)[0]?.trim() || "a chat";
+  const line =
+    withoutRoutes(splitAttachedContext(splitAttachedFiles(first).text).body.split(/\r?\n/u)[0] ?? "").trim() ||
+    "a chat";
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 }
 
