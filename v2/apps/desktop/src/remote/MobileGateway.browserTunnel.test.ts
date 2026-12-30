@@ -88,7 +88,7 @@ describe("MobileGateway end-to-end browser streaming and preview tunnel", () => 
     const cdp: CdpClientLike = {
       send: vi.fn(async (method: string, params?: unknown) => {
         cdpSent.push({ method, params });
-        if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { clientWidth: 640, clientHeight: 480 } };
+        if (method === "Runtime.evaluate") return { result: { value: { width: 640, height: 480 } } };
         if (method === "Page.captureScreenshot") return { data: "INITIAL_STILL" };
         return {};
       }),
@@ -106,6 +106,7 @@ describe("MobileGateway end-to-end browser streaming and preview tunnel", () => 
       active: true,
       status: "idle",
     });
+    const inputs: unknown[] = [];
     const backend: BrowserHostBackend = {
       list: () => [sampleTab],
       subscribe: () => () => undefined,
@@ -116,6 +117,13 @@ describe("MobileGateway end-to-end browser streaming and preview tunnel", () => 
       forward: () => undefined,
       reload: () => undefined,
       stop: () => undefined,
+      wake: async () => undefined,
+      draw: async () => undefined,
+      phoneInput: async (_tab, event) => {
+        inputs.push(event);
+      },
+      setViewport: async () => undefined,
+      drawnScale: () => 1,
       cdpFor: (id) => (id === tabId ? cdp : undefined),
     };
 
@@ -190,7 +198,8 @@ describe("MobileGateway end-to-end browser streaming and preview tunnel", () => 
       browserTabId: tabId,
       event: { kind: "mouseDown", x: 50, y: 80, button: "left", clickCount: 1 },
     });
-    await waitFor(() => cdpSent.find((c) => c.method === "Input.dispatchMouseEvent"));
+    await waitFor(() => inputs[0]);
+    expect(inputs).toEqual([{ kind: "mouseDown", x: 50, y: 80, button: "left", clickCount: 1 }]);
 
     // 7. Test loopback TCP preview tunnel over the encrypted session
     session.transport.send({ type: "gateway.tunnel.open", streamId: "stream-1", port: echoPort });

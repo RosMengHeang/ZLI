@@ -1,4 +1,4 @@
-import { RuntimeProjection } from "@zli-v2/contracts";
+import { type MobileProposal, RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DevicePush, StoredDevice } from "./MobileAccessStore.js";
@@ -152,6 +152,33 @@ describe("PhonePush", () => {
         priority: "high",
       },
     ]);
+  });
+
+  it("tells an away phone once about a command an agent asks to run, without the command itself", async () => {
+    const { fetch, calls } = fakeFetch();
+    const push = new PhonePush({ store: fakeStore([device("away", iphone)]), attentive: () => new Set(), fetch });
+    const proposal: MobileProposal = {
+      proposalId: "70000000-0000-4000-8000-000000000001",
+      worktreeId,
+      source: "agent",
+      sourceLabel: "Proposed by the agent in feature/login",
+      title: "Install expo-camera",
+      reason: "",
+      action: { kind: "command", program: "npx", args: ["expo", "install", "expo-camera"], cwd: "." },
+      state: "pending",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const suggested = { ...proposal, proposalId: "70000000-0000-4000-8000-000000000002", source: "zli" as const };
+    push.update(projection());
+    push.updateProposals([proposal, suggested]);
+    push.updateProposals([proposal]);
+    push.updateProposals([{ ...proposal, state: "started" }]);
+    await push.settled();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.messages).toMatchObject([
+      { title: "Codex", subtitle: "Asks to run a command", body: "Open ZLI to see it and answer.", data: { threadId } },
+    ]);
+    expect(calls[0]?.init.body).not.toMatch(/npx|expo-camera/u);
   });
 
   it("plays a sound for a request, with the same words as the phone's own alert", async () => {

@@ -96,19 +96,28 @@ export class ScrcpySession {
 
   async #start(): Promise<void> {
     const { runner, adb, serial, env } = this.#options;
-    await runChecked(runner, adb, ["-s", serial, "push", this.#options.serverPath, SCRCPY_SERVER_DEVICE_PATH], {
-      env,
-      timeoutMs: 60_000,
-    });
-    const forward = await runChecked(
+    const pushed = runChecked(
+      runner,
+      adb,
+      ["-s", serial, "push", this.#options.serverPath, SCRCPY_SERVER_DEVICE_PATH],
+      { env, timeoutMs: 60_000 },
+    );
+    const forwarded = runChecked(
       runner,
       adb,
       ["-s", serial, "forward", "tcp:0", `localabstract:${scrcpySocketName(this.#scid)}`],
       { env, timeoutMs: 15_000 },
-    );
-    const port = Number(forward.stdout.toString("utf8").trim());
-    if (!Number.isInteger(port) || port <= 0) throw new Error("adb did not open a port for the screen stream.");
-    this.#port = port;
+    ).then((forward) => {
+      const opened = Number(forward.stdout.toString("utf8").trim());
+      if (!Number.isInteger(opened) || opened <= 0) throw new Error("adb did not open a port for the screen stream.");
+      // Kept before the copy is done, so a failed copy still closes the port.
+      this.#port = opened;
+      return opened;
+    });
+    const [copy, tunnel] = await Promise.allSettled([pushed, forwarded]);
+    if (copy.status === "rejected") throw copy.reason;
+    if (tunnel.status === "rejected") throw tunnel.reason;
+    const port = tunnel.value;
     const server = runner.spawn(adb, ["-s", serial, "shell", ...scrcpyServerArgs(this.#scid)], { env });
     this.#server = server;
     const keepOutput = (chunk: Buffer) => {

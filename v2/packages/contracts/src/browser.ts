@@ -196,6 +196,9 @@ export const BrowserTabProjection = z.object({
   viewport: BrowserViewport.optional(),
   /** The icon the page names for itself, shown on its tab. */
   favicon: z.string().max(2_000).optional(),
+  /** Whether the tab has a page to go back or forward to. Missing until the desktop has reported it. */
+  canGoBack: z.boolean().optional(),
+  canGoForward: z.boolean().optional(),
 });
 export type BrowserTabProjection = z.infer<typeof BrowserTabProjection>;
 

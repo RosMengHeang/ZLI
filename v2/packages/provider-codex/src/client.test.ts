@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CodexAppServerClient, type CodexPeer, type CodexProviderEvent, lastLines } from "./client.js";
 import { decodeJsonRpc } from "./protocol.js";
@@ -346,6 +346,99 @@ describe("CodexAppServerClient", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(peer.responses).toEqual([{ requestId: 7, result: { action: "accept", content: {}, _meta: null } }]);
     expect(events.map((event) => event.type === "approval.requested" && event.requestId)).toEqual(["8"]);
+  });
+
+  it("says whether the thread may only read when a trusted tool is checked", async () => {
+    const peer = new FakePeer();
+    const approveTool = vi.fn(() => true);
+    const client = await CodexAppServerClient.connect({ peer, approveTool });
+    const ask = async (id: number) => {
+      peer.emit({
+        jsonrpc: "2.0",
+        id,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId: "provider-thread-1",
+          turnId: "provider-turn-1",
+          serverName: "zli-browser",
+          mode: "form",
+          _meta: { codex_approval_kind: "mcp_tool_call" },
+          message: 'Allow the zli-browser MCP server to run tool "browser_open"?',
+          requestedSchema: { type: "object", properties: {} },
+        },
+      });
+    };
+    const turn = (type: string) =>
+      client
+        .sendTurn({ providerThreadId: "provider-thread-1", text: "go", sandboxPolicy: { type } })
+        .catch(() => undefined);
+    await turn("readOnly");
+    await ask(1);
+    await turn("workspaceWrite");
+    await ask(2);
+    // A turn Codex refuses leaves the thread's sandbox as it was.
+    peer.during.set("turn/start", () => {
+      throw new Error("busy");
+    });
+    await turn("readOnly");
+    await ask(3);
+    // A thread started without a sandbox has the one from the person's own Codex settings.
+    const answer = peer.request.bind(peer);
+    vi.spyOn(peer, "request").mockImplementation(async (method, params) =>
+      method === "thread/start"
+        ? { thread: { id: "provider-thread-1" }, sandbox: { type: "readOnly" } }
+        : answer(method, params),
+    );
+    await client.startSession({ cwd: "/work" });
+    await ask(4);
+    expect(approveTool.mock.calls).toEqual(
+      [true, false, false, true].map((readOnly) => ["zli-browser", "browser_open", readOnly]),
+    );
+  });
+
+  it("holds a sub-agent to the read-only limit of the thread that started it", async () => {
+    const peer = new FakePeer();
+    const approveTool = vi.fn((_server: string, _tool: string, _readOnly: boolean) => true);
+    const client = await CodexAppServerClient.connect({ peer, approveTool });
+    const ask = (id: number, threadId: string) => {
+      peer.emit({
+        jsonrpc: "2.0",
+        id,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId,
+          turnId: "child-turn",
+          serverName: "zli-browser",
+          mode: "form",
+          _meta: { codex_approval_kind: "mcp_tool_call" },
+          message: 'Allow the zli-browser MCP server to run tool "browser_open"?',
+          requestedSchema: { type: "object", properties: {} },
+        },
+      });
+      return approveTool.mock.calls.at(-1)?.[2];
+    };
+    const starts = (threadId: string, agentThreadId: string) =>
+      peer.emit({
+        jsonrpc: "2.0",
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId: "provider-turn-1",
+          item: { type: "subAgentActivity", id: `start-${agentThreadId}`, kind: "started", agentThreadId },
+        },
+      });
+    const turn = (providerThreadId: string, type: string) =>
+      client.sendTurn({ providerThreadId, text: "go", sandboxPolicy: { type } });
+    await turn("may-look", "readOnly");
+    await turn("may-edit", "workspaceWrite");
+    // Asked before Codex said who started it.
+    expect(ask(1, "child")).toBe(true);
+    starts("may-look", "child");
+    starts("child", "grandchild");
+    starts("may-edit", "editor");
+    expect(ask(2, "child")).toBe(true);
+    expect(ask(3, "grandchild")).toBe(true);
+    expect(ask(4, "editor")).toBe(false);
   });
 
   it("only offers to decline an MCP form it cannot fill", async () => {

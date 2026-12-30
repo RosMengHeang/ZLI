@@ -9,7 +9,7 @@ export const proposeTools: MobileDevToolModule = {
       title: "Propose a command",
       action: "mobilepropose",
       description:
-        "Ask the person to run a command, such as an install or a fix, in this worktree. ZLI shows it in the Mobile panel with Run in terminal and Dismiss; nothing runs until they choose Run. Use this instead of running installs or fixes yourself.",
+        "Ask the person to run a command, such as an install or a fix, in this worktree. ZLI shows it in the Mobile panel and on their paired phone, with Run and Dismiss; nothing runs until they choose Run. Use this instead of running installs or fixes yourself.",
       properties: {
         title: {
           type: "string",

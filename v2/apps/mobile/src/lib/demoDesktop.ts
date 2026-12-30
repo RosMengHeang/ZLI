@@ -4,6 +4,7 @@ import {
   type BuddyGroup,
   type BuddyProjection,
   type GitBranchesResult,
+  type MobileProposal,
   mutedAs,
   PhoneRunAction,
   type ReviewProjection,
@@ -2006,6 +2007,17 @@ export async function openDemoDesktop(desktop: DemoDesktop): Promise<RemoteSessi
   }).start();
   switches.subscribe(() => update({ type: "gateway.switches", switches: switches.summary() }));
 
+  const proposal: MobileProposal = {
+    proposalId: "7a0c1c52-6d0e-4c43-9f0f-2f6f0c7b1a01",
+    worktreeId: ids.feature,
+    source: "agent",
+    sourceLabel: "Proposed by the agent in feature/login",
+    title: "Install expo-secure-store",
+    reason: "The login form keeps its session token in the phone's secure storage.",
+    action: { kind: "command", program: "npx", args: ["expo", "install", "expo-secure-store"], cwd: "." },
+    state: "pending",
+    createdAt: "2026-10-28T09:30:00.000Z",
+  };
   const deviceId = "android-avd:Demo";
   let control: ((event: ServerControl) => void) | undefined;
   let held = false;
@@ -2060,6 +2072,23 @@ export async function openDemoDesktop(desktop: DemoDesktop): Promise<RemoteSessi
       if (deviceMessage.type === "gateway.scratch.ensure") {
         const answer = runs.scratch();
         update({ type: "gateway.scratch", requestId: deviceMessage.requestId, answer });
+        return;
+      }
+      if (deviceMessage.type === "gateway.proposals.follow") {
+        update({ type: "gateway.proposals", proposals: [proposal] });
+        return;
+      }
+      if (deviceMessage.type === "gateway.proposal.answer") {
+        const answered =
+          deviceMessage.answer === "run"
+            ? { ...proposal, state: "started" as const, terminalId: ids.shell }
+            : { ...proposal, state: "dismissed" as const };
+        update({ type: "gateway.proposals", proposals: [] });
+        update({
+          type: "gateway.proposal.answered",
+          requestId: deviceMessage.requestId,
+          answer: { proposal: answered },
+        });
         return;
       }
       if (deviceMessage.type === "gateway.file.save") {
@@ -2154,6 +2183,7 @@ export async function openDemoDesktop(desktop: DemoDesktop): Promise<RemoteSessi
       runs: true,
       scratch: true,
       files: true,
+      proposals: true,
       prompts: true,
       machines: true,
     },

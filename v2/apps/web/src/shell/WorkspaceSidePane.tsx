@@ -53,6 +53,7 @@ export type WorkspaceSidePaneProps = {
   overlayOpen: boolean;
   panelMenuOpen: boolean;
   browserReveal: BrowserReveal | undefined;
+  onBrowserRevealed: (reveal: BrowserReveal) => void;
   browserOpen: BrowserOpenRequest | undefined;
   showAgent(target: string): void;
   showSent(notice: SentNotice): void;
@@ -95,6 +96,7 @@ export function WorkspaceSidePane({
   overlayOpen,
   panelMenuOpen,
   browserReveal,
+  onBrowserRevealed,
   browserOpen,
   showAgent,
   showSent,
@@ -198,6 +200,7 @@ export function WorkspaceSidePane({
                     worktree={contextWorktree}
                     obscured={overlayOpen || panelMenuOpen}
                     reveal={browserReveal}
+                    onRevealed={onBrowserRevealed}
                     openRequest={browserOpen}
                     onShowAgent={showAgent}
                     onNotice={showSent}

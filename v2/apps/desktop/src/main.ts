@@ -254,7 +254,9 @@ let mainWindow: BrowserWindow | undefined;
 let tray: TrayController | undefined;
 const keepAwake = new KeepAwake(powerSaveBlocker);
 let notifier: AgentNotifier | undefined;
-let mobileAccess: { stop(): Promise<void> } | undefined;
+let mobileAccess: Awaited<ReturnType<typeof registerMobileAccess>> | undefined;
+/** What agents ask to run. Phones can connect before it is there. */
+let agentProposals: ProposalStore | undefined;
 let peerHost: PeerHostManager | undefined;
 let peerUpstreamResolver: (() => Promise<{ url: string; token: string; environmentId: string }>) | undefined;
 /** Which machine the main window shows: this computer, or the one remote host. */
@@ -709,6 +711,7 @@ async function main(): Promise<void> {
       filesFolder: process.env.ZLI_DATABASE_PATH
         ? `${databasePath}.phone-files`
         : join(app.getPath("userData"), "phone-files"),
+      proposals: () => agentProposals,
       scratch: async () => {
         const client = runtime;
         if (!client || !scratchFolderPath) return { error: "ZLI is still starting. Try again in a moment." };
@@ -825,6 +828,15 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     });
   const settingsStore = mobileSettings;
   const liveWorktrees = () => (runtime?.projection()?.worktrees ?? []).filter((entry) => entry.status !== "cancelled");
+  const proposals = new ProposalStore({
+    worktrees: liveWorktrees,
+    command: runtimeCommand,
+    onChange: (list) => {
+      sendToMobileWindows("zli:mobile:proposals", list);
+      mobileAccess?.proposalsChanged(list);
+    },
+  });
+  agentProposals = proposals;
   const devHost: MobileDevHost = {
     runner: fakeMobile?.runner ?? withDefaultEnv(createNodeProcessRunner(), mobileEnv),
     fs: nodeMobileFileSystem,
@@ -836,11 +848,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     worktreePath: (worktreeId) => liveWorktrees().find((entry) => entry.worktreeId === worktreeId)?.path,
     manager: () => mobile?.manager,
     settings: () => settingsStore.get(),
-    proposals: new ProposalStore({
-      worktrees: liveWorktrees,
-      command: runtimeCommand,
-      onChange: (list) => sendToMobileWindows("zli:mobile:proposals", list),
-    }),
+    proposals,
     send: sendToMobileWindows,
     now: () => new Date(),
   };
@@ -1382,7 +1390,7 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
   });
   ipcMain.handle("zli:browser:create", async (_event, input: unknown) => {
     if (!browserManager) throw new Error("Browser is not ready.");
-    return browserManager.create(input);
+    return browserManager.create(input, { untilLoaded: false });
   });
   ipcMain.handle("zli:browser:close", (_event, input: unknown) =>
     browserManager?.close(BrowserTabIdInput.parse(input).browserTabId),
