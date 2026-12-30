@@ -1,7 +1,14 @@
 import { MOVE_COMMAND_TYPES, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { checkPhoneMessage, isPhoneCommand, PHONE_COMMANDS, worktreeRoot } from "./policy.js";
+import {
+  checkMachineMessage,
+  checkPhoneMessage,
+  isPhoneCommand,
+  MACHINE_PHONE_COMMANDS,
+  PHONE_COMMANDS,
+  worktreeRoot,
+} from "./policy.js";
 
 const projectId = ProjectId.parse("40000000-0000-4000-8000-000000000001");
 const worktreeId = WorktreeId.parse("50000000-0000-4000-8000-000000000001");
@@ -115,6 +122,32 @@ describe("phone message policy", () => {
     expect(decide({ type: "session.delete", sessionId: threadId })).toBe("forward");
   });
 
+  it("lets the message box list files, skills and issues, and read older messages", () => {
+    expect(decide({ type: "thread.history", threadIds: [threadId], limit: 200 })).toBe("forward");
+    expect(decide({ type: "files.list", worktreeId })).toBe("forward");
+    expect(decide({ type: "files.list", worktreeId: "50000000-0000-4000-8000-000000000009" })).not.toBe("forward");
+    expect(decide({ type: "skills.list", projectId })).toBe("forward");
+    expect(decide({ type: "issues.sources", projectId })).toBe("forward");
+    expect(decide({ type: "issues.get", projectId, source: "github", key: "12" })).toBe("forward");
+    expect(decide({ type: "issues.linear.disconnect" })).toBe("reject");
+  });
+
+  it("lets a chat message another agent or give a buddy a job, and nothing more", () => {
+    const targetThreadId = "60000000-0000-4000-8000-000000000002";
+    expect(
+      decide({ type: "thread.a2a", messageId: commandId, sourceThreadId: threadId, targetThreadId, text: "Look" }),
+    ).toBe("forward");
+    const task = {
+      taskId: "90000000-0000-4000-8000-000000000001",
+      buddyId: "90000000-0000-4000-8000-000000000002",
+      projectId,
+      goal: "Write the notes",
+      origin: { kind: "chat", threadId },
+    };
+    expect(decide({ type: "task.assign", task: { ...task, kind: "job" } })).toBe("forward");
+    expect(decide({ type: "task.assign", task: { ...task, kind: "review" } })).toBe("reject");
+  });
+
   it("blocks runtime-internal reports, destructive commands, and everything not listed", () => {
     const blocked = [
       { type: "thread.status", threadId, status: "idle" },
@@ -168,6 +201,20 @@ describe("phone message policy", () => {
   it("only lists real runtime commands", () => {
     expect(PHONE_COMMANDS.every(isPhoneCommand)).toBe(true);
     expect(isPhoneCommand("files.read")).toBe(false);
+    for (const type of [
+      "buddies.watch.set",
+      "buddies.watch.offered",
+      "buddies.watch.mute",
+      "buddies.follow.remove",
+      "buddies.manage.set",
+      "buddies.manage.remove",
+      "buddies.manage.stop",
+      "buddy.report.pass",
+    ])
+      expect(isPhoneCommand(type), type).toBe(true);
+    // Only ZLI itself writes reports, and only the Primary's turn sets a follow-up.
+    for (const type of ["buddy.report.post", "buddy.report.settle", "buddies.follow.set", "buddies.manage.step"])
+      expect(isPhoneCommand(type), type).toBe(false);
     expect(isPhoneCommand("thread.status")).toBe(false);
   });
 
@@ -269,6 +316,25 @@ describe("phone message policy", () => {
     expect(decide({ type: "review.pr.checkLog", worktreeId: projectId, url })).toBe("reject");
   });
 
+  it("reads pull requests by their links only in a worktree ZLI knows", () => {
+    const urls = ["https://github.com/sam/app/pull/7"];
+    expect(decide({ type: "review.pr.lookup", worktreeId, urls })).toBe("forward");
+    expect(decide({ type: "review.pr.lookup", worktreeId: projectId, urls })).toBe("reject");
+    expect(decide({ type: "review.pr.lookup", worktreeId, urls: ["https://github.com/sam/app"] })).toBe("reject");
+    expect(decide({ type: "review.pr.lookup", worktreeId, urls: [] })).toBe("reject");
+  });
+
+  it("lists and stops what a chat's agent left running, named by chat and never by process", () => {
+    expect(decide({ type: "devserver.agentServers", threadIds: [threadId] })).toBe("forward");
+    expect(decide({ type: "devserver.agentServers", threadIds: [] })).toBe("reject");
+    expect(decide({ type: "devserver.stopBackground", threadId, activityId: "a1" })).toBe("forward");
+    expect(decide({ type: "devserver.stopBackground", threadId, pid: 4 })).toBe("reject");
+    expect(decide({ type: "devserver.stopAgentServer", threadIds: [threadId], port: 5173 })).toBe("forward");
+    expect(decide({ type: "devserver.stopAgentServer", port: 5173 })).toBe("reject");
+    expect(decide({ type: "devserver.detected", terminalId, url: "http://localhost:5173" })).toBe("reject");
+    expect(decide({ type: "devserver.stopped", terminalId, port: 5173 })).toBe("reject");
+  });
+
   it("makes and changes buddies and groups as the person", () => {
     const buddyId = "80000000-0000-4000-8000-000000000001";
     const other = "80000000-0000-4000-8000-000000000002";
@@ -341,6 +407,8 @@ describe("phone message policy", () => {
   it("reads plan limits and the usage report", () => {
     expect(decide({ type: "limits.read" })).toBe("forward");
     expect(decide({ type: "limits.read", refresh: true })).toBe("forward");
+    expect(decide({ type: "accounts.list" })).toBe("forward");
+    expect(decide({ type: "accounts.signOut", accountId: "10000000-0000-4000-8000-000000000001" })).not.toBe("forward");
     expect(decide({ type: "limits.useReset", provider: "codex", accountId: "usual" })).toBe("reject");
     expect(decide({ type: "usage.read", range: "30d" })).toBe("forward");
   });
@@ -387,10 +455,15 @@ describe("phone message policy", () => {
     expect(decide({ type: "files.readImage", worktreeId: projectId, path: "/tmp/shot.png" })).toBe("reject");
   });
 
+  it("allows parts of a video from known worktrees, and the page an agent showed", () => {
+    expect(decide({ type: "files.readVideo", worktreeId, path: "/tmp/demo.mp4", offset: 0 })).toBe("forward");
+    expect(decide({ type: "files.readVideo", worktreeId: projectId, path: "/tmp/demo.mp4", offset: 0 })).toBe("reject");
+    expect(decide({ type: "thread.visual.read", threadId, messageId: "m" })).toBe("forward");
+  });
+
   it("keeps other Git and file commands blocked", () => {
     const blocked = [
       { type: "files.read", worktreeId, path: "src/app.ts" },
-      { type: "files.list", worktreeId },
       { type: "files.write", worktreeId, path: "src/app.ts", content: "", expectedVersion: "v1" },
       { type: "review.diff", worktreeId, path: "src/app.ts" },
       { type: "review.git.discard", worktreeId, path: "src/app.ts" },
@@ -422,6 +495,61 @@ describe("phone message policy", () => {
       path: "C:\\code\\app-worktrees/fix",
     });
     expect(checkPhoneMessage(create, windows).kind).toBe("forward");
+  });
+});
+
+describe("a connection to another machine", () => {
+  const machine = (body: Record<string, unknown>) => checkMachineMessage(command(body), projection);
+
+  it("lets a phone read, message, stop and answer", () => {
+    for (const message of [{ type: "subscribe", afterSequence: 0 }, { type: "projection.get" }]) {
+      expect(checkMachineMessage(message, projection).kind).toBe("forward");
+    }
+    for (const body of [
+      { type: "thread.send", threadId, text: "hi" },
+      { type: "thread.queue", threadId, queueId: "q", text: "hi" },
+      { type: "thread.queue.remove", threadId, queueId: "q" },
+      { type: "thread.steer", threadId, queueId: "q" },
+      { type: "thread.interrupt", threadId },
+      { type: "thread.stop", threadId },
+      { type: "thread.attachment.read", threadId, path: "/tmp/a.png" },
+      { type: "thread.visual.read", threadId, messageId: "m" },
+    ]) {
+      expect(machine(body).kind, body.type).toBe("forward");
+    }
+  });
+
+  it("refuses every other command a phone may send to its own desktop, with a reason", () => {
+    const allowed = new Set<string>(MACHINE_PHONE_COMMANDS);
+    expect(PHONE_COMMANDS.filter((type) => allowed.has(type))).toHaveLength(allowed.size);
+    for (const body of [
+      { type: "thread.rename", threadId, name: "New" },
+      { type: "review.git.branches", worktreeId },
+      { type: "terminal.read", terminalId, maxBytes: 100 },
+      { type: "limits.read" },
+    ]) {
+      expect(decide(body), body.type).toBe("forward");
+      expect(machine(body)).toEqual({
+        kind: "reject",
+        commandId,
+        reason: "From the phone you can only message, stop and answer chats on other computers.",
+      });
+    }
+  });
+
+  it("opens no terminal and keeps the checks a phone gets on its own desktop", () => {
+    expect(checkMachineMessage({ type: "terminal.attach", terminalId, afterSequence: 0 }, projection).kind).toBe(
+      "invalid",
+    );
+    expect(machine({ type: "thread.status", threadId, status: "idle" }).kind).toBe("reject");
+    expect(
+      machine({
+        type: "thread.send",
+        threadId,
+        text: "hi",
+        attachments: [{ name: "a.png", mimeType: "image/png", path: "/etc/passwd" }],
+      }).kind,
+    ).toBe("reject");
   });
 });
 

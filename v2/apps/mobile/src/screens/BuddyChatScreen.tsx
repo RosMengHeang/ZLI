@@ -4,11 +4,14 @@ import { FlatList, ScrollView, StyleSheet, Text, TextInput, View } from "react-n
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
-import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
+import { fileName, splitAttachedFiles, withAttachedFiles } from "../lib/attachedFiles.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { buddyChat, buddyIsAnswering, buddyRows, listTime } from "../lib/buddies.js";
 import { waitingJobs } from "../lib/buddyTeam.js";
+import { FILES_ONLY, PHOTOS_ONLY, saidText } from "../lib/composerChips.js";
+import { addToDraft, returnDraft, takeDraft, useDraft } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
+import { offersWatch } from "../lib/reports.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
@@ -20,11 +23,12 @@ import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { BuddyRequests } from "./BuddyRequests.js";
+import { ChatRequests } from "./ChatRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { JobRows } from "./JobRows.js";
+import { ReportCard, WatchOffer } from "./ReportCard.js";
+import { useBoardLine } from "./useChatBoard.js";
 import { WaitingJob } from "./WaitingJob.js";
-
-/** What a message with only photos says, as the desktop's buddy chat words a message with only files. */
-const PHOTOS_ONLY = "Look at these photos.";
 
 /**
  * Your one-to-one chat with a buddy: floating circular top bar with a centered buddy capsule,
@@ -37,13 +41,14 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
   const palette = usePalette();
   const chatText = useChatText();
   const insets = useSafeAreaInsets();
-  const [draft, setDraft] = useState("");
+  const draftKey = `buddy:${buddyId}`;
+  const [draft, setDraft] = useDraft(draftKey);
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
   const [error, setError] = useState<string>();
   const [topHeight, setTopHeight] = useState(0);
   const [dockHeight, setDockHeight] = useState(0);
-  const drafts = usePhotoDrafts(setError);
+  const drafts = usePhotoDrafts(setError, draftKey);
   const clipboardImage = useClipboardImage(focused);
   const row = buddyRows(snapshot.projection).find((candidate) => candidate.buddy.buddyId === buddyId);
   const messages = useMemo(() => buddyChat(snapshot.projection, buddyId), [snapshot.projection, buddyId]);
@@ -75,10 +80,14 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
   const canSend =
     online && !pastedSecrets.holding && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
   const send = async () => {
-    const text = draft.trim() || (hasPhotos ? PHOTOS_ONLY : "");
-    if (!text) return;
+    if (!draft.trim() && !hasPhotos) return;
     setSending(true);
     setError(undefined);
+    // The box empties now, so what is typed while this goes out stays for the next message.
+    const taken = takeDraft(draftKey);
+    const paths = taken.photos.flatMap((photo) => (photo.path ? [photo.path] : []));
+    const text = withAttachedFiles(paths, saidText(taken.text, taken.photos));
+    const uploads = attachmentUploads(taken.photos);
     const outcome = await sendCommand(
       link,
       {
@@ -86,19 +95,18 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
         buddyId,
         messageId: newId(),
         text,
-        ...(hasPhotos ? { attachments: attachmentUploads(drafts.photos) } : {}),
+        ...(uploads.length > 0 ? { attachments: uploads } : {}),
       },
       "The message did not reach the desktop.",
     );
     setSending(false);
-    if (outcome.ok) {
-      setDraft("");
-      drafts.clear();
-    } else {
+    if (!outcome.ok) {
+      returnDraft(draftKey, taken);
       setError(outcome.error);
     }
   };
 
+  const offer = offersWatch(snapshot.projection, buddy) && !buddyIsAnswering(messages);
   const waitingTask = waitingJobs(snapshot.projection, { buddyId })[0];
 
   const topPad = Math.max(topHeight, insets.top + 56) + space.sm;
@@ -123,7 +131,10 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
               : "Ask me anything, or have me do it: code in your projects, or anything on the web."}
           </Text>
           <View style={local.emptyRequests}>
+            {offer ? <WatchOffer /> : null}
+            <JobRows projection={snapshot.projection} where={{ buddyId }} />
             <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+            {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
           </View>
         </ScrollView>
       ) : (
@@ -136,7 +147,10 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             <>
+              {offer ? <WatchOffer /> : null}
+              <JobRows projection={snapshot.projection} where={{ buddyId }} />
               <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+              {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
               {buddyIsAnswering(messages) ? (
                 <View style={local.typing}>
                   <BuddyFace buddy={buddy} size={18} mood="working" />
@@ -216,6 +230,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
             <Icon name="info" size={20} color={palette.text} />
           </Tappable>
         </View>
+        {buddy.role === "primary" ? <BoardLink /> : null}
         <ConnectionBanner />
       </View>
 
@@ -235,6 +250,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
             draft={draft}
             online={online}
             onDraftSent={() => setDraft("")}
+            onDraftBack={(text) => addToDraft(draftKey, text)}
             onError={setError}
           />
         ) : null}
@@ -253,7 +269,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           <View style={local.row}>
             <IconButton
               icon="attach"
-              label="Attach photos"
+              label="Add photos or files"
               variant="plain"
               busy={drafts.attaching}
               disabled={!online || drafts.room === 0}
@@ -266,7 +282,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
               editable={!pastedSecrets.holding}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              placeholder={hasPhotos ? "Say what to do with the photos" : `Message ${buddy.name}`}
+              placeholder={hasPhotos ? "Say what to do with them" : `Message ${buddy.name}`}
               placeholderTextColor={palette.dim}
               selectionColor={palette.accent}
               cursorColor={palette.accent}
@@ -287,6 +303,37 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
       </View>
       {drafts.sheet}
     </AboveKeyboard>
+  );
+}
+
+/** Opens the board of all chats, and says in a line how they stand. */
+function BoardLink() {
+  const navigation = useNavigation();
+  const palette = usePalette();
+  const line = useBoardLine(useLinkSnapshot().projection);
+  return (
+    <View pointerEvents="box-none" style={local.board}>
+      <Tappable
+        accessibilityRole="button"
+        accessibilityLabel={line ? `Chats, ${line}` : "Chats"}
+        accessibilityHint="Shows where every chat stands"
+        onPress={() => navigation.push({ name: "chatBoard" })}
+        focusRadius={radius.round}
+        hitSlop={6}
+        style={({ pressed }) => [
+          local.boardPill,
+          { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
+        ]}
+      >
+        <Text style={[local.boardText, { color: palette.text }]}>Chats</Text>
+        {line ? (
+          <Text style={[local.boardLine, { color: palette.muted }]} numberOfLines={1}>
+            {line}
+          </Text>
+        ) : null}
+        <Icon name="chevronRight" size={13} color={palette.dim} />
+      </Tappable>
+    </View>
   );
 }
 
@@ -323,11 +370,11 @@ function YouMessage({ text }: { text: string }) {
   const palette = usePalette();
   const chatText = useChatText();
   const { text: body, paths } = splitAttachedFiles(text);
-  const shown = body === PHOTOS_ONLY && paths.length > 0 ? "" : body;
+  const shown = (body === PHOTOS_ONLY || body === FILES_ONLY) && paths.length > 0 ? "" : body;
   return (
     <View style={local.you}>
       {shown ? (
-        <View style={[local.pill, { backgroundColor: palette.overlay }]}>
+        <View style={[local.pill, { backgroundColor: palette.raised }]}>
           <Text selectable style={[chatText, { color: palette.text }]}>
             {shown}
           </Text>
@@ -357,6 +404,7 @@ function YouMessage({ text }: { text: string }) {
 function BuddySay({ message }: { message: BuddyMessage; buddy: BuddyProjection }) {
   const palette = usePalette();
   const chatText = useChatText();
+  if (message.report) return <ReportCard message={message} />;
   if (message.progress || message.unanswered) {
     return (
       <Text selectable style={[local.quiet, { color: palette.muted }]}>
@@ -419,6 +467,19 @@ const local = StyleSheet.create({
   },
   pillName: { ...type.body, fontWeight: "600", flexShrink: 1 },
   pillDot: { width: 7, height: 7, borderRadius: 4 },
+  board: { alignItems: "center", paddingHorizontal: space.md, paddingBottom: space.xs },
+  boardPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: 34,
+    maxWidth: "100%",
+    paddingHorizontal: space.md,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  boardText: { ...type.footnote, fontWeight: "600" },
+  boardLine: { ...type.footnote, flexShrink: 1 },
   transcript: { paddingHorizontal: space.lg + 2, gap: space.md, flexGrow: 1 },
   entry: { gap: space.sm },
   turn: { marginTop: space.sm },
@@ -449,7 +510,7 @@ const local = StyleSheet.create({
     gap: space.xs + 2,
     paddingHorizontal: space.xl,
   },
-  emptyName: { ...type.headline, fontWeight: "700", marginTop: space.xs },
+  emptyName: { ...type.headline, fontWeight: "600", marginTop: space.xs },
   emptyRequests: { alignSelf: "stretch" },
   emptyRole: { ...type.caption },
   emptyText: { ...type.footnote, textAlign: "center", maxWidth: 300, marginTop: 2 },

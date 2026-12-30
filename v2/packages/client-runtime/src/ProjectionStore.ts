@@ -5,16 +5,16 @@ import {
   applyHuddleEvent,
   deliverAgentMessage,
   deriveSharedProjectContexts,
-  finishTurnActivities,
+  foldSharedEvent,
   importChat,
   isBuddyEvent,
   isHuddleEvent,
+  isSharedEvent,
   pruneDevServers,
   RuntimeEventEnvelope,
   type RuntimeEventEnvelope as RuntimeEventEnvelopeValue,
   RuntimeProjection,
   type RuntimeProjection as RuntimeProjectionValue,
-  recordTurnStatus,
   removeDevServer,
   removeSession,
   setThreadMove,
@@ -165,6 +165,10 @@ export class ProjectionStore {
       case "review.commit.requested":
       case "review.merge.requested":
       case "review.abortMerge.requested":
+      case "review.diff.requested":
+      case "project.archive.requested":
+      case "diagnostics.bundle.requested":
+      case "worktree.setup.retry.requested":
         this.#projection = { ...current, lastSequence: envelope.sequence };
         break;
       case "project.registered": {
@@ -254,14 +258,6 @@ export class ProjectionStore {
           worktrees: current.worktrees.map((worktree) =>
             worktree.worktreeId === event.worktreeId ? { ...worktree, branch: event.branch } : worktree,
           ),
-          lastSequence: envelope.sequence,
-        };
-        break;
-      case "worktree.removed":
-      case "worktree.archived":
-        this.#projection = {
-          ...current,
-          worktrees: current.worktrees.filter((worktree) => worktree.worktreeId !== event.worktreeId),
           lastSequence: envelope.sequence,
         };
         break;
@@ -420,8 +416,6 @@ export class ProjectionStore {
         break;
       case "thread.respond.requested":
       case "thread.user-input.requested":
-      case "thread.interrupt.requested":
-      case "thread.stop.requested":
         this.#projection = { ...current, lastSequence: envelope.sequence };
         break;
       case "thread.renamed":
@@ -473,24 +467,6 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
-      case "thread.send.requested": {
-        const { permissionMode, reasoningEffort } = event;
-        this.#projection = {
-          ...current,
-          threads: current.threads.map((thread) =>
-            thread.threadId === event.threadId
-              ? {
-                  ...withSuggestion(thread, undefined),
-                  ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
-                  ...(permissionMode ? { permissionMode } : {}),
-                  ...(reasoningEffort ? { reasoningEffort } : {}),
-                }
-              : thread,
-          ),
-          lastSequence: envelope.sequence,
-        };
-        break;
-      }
       case "thread.queued":
         this.#projection = {
           ...current,
@@ -547,36 +523,6 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
-      case "thread.status.changed":
-        this.#projection = {
-          ...current,
-          ...(current.activities
-            ? { activities: finishTurnActivities(current.activities, event, envelope.occurredAt) }
-            : {}),
-          turns: recordTurnStatus(current.turns ?? [], event, envelope.occurredAt),
-          threads: current.threads.map((thread) => {
-            if (thread.threadId !== event.threadId) return thread;
-            const { usageLimit: previousLimit, ...rest } = thread;
-            // Matches the server: a limit stop lasts until the agent runs again.
-            const ended = event.status === "failed" || event.status === "stopped";
-            const usageLimit = event.usageLimit
-              ? { ...event.usageLimit, ...(previousLimit?.autoResume ? { autoResume: true } : {}) }
-              : ended && !event.errorMessage
-                ? previousLimit
-                : undefined;
-            return {
-              ...rest,
-              status: event.status,
-              updatedAt: envelope.occurredAt,
-              ...(event.turnId ? { activeTurnId: event.turnId } : {}),
-              ...(event.capabilities ? { capabilities: event.capabilities } : {}),
-              ...(event.errorMessage ? { errorMessage: event.errorMessage } : {}),
-              ...(usageLimit ? { usageLimit } : {}),
-            };
-          }),
-          lastSequence: envelope.sequence,
-        };
-        break;
       case "session.deleted":
         this.#projection = {
           ...removeSession(current, event.terminalIds, event.threadIds),
@@ -615,6 +561,15 @@ export class ProjectionStore {
         };
         break;
       default:
+        if (isSharedEvent(event)) {
+          this.#projection = {
+            ...foldSharedEvent(current, event, envelope.occurredAt),
+            lastSequence: envelope.sequence,
+          };
+          break;
+        }
+        // A new event type fails to compile here until it is folded above or in foldSharedEvent.
+        event satisfies never;
         // Events this store cannot fold locally still change the server projection, so ask for a
         // fresh copy instead of leaving lastSequence behind until an unrelated event arrives.
         return "gap";

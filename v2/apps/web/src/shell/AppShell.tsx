@@ -1,6 +1,7 @@
 import { buddyPageOf, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
   type Account,
+  buddyChatRule,
   buddyWorkRule,
   isBuddyHome,
   isWorktreeSetupBlocking,
@@ -78,6 +79,7 @@ import {
   rememberActionApproval,
   usePluginContributions,
 } from "../plugins/plugins.js";
+import { phonePrompts } from "../prompts/phonePrompts.js";
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
 import { copyFilesFrom, pullRequestBranch } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
@@ -119,6 +121,7 @@ import {
   worktreeOnBranch,
 } from "../sessions/launch.js";
 import type { NewAgentPrefill, NewAgentRequest } from "../sessions/NewAgentDialog.js";
+import { runsLaunching, usePhoneRuns } from "../sessions/phoneRuns.js";
 import { recordRunResult, runPrompt } from "../sessions/runLineups.js";
 import {
   type AgentSession,
@@ -461,6 +464,7 @@ function WorkspaceApp() {
     const publish = () => void phones.publish(chatSwitches.summary()).catch(() => undefined);
     const stops = [
       phones.onRequest(async (action) => {
+        if (action.action === "prompts") return { prompts: await phonePrompts(dispatch, action.projectId) };
         if (action.action !== "context") return chatSwitches.act(action);
         const thread = runtimeStore.getSnapshot()?.threads.find((entry) => entry.threadId === action.threadId);
         const context = thread?.continues && (await chatSwitchContext(runtimeStore, dispatch, thread.continues));
@@ -538,9 +542,9 @@ function WorkspaceApp() {
   // Side questions belong to the chat that asked them, so they are neither tiles nor sidebar rows.
   const sideChatIds = useSideChatIds();
   // A buddy's chat with the person lives on the buddy's page, not in the project lists.
-  const buddyChatIds = useMemo(
-    () => new Set((projection?.buddies ?? []).flatMap((buddy) => (buddy.chatThreadId ? [buddy.chatThreadId] : []))),
-    [projection?.buddies],
+  const isBuddyChat = useMemo(
+    () => buddyChatRule({ buddies: projection?.buddies, tasks: projection?.tasks }),
+    [projection?.buddies, projection?.tasks],
   );
   const sessions = useMemo(
     () =>
@@ -550,10 +554,10 @@ function WorkspaceApp() {
               !sideChatIds.has(session.sessionId) &&
               // A side chat the person opened on their phone.
               !session.thread?.forkOf &&
-              !(session.thread && buddyChatIds.has(session.thread.threadId)),
+              !(session.thread && isBuddyChat(session.thread)),
           )
         : [],
-    [projection, workbench.pending, workbench.chats, sideChatIds, buddyChatIds],
+    [projection, workbench.pending, workbench.chats, sideChatIds, isBuddyChat],
   );
   /** Asks one tile to open its New chat menu, so the person picks blank or recent context each time. */
   const readyWorktreeIds = useMemo(() => {
@@ -597,7 +601,7 @@ function WorkspaceApp() {
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
   const listed = useMemo(() => {
     const parents = sessionParents(sessions);
-    const isBuddyWork = buddyWorkRule(projection?.buddies);
+    const isBuddyWork = buddyWorkRule({ buddies: projection?.buddies, tasks: projection?.tasks });
     return sessions.filter(
       (session) =>
         session.sessionId === workbench.activeSessionId ||
@@ -607,7 +611,7 @@ function WorkspaceApp() {
           (session.mode === "chat" && parents.has(session.sessionId))
         ),
     );
-  }, [sessions, workbench.activeSessionId, projection?.buddies]);
+  }, [sessions, workbench.activeSessionId, projection?.buddies, projection?.tasks]);
   const tiles = useMemo(() => {
     const closed = new Set(workbench.closed);
     return listed.filter((session) => !closed.has(session.sessionId));
@@ -2095,7 +2099,11 @@ function WorkspaceApp() {
     return undefined;
   };
   /** Starts one agent per run, each in a new worktree that copies the files the runs start from. */
-  const startRuns = async (source: AgentSession, request: StartRunsRequest): Promise<string | undefined> => {
+  const startRuns = async (
+    source: AgentSession,
+    request: StartRunsRequest,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<string | undefined> => {
     const sourceWorktree = findWorktree(source.worktreeId);
     const project = projection?.projects.find((entry) => entry.projectId === sourceWorktree?.projectId);
     if (!projection || !sourceWorktree || !project) return "The worktree for this agent is gone.";
@@ -2154,8 +2162,9 @@ function WorkspaceApp() {
       ...state,
       pending: [...state.pending, ...launches],
       groups: [...state.groups, group],
-      activeSessionId: launches[0]?.sessionId ?? state.activeSessionId,
-      maximizedSessionId: undefined,
+      ...(quiet
+        ? {}
+        : { activeSessionId: launches[0]?.sessionId ?? state.activeSessionId, maximizedSessionId: undefined }),
     }));
     return undefined;
   };
@@ -2189,23 +2198,30 @@ function WorkspaceApp() {
     });
   };
 
-  const keepRun = async (group: RunGroup, kept: AgentSession, parts: KeepParts = []) => {
-    setKeepRequest(undefined);
+  /** Answers what could not be done. `quiet` leaves the window on the chat it shows. */
+  const keepRun = async (
+    group: RunGroup,
+    kept: AgentSession,
+    parts: KeepParts = [],
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<string | undefined> => {
+    setKeepRequest((open) => (open?.group.groupId === group.groupId ? undefined : open));
     // Files from the other runs go in first; if a copy fails, nothing is deleted and Compare stays open.
     for (const part of parts) {
       try {
         await copyFilesFrom(dispatch, kept.worktreeId, part.from.worktreeId, part.paths);
       } catch (cause) {
-        showError(cause instanceof Error ? cause.message : "The files could not be copied. Nothing was deleted.");
-        return;
+        const problem = cause instanceof Error ? cause.message : "The files could not be copied. Nothing was deleted.";
+        showError(problem);
+        return problem;
       }
     }
-    setCompareGroupId(undefined);
+    setCompareGroupId((open) => (open === group.groupId ? undefined : open));
     const current = projectionRef.current;
-    if (!current) return;
+    if (!current) return "The runtime is not connected.";
     recordKept(group, kept);
     updateWorkbench((state) => ({ ...state, groups: state.groups.filter((entry) => entry.groupId !== group.groupId) }));
-    focusSession(kept);
+    if (!quiet) focusSession(kept);
     const discarded = keepRunCleanup(current, sessionsRef.current, group, kept.sessionId);
     // Previews and checks still running in a discarded folder would keep Windows from deleting it.
     const removed = new Set(discarded.flatMap(({ worktree }) => (worktree ? [worktree.worktreeId] : [])));
@@ -2219,8 +2235,35 @@ function WorkspaceApp() {
     await Promise.all(running().map(({ terminalId }) => send({ type: "terminal.stop", terminalId })));
     const deadline = Date.now() + 8000;
     while (running().length > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
-    await Promise.all(discarded.map(({ session, worktree }) => deleteSession(session, worktree !== undefined, true)));
+    const deleted = await Promise.all(
+      discarded.map(({ session, worktree }) => deleteSession(session, worktree !== undefined, true)),
+    );
+    return deleted.every(Boolean)
+      ? undefined
+      : "The run was kept, but not every other run could be deleted. Check them on the computer.";
   };
+  usePhoneRuns(
+    runtimeStore,
+    {
+      groups: workbench.groups,
+      sessions,
+      launching: runsLaunching(workbench.groups, workbench.pending, workbench.firstMessages),
+    },
+    {
+      start: (source, { prompt, runs }) =>
+        startRuns(
+          source,
+          {
+            prompt,
+            runs,
+            from: { kind: "worktree", worktreeId: source.worktreeId },
+            permissionMode: source.thread?.permissionMode ?? "supervised",
+          },
+          { quiet: true },
+        ),
+      keep: (group, kept) => keepRun(group, kept, [], { quiet: true }),
+    },
+  );
 
   const moveApi = bridge?.machine?.move;
   const askMove = (session: AgentSession) => {
@@ -2289,7 +2332,12 @@ function WorkspaceApp() {
     return undefined;
   };
 
-  const deleteSession = async (session: AgentSession, removeWorktree: boolean, deleteBranch = false): Promise<void> => {
+  /** False when the chat or its worktree could not be deleted. */
+  const deleteSession = async (
+    session: AgentSession,
+    removeWorktree: boolean,
+    deleteBranch = false,
+  ): Promise<boolean> => {
     setNotice(undefined);
     const worktree = removeWorktree ? findWorktree(session.worktreeId) : undefined;
     // Windows keeps a folder locked while a process runs inside it, so the agent must exit before git removes it.
@@ -2299,7 +2347,7 @@ function WorkspaceApp() {
     }
     if (session.terminal || session.thread) {
       const deleted = await send({ type: "session.delete", sessionId: session.sessionId });
-      if (!deleted) return;
+      if (!deleted) return false;
     }
     const wasOpen = activeSessionIdRef.current === session.sessionId;
     const projectWorktrees = projectionRef.current?.worktrees ?? [];
@@ -2311,10 +2359,9 @@ function WorkspaceApp() {
       const projectId = projectWorktrees.find((entry) => entry.worktreeId === session.worktreeId)?.projectId;
       if (projectId) setSelectedProjectId(projectId);
     }
-    if (!worktree) return;
+    if (!worktree) return true;
     if (worktree.status !== "ready" && worktree.status !== "failed") {
-      await send({ type: "worktree.cancel", worktreeId: worktree.worktreeId });
-      return;
+      return send({ type: "worktree.cancel", worktreeId: worktree.worktreeId });
     }
     // The person confirmed that uncommitted changes in the folder are lost.
     const removed = await send({
@@ -2324,6 +2371,7 @@ function WorkspaceApp() {
       ...(deleteBranch ? { deleteBranch: true } : {}),
     });
     if (removed && worktree.worktreeId === selectedWorktreeId) setSelectedWorktreeId(undefined);
+    return removed;
   };
 
   const renameProject = async (projectId: string, name: string) => {
@@ -3976,6 +4024,10 @@ function WorkspaceApp() {
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
               onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
               onMoveToMachine={moveApi ? askMove : undefined}
+              onMuteChat={(threadId, muted) => void send({ type: "buddies.watch.mute", threadId, muted })}
+              onManageChat={(threadId, given) =>
+                void send({ type: given ? "buddies.manage.set" : "buddies.manage.remove", threadId })
+              }
               onSelectWorktree={(worktree) => {
                 machineFrames.back();
                 setNotice(undefined);

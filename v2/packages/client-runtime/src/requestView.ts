@@ -47,6 +47,15 @@ const CODEX_DECISIONS: Record<string, Omit<RequestChoice, "key" | "decision">> =
   },
 };
 
+const MORE_ACCESS = "Allow more access";
+const TURN_ACCESS: Omit<RequestChoice, "key" | "decision"> = {
+  label: "Approve for this turn",
+  tone: "primary",
+  allows: true,
+  wider: true,
+  detail: "Keeps this access until the agent finishes this turn.",
+};
+
 export function describeApproval(provider: string, payload: Record<string, unknown>): ApprovalView {
   const view = rawView(provider, payload);
   return { ...view, silent: view.silent ?? (view.fields.length <= 1 && !view.fields.some((field) => field.mono)) };
@@ -101,11 +110,13 @@ function codexApproval(payload: Record<string, unknown>): RawView {
       )
     : ["accept", "acceptForSession", "decline"];
   const title = codexTitle(payload, command, server);
+  // Codex has no answer that grants access for one step only: the shortest lasts until the turn ends.
+  const known = title === MORE_ACCESS ? { ...CODEX_DECISIONS, accept: TURN_ACCESS } : CODEX_DECISIONS;
   const choices = (offered.length > 0 ? offered : ["accept", "decline"]).flatMap((decision): RequestChoice[] => {
-    const known = CODEX_DECISIONS[decision];
-    if (!known) return [];
-    const detail = decision === "acceptForSession" ? codexSessionScope(title) : known.detail;
-    return [{ key: decision, ...known, ...(detail ? { detail } : {}), decision: { decision } }];
+    const choice = known[decision];
+    if (!choice) return [];
+    const detail = decision === "acceptForSession" ? codexSessionScope(title) : choice.detail;
+    return [{ key: decision, ...choice, ...(detail ? { detail } : {}), decision: { decision } }];
   });
   return {
     title,
@@ -157,7 +168,7 @@ function networkHost(payload: Record<string, unknown>): string | undefined {
 function codexTitle(payload: Record<string, unknown>, command: string | undefined, server: string | undefined): string {
   if (server)
     return record(payload._meta)?.codex_approval_kind === "mcp_tool_call" ? "Use an MCP tool" : "Answer an MCP server";
-  if (record(payload.permissions)) return "Allow more access";
+  if (record(payload.permissions)) return MORE_ACCESS;
   if (!command && networkHost(payload)) return "Allow network access";
   return command ? "Run a command" : "Change files";
 }
@@ -340,8 +351,7 @@ function inputFile(input: Record<string, unknown>): string | undefined {
 }
 
 /** Everything the tool is called with: the inputs with a plain name first, then the rest under their own names. */
-function inputRows(input: Record<string, unknown>): Rows {
-  const rows = new Rows();
+function inputRows(input: Record<string, unknown>, rows = new Rows()): Rows {
   const shown = new Set<string>();
   for (const { key, label, mono } of INPUT_FIELDS) {
     const value = key === "command" ? commandText(input[key]) : text(input[key]);
@@ -409,19 +419,19 @@ function visible(value: string, empty = '""'): string {
 
 /**
  * A buddy wants to act in one of the person's connected apps (send, post, change, delete, or run code there).
- * ZLI's own relay asks, whatever the agent, so the card reads the same for every buddy: what, where, and the details.
+ * ZLI's own relay asks, whatever the agent, so the card reads the same for every buddy: where, what, and everything
+ * the held call passes, since ZLI runs that call as it is.
  */
 function appActionApproval(payload: Record<string, unknown>): RawView {
-  const fields: RequestField[] = [];
+  const rows = new Rows();
   const apps = prose(payload.apps);
-  if (apps) fields.push({ label: "In", value: apps });
+  if (apps) rows.push("In", apps, false);
   const actions = text(payload.actions);
-  if (actions) fields.push({ label: "Action", value: exact(actions), mono: true });
-  const details = text(payload.details);
-  if (details) fields.push({ label: "Details", value: exact(details), mono: true });
+  if (actions) rows.push("Action", exact(actions));
+  inputRows(record(record(payload.call)?.params) ?? {}, rows);
   return {
     title: prose(payload.title) ?? "Act in your apps",
-    fields,
+    fields: rows.fields,
     choices: [
       {
         key: "allow",
@@ -489,11 +499,11 @@ export function describeQuestions(payload: Record<string, unknown>): InputQuesti
 
 function commandText(value: unknown): string | undefined {
   if (Array.isArray(value)) {
-    const joined = value
-      .filter((part): part is string => typeof part === "string")
-      .map(quoted)
-      .join(" ");
-    return joined.trim() ? joined : undefined;
+    if (value.length === 0) return undefined;
+    // Only words make a command line; anything else in the list shows as it was sent.
+    return value.every((part) => typeof part === "string")
+      ? value.map(quoted).join(" ")
+      : JSON.stringify(value, null, 2);
   }
   return text(value);
 }

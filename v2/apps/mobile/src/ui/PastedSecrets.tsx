@@ -9,7 +9,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useMachine } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { radius, space, type, usePalette } from "../theme.js";
 import { Button } from "./components.js";
@@ -25,7 +25,7 @@ type HeldPaste = { before: string; text: string; found: FoundSecret[]; projectId
 export function usePastedSecrets({
   draft,
   setDraft,
-  projectId,
+  projectId: project,
   masked = false,
   online,
 }: {
@@ -37,6 +37,8 @@ export function usePastedSecrets({
   masked?: boolean;
   online: boolean;
 }) {
+  // The desktop does not pass secrets on from a phone to another computer.
+  const projectId = useMachine() ? undefined : project;
   const [paste, setHeld] = useState<HeldPaste>();
   // A queued message taken back to edit also fills the box. Letting the paste in after that would overwrite it.
   // It is for one project, too. A switch to another drops it, also when the person comes back.

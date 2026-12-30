@@ -167,13 +167,14 @@ describe("ProjectionStore", () => {
     expect(changes).toEqual([{ kind: "replace" }, { kind: "event", envelope: event }]);
   });
 
-  it("asks for a fresh projection when it cannot fold an event locally", () => {
+  it("asks for a fresh projection when it missed an event", () => {
     const store = new ProjectionStore();
     store.replace(projection());
-    expect(store.apply(envelope(1, { type: "diagnostics.bundle.requested", destinationPath: "C:/bundle.zip" }))).toBe(
-      "gap",
-    );
+    const event = { type: "diagnostics.bundle.requested", destinationPath: "C:/bundle.zip" } as const;
+    expect(store.apply(envelope(2, event))).toBe("gap");
     expect(store.current()?.lastSequence).toBe(0);
+    expect(store.apply(envelope(1, event))).toBe("applied");
+    expect(store.current()?.lastSequence).toBe(1);
   });
 
   it("follows a chat turn with an approval without asking for a fresh projection", () => {

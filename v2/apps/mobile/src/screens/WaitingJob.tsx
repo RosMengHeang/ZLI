@@ -1,4 +1,5 @@
-import type { TaskProjection } from "@zli-v2/contracts";
+import { jobCard } from "@zli-v2/client-runtime";
+import { firstSentence, KEEP_GOING, type TaskProjection } from "@zli-v2/contracts";
 import { StyleSheet, Text, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
@@ -14,6 +15,7 @@ export function WaitingJob({
   draft,
   online,
   onDraftSent,
+  onDraftBack,
   onError,
 }: {
   task: TaskProjection;
@@ -23,6 +25,8 @@ export function WaitingJob({
   draft: string;
   online: boolean;
   onDraftSent: () => void;
+  /** The typed answer did not arrive, so it goes back in the box. */
+  onDraftBack: (text: string) => void;
   onError: (error: string) => void;
 }) {
   const link = useLink();
@@ -32,16 +36,25 @@ export function WaitingJob({
   const typed = draft.trim();
   const { threadId } = task;
   const answer = async (text: string) => {
-    if (!question) return;
+    if (!question) return false;
     const outcome = await sendCommand(
       link,
       { type: "task.question.answer", taskId: task.taskId, questionId: question.questionId, answer: text },
       "The answer did not reach the desktop.",
     );
     if (!outcome.ok) onError(outcome.error);
+    return outcome.ok;
+  };
+  const keepGoing = async () => {
+    const outcome = await sendCommand(
+      link,
+      { type: "task.revise", taskId: task.taskId, note: KEEP_GOING },
+      "That did not reach the desktop.",
+    );
+    if (!outcome.ok) onError(outcome.error);
   };
   return (
-    <View style={[local.card, { backgroundColor: palette.tones.amber.soft, borderColor: palette.border }]}>
+    <View style={[local.card, { backgroundColor: palette.attention, borderColor: palette.border }]}>
       <Text style={[type.meta, { color: palette.tones.amber.ink, fontWeight: "600" }]}>
         {buddyName ? `${buddyName} needs you` : "Needs you"} · {task.goal.slice(0, 60)}
       </Text>
@@ -65,8 +78,19 @@ export function WaitingJob({
             disabled={!online}
             onPress={() => {
               onDraftSent();
-              void answer(typed);
+              void answer(typed).then((arrived) => {
+                if (!arrived) onDraftBack(typed);
+              });
             }}
+          />
+        ) : null}
+        {threadId && jobCard(task, new Date()).canContinue ? (
+          <Button
+            label={KEEP_GOING}
+            accessibilityLabel={`${KEEP_GOING}: ${firstSentence(task.goal, 100)}`}
+            variant="primary"
+            disabled={!online}
+            onPress={() => void keepGoing()}
           />
         ) : null}
         {threadId ? (

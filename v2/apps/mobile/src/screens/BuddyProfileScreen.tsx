@@ -17,10 +17,11 @@ import { type ReactNode, useMemo, useState } from "react";
 import { Alert, KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { BUDDY_HEX, buddyRows } from "../lib/buddies.js";
 import { accessLabel, BUDDY_ACCESS, buddyStats, engineLabel, money, QUALITY_LEVELS, VOICES } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
+import { watchRows } from "../lib/reports.js";
 import { installedProviders } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
@@ -42,6 +43,7 @@ import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { Icon } from "../ui/Icon.js";
 import { lookOf, PixelBuddy } from "../ui/PixelBuddy.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { ToggleRow } from "./SettingsPages.js";
 
 type Tab = "activity" | "library" | "settings";
 type Run = (command: Record<string, unknown> & { type: string }, fallback: string) => Promise<boolean>;
@@ -54,7 +56,7 @@ type Run = (command: Record<string, unknown> & { type: string }, fallback: strin
 export function BuddyProfileScreen({ buddyId }: { buddyId: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>("activity");
@@ -359,12 +361,7 @@ function ActivityTab({ buddy, projection }: { buddy: BuddyProjection; projection
       ) : (
         <View style={local.tiles}>
           {tiles.map((tile) => (
-            <View
-              key={tile.label}
-              style={[local.tile, { backgroundColor: palette.surface, borderColor: palette.border }]}
-              accessible
-              accessibilityLabel={`${tile.label}, ${tile.value}`}
-            >
+            <View key={tile.label} style={local.tile} accessible accessibilityLabel={`${tile.label}, ${tile.value}`}>
               <Text style={[local.tileLabel, { color: palette.muted }]}>{tile.label}</Text>
               <Text style={[local.tileValue, { color: palette.text }]}>{tile.value}</Text>
               <Ticks share={tile.share} color={tile.color} />
@@ -744,6 +741,26 @@ function SettingsTab({
         />
       </View>
 
+      {buddy.role === "primary" ? (
+        <>
+          <Text style={[local.heading, { color: palette.muted }]}>Your chats</Text>
+          <Section>
+            <ToggleRow
+              title="Watch my chats"
+              subtitle="Reports in its chat when one finishes, fails or needs you"
+              value={projection.buddySettings?.watch?.on ?? false}
+              onChange={(on) => void run({ type: "buddies.watch.set", on }, "The change was not saved.")}
+            />
+            {watchRows(projection).map((row) => (
+              <View key={row.key} style={local.watchRow}>
+                <Text style={[type.footnote, local.grow, { color: palette.muted }]}>{row.title}</Text>
+                <Button label={row.action} onPress={() => void run(row.command, "The change was not saved.")} />
+              </View>
+            ))}
+          </Section>
+        </>
+      ) : null}
+
       <View style={local.danger}>
         {buddy.role !== "primary" ? (
           <Button
@@ -808,7 +825,7 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.lg },
   hero: { alignItems: "center", gap: space.sm, paddingVertical: space.md },
-  name: { ...type.title, fontWeight: "700" },
+  name: { ...type.title, fontWeight: "600" },
   nameRow: { flexDirection: "row", alignItems: "center", gap: space.xs + 2, marginTop: space.xs, padding: space.xs },
   face: { borderRadius: 60 },
   faceEdit: {
@@ -858,19 +875,12 @@ const local = StyleSheet.create({
   },
   pillText: { ...type.caption, fontWeight: "500", flexShrink: 1 },
   tab: { gap: space.md },
-  heading: { ...type.footnote, fontWeight: "600", paddingHorizontal: space.xs, marginTop: space.xs },
-  empty: { ...type.meta, paddingHorizontal: space.xs },
-  tiles: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-  tile: {
-    flexBasis: "47%",
-    flexGrow: 1,
-    padding: space.md,
-    gap: space.xs,
-    borderRadius: radius.island,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  tileLabel: { ...type.caption, fontWeight: "500" },
-  tileValue: { ...type.title, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  heading: { ...type.meta, fontWeight: "600", marginTop: space.xs },
+  empty: { ...type.meta },
+  tiles: { flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.lg },
+  tile: { flexBasis: "40%", flexGrow: 1, gap: space.xxs },
+  tileLabel: { ...type.caption },
+  tileValue: { ...type.title, fontWeight: "600", fontVariant: ["tabular-nums"] },
   ticks: { flexDirection: "row", gap: 2, height: 8, marginTop: space.xs },
   tick: { flex: 1, borderRadius: 1.5 },
   line: {
@@ -902,5 +912,12 @@ const local = StyleSheet.create({
     justifyContent: "center",
   },
   voiceText: { ...type.footnote, fontWeight: "500" },
+  watchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+  },
   danger: { gap: space.sm, marginTop: space.md },
 });

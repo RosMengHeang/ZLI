@@ -212,6 +212,17 @@ test("menus and the palette cover the page, and the page comes back and stays wh
     await expectPageShown(desktop, pageUrl);
   });
 });
+
+test("the page steps aside while something fills the screen, and comes back after", async () => {
+  await withBrowserPage(async (desktop, pageUrl) => {
+    const page = desktop.page;
+    await page.evaluate(() => document.documentElement.requestFullscreen());
+    await expectPageHidden(desktop, pageUrl);
+    await page.evaluate(() => document.exitFullscreen());
+    await expectPageShown(desktop, pageUrl);
+  });
+});
+
 async function listen(server: Server): Promise<number> {
   return new Promise((resolvePort, reject) => {
     server.once("error", reject);

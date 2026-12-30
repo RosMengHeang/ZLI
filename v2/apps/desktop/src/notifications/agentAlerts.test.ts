@@ -1,3 +1,4 @@
+import { buddyPageSession } from "@zli-v2/client-runtime";
 import { describe, expect, it } from "vitest";
 
 import { type AlertProjection, alertState, detectAgentAlerts, waitingAgentCount } from "./agentAlerts.js";
@@ -237,5 +238,35 @@ describe("alerts from a buddy's chat", () => {
     const left = buddyProjection("waiting", ["own"], ["r1"]);
     expect(detectAgentAlerts(alertState(asked), left)).toHaveLength(1);
     expect(detectAgentAlerts(alertState(left), left)).toEqual([]);
+  });
+});
+
+describe("the Primary's reports", () => {
+  it("alert only where the person asked to be told, and open the Primary's chat", () => {
+    const report = (kind: string) =>
+      ({
+        ...projection(),
+        buddies: [{ buddyId: "pip", name: "Pip" }],
+        buddyMessages: [
+          {
+            messageId: "m1",
+            buddyId: "pip",
+            role: "buddy",
+            report: { items: [{ itemId: "i1", threadId: "t1", title: "Login fix", kind, text: "finished." }] },
+          },
+        ],
+      }) as unknown as AlertProjection;
+    const before = alertState(projection());
+    expect(detectAgentAlerts(before, report("finished"))).toEqual([]);
+    expect(detectAgentAlerts(before, report("follow"))).toEqual([
+      {
+        key: "follow:i1",
+        kind: "finished",
+        sessionId: buddyPageSession("pip"),
+        title: "Pip",
+        body: "Login fix finished.",
+      },
+    ]);
+    expect(detectAgentAlerts(alertState(report("follow")), report("follow"))).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 import { reasoningLevels } from "@zli-v2/client-runtime";
 import { type GitBranchesResult, type PermissionMode, startingPermission } from "@zli-v2/contracts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -13,10 +13,12 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { type BranchTarget, branchChoices, filterBranches } from "../lib/branches.js";
-import { type LaunchStep, launchAgent, type Placement, sendCommand } from "../lib/launch.js";
+import { composeMessage, hasMessage, saidText } from "../lib/composerChips.js";
+import { changeChips, leaveFailure, returnDraft, takeDraft, useDraft } from "../lib/drafts.js";
+import { type LaunchStep, launchAgent, type Placement, sendCommand, waitForProject } from "../lib/launch.js";
 import {
   branchSuffix,
   checkoutWorktree,
@@ -30,6 +32,7 @@ import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
 import { mono, radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
+import { ChipStrip, ComposerMenu, useComposerMenu } from "../ui/ComposerMenu.js";
 import {
   EmptyState,
   Field,
@@ -54,7 +57,11 @@ type BranchRead =
   | { kind: "loaded"; result: GitBranchesResult }
   | { kind: "failed"; message: string };
 
-const stepLabels: Record<LaunchStep, string> = {
+/** What the desktop calls a chat outside every project. */
+const NO_PROJECT = "No project";
+
+const stepLabels: Record<LaunchStep | "opening-folder", string> = {
+  "opening-folder": "Opening the folder for chats without a project",
   "creating-worktree": "Making the worktree",
   "starting-agent": "Starting the agent",
 };
@@ -67,7 +74,7 @@ const stepLabels: Record<LaunchStep, string> = {
 export function NewChatScreen({ projectId }: { projectId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const chatText = useChatText();
   const insets = useSafeAreaInsets();
@@ -77,6 +84,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   const projects = projection?.projects ?? [];
 
   const [chosenProject, setChosenProject] = useState(projectId);
+  const [withoutProject, setWithoutProject] = useState(false);
   const [chosenTarget, setTarget] = useState<Target>();
   const [typedBranch, setBranch] = useState<string>();
   const suffix = useMemo(branchSuffix, []);
@@ -85,26 +93,75 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   const { prefs, setPref } = usePrefs();
   const remembered = prefs.newChat;
   const [pickedPermission, setPermissionMode] = useState<PermissionMode>(remembered.permissionMode);
-  const [draft, setDraft] = useState("");
+  const draftKey = `start:${projectId ?? ""}`;
+  const [draft, setDraft] = useDraft(draftKey);
   const [focused, setFocused] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>();
   const [query, setQuery] = useState("");
   const [branches, setBranches] = useState<Record<string, BranchRead>>({});
-  const [step, setStep] = useState<LaunchStep>();
+  const [step, setStep] = useState<LaunchStep | "opening-folder">();
   const [error, setError] = useState<string>();
-  const drafts = usePhotoDrafts(setError);
+  const openMenu = (close: () => void, character: "@" | "/") => {
+    close();
+    menuRef.current?.(character);
+    // The keyboard cannot open under the sheet, so the box takes focus once that is gone.
+    setTimeout(() => setCaretAt((count) => count + 1), 250);
+  };
+  const menuRef = useRef<((character: "@" | "/") => void) | undefined>(undefined);
+  const drafts = usePhotoDrafts(setError, draftKey, (close) => (
+    <>
+      <SheetOption
+        icon="folder"
+        label="Project files and context"
+        description="Or type @ for files, # for chats and changes, $ for skills"
+        disabled={!project}
+        onPress={() => openMenu(close, "@")}
+      />
+      <SheetOption
+        icon="zap"
+        label="Saved prompts"
+        description="Or type / at the start of a message"
+        onPress={() => openMenu(close, "/")}
+      />
+    </>
+  ));
   const clipboardImage = useClipboardImage(focused);
   const waiting = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => waiting.current?.abort(), []);
 
   // The project list can arrive after the screen opens, so an unpicked project follows the first one.
-  const project = projects.find((candidate) => candidate.projectId === chosenProject) ?? projects[0];
+  const canScratch = snapshot.capabilities.scratch;
+  const noProject = canScratch && (withoutProject || projects.length === 0);
+  const project = noProject
+    ? undefined
+    : (projects.find((candidate) => candidate.projectId === chosenProject) ?? projects[0]);
   const worktrees = project && projection ? readyWorktrees(projection, project) : [];
   const checkout = project && projection ? checkoutWorktree(projection, project) : undefined;
   const noGit = project?.git === false;
   // Branches are read through a worktree the project already has; the checkout reads them best.
   const reader = checkout ?? worktrees[0];
   const read = project ? branches[project.projectId] : undefined;
+
+  const [caretAt, setCaretAt] = useState(0);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  useEffect(() => {
+    if (caretAt > 0) input.current?.focus();
+  }, [caretAt]);
+  const picksFrom =
+    chosenTarget?.kind === "existing" ? chosenTarget.worktreeId : (reader?.worktreeId as string | undefined);
+  const menu = useComposerMenu({
+    draftKey,
+    draft,
+    setDraft,
+    enabled: true,
+    worktreeId: picksFrom,
+    projectId: project?.projectId,
+    provider: picked?.provider ?? remembered.provider ?? providers[0]?.provider,
+  });
+  const { chips } = menu;
+  menuRef.current = menu.open;
+  /** Files and context belong to the project they were picked in. */
+  const dropPicks = () => changeChips(draftKey, (current) => current.filter((chip) => chip.kind === "skill"));
 
   const loadBranches = useCallback(async () => {
     if (!project || !reader || noGit) return;
@@ -124,7 +181,13 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   }, [link, project, reader, noGit]);
 
   const online = snapshot.state.kind === "online";
-  const pastedSecrets = usePastedSecrets({ draft, setDraft, projectId: project?.projectId, online });
+  // A pasted key is held back before the menu sees it. What passes goes on through the menu, which follows the caret.
+  const pastedSecrets = usePastedSecrets({
+    draft,
+    setDraft: menu.inputProps.onChangeText,
+    projectId: project?.projectId,
+    online,
+  });
   if (!projection) {
     return (
       <View style={[local.screen, { backgroundColor: palette.canvas }]}>
@@ -155,9 +218,8 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
         );
 
   // Without a pick, the chat works in the project folder when there is one, else on a new branch.
-  const target: Target = noGit
-    ? { kind: "checkout" }
-    : (chosenTarget ?? (checkout ? { kind: "checkout" } : { kind: "new" }));
+  const target: Target =
+    noGit || noProject ? { kind: "checkout" } : (chosenTarget ?? (checkout ? { kind: "checkout" } : { kind: "new" }));
   const defaultBranch = read?.kind === "loaded" ? read.result.defaultBranch : undefined;
   const newBranch = typedBranch ?? suggestedBranch(choice?.provider, () => suffix);
   const branchView = describeTarget(target, {
@@ -169,20 +231,22 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   });
 
   const starting = step !== undefined;
+  const canPick = projects.length + (canScratch ? 1 : 0) > 1;
   const hasPhotos = drafts.photos.length > 0;
-  const missing = !project
-    ? "Add a project on the desktop to start a chat."
-    : !providerEntry
-      ? "Install an agent on the desktop to start a chat."
-      : target.kind === "new" && !safeBranchName(newBranch)
-        ? "Name the new branch."
-        : undefined;
+  const missing =
+    !project && !noProject
+      ? "Add a project on the desktop to start a chat."
+      : !providerEntry
+        ? "Install an agent on the desktop to start a chat."
+        : target.kind === "new" && !safeBranchName(newBranch)
+          ? "Name the new branch."
+          : undefined;
   const canSend =
     online &&
     !starting &&
     !missing &&
     !pastedSecrets.holding &&
-    (draft.trim().length > 0 || hasPhotos) &&
+    hasMessage(draft, drafts.photos, chips) &&
     !drafts.attaching;
 
   const openBranches = () => {
@@ -192,8 +256,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   };
 
   const send = async () => {
-    if (!project || !providerEntry || !choice) return;
-    const text = draft.trim() || "Look at these photos.";
+    if (!(project || noProject) || !providerEntry || !choice) return;
     const placement: Placement =
       target.kind === "new"
         ? { kind: "new", branch: newBranch, base: defaultBranch }
@@ -205,9 +268,21 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
     const controller = new AbortController();
     waiting.current = controller;
     setError(undefined);
+    let place = project;
+    if (!place) {
+      setStep("opening-folder");
+      const answer = await link.ensureScratch();
+      place = "projectId" in answer ? await waitForProject(link, answer.projectId) : undefined;
+      if (controller.signal.aborted) return;
+      if (!place) {
+        setStep(undefined);
+        setError("error" in answer ? answer.error : "The desktop did not open the folder for this chat. Try again.");
+        return;
+      }
+    }
     const outcome = await launchAgent(
       link,
-      { project, placement, provider: providerEntry.provider, model: choice.model, permissionMode },
+      { project: place, placement, provider: providerEntry.provider, model: choice.model, permissionMode },
       newId,
       setStep,
       controller.signal,
@@ -219,23 +294,38 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
       setError(outcome.error);
       return;
     }
-    const sent = await sendCommand(
-      link,
-      {
-        type: "thread.queue",
-        threadId: outcome.threadId,
-        queueId: newId(),
-        text,
-        ...(choice.model ? { model: choice.model } : {}),
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-        ...(hasPhotos ? { attachments: attachmentUploads(drafts.photos) } : {}),
-      },
-      "The agent started, but the message did not reach it.",
-    );
+    const taken = takeDraft(draftKey);
+    const message = await composeMessage({
+      text: saidText(taken.text, taken.photos),
+      chips: taken.chips,
+      photos: taken.photos,
+      provider: providerEntry.provider,
+      knownSkills: menu.knownSkills(),
+    });
+    const uploads = attachmentUploads(taken.photos);
+    const sent = !message.ok
+      ? message
+      : await sendCommand(
+          link,
+          {
+            type: "thread.queue",
+            threadId: outcome.threadId,
+            queueId: newId(),
+            text: message.text,
+            ...(choice.model ? { model: choice.model } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+            ...(uploads.length > 0 ? { attachments: uploads } : {}),
+          },
+          "The message did not reach the desktop.",
+        );
     setStep(undefined);
     setPref("newChat", { provider: choice.provider, model: choice.model, permissionMode: pickedPermission });
+    if (!sent.ok) {
+      // This screen goes away now, so the chat that opens has the message in its box and says what went wrong.
+      returnDraft(outcome.threadId, taken);
+      leaveFailure(outcome.threadId, `The agent started, but your message was not sent. ${sent.error}`);
+    }
     navigation.replace({ name: "agent", threadId: outcome.threadId });
-    if (!sent.ok) setError(sent.error);
   };
 
   const close = () => setSheet(undefined);
@@ -250,7 +340,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
           <>
             <IconButton
               icon="folder"
-              label={`Project, ${project?.name ?? "none"}`}
+              label={`Project, ${project?.name ?? (noProject ? NO_PROJECT : "none")}`}
               variant="plain"
               disabled={projects.length === 0 || starting}
               onPress={() => setSheet("project")}
@@ -267,14 +357,16 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
       />
       <ConnectionBanner />
       <ScrollView contentContainerStyle={local.content} keyboardShouldPersistTaps="handled">
-        {project ? (
+        {project || noProject ? (
           <View style={local.intro}>
-            <Text style={[local.introTitle, { color: palette.text }]}>What should we build in</Text>
+            <Text style={[local.introTitle, { color: palette.text }]}>
+              {project ? "What should we build in" : "What do you need?"}
+            </Text>
             <Tappable
               accessibilityRole="button"
-              accessibilityLabel={`Project, ${project.name}`}
+              accessibilityLabel={`Project, ${project?.name ?? NO_PROJECT}`}
               accessibilityHint="Picks another project"
-              disabled={starting || projects.length < 2}
+              disabled={starting || !canPick}
               onPress={() => setSheet("project")}
               focusRadius={radius.round}
               style={({ pressed }) => [
@@ -286,13 +378,19 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
                 <Icon name="folder" size={16} color={palette.text} />
               </View>
               <Text style={[local.projectName, { color: palette.text }]} numberOfLines={1}>
-                {project.name}
+                {project?.name ?? NO_PROJECT}
               </Text>
-              {projects.length > 1 ? <Icon name="chevronDown" size={16} color={palette.muted} /> : null}
+              {canPick ? <Icon name="chevronDown" size={16} color={palette.muted} /> : null}
             </Tappable>
-            <Text style={[local.projectPath, { color: palette.dim }]} numberOfLines={1}>
-              {project.path}
-            </Text>
+            {project ? (
+              <Text style={[local.projectPath, { color: palette.dim }]} numberOfLines={1}>
+                {project.path}
+              </Text>
+            ) : (
+              <Text style={[local.noProject, { color: palette.muted }]}>
+                {`The agent works in a folder ZLI keeps on ${snapshot.pairing.desktopName}, away from your code.`}
+              </Text>
+            )}
           </View>
         ) : (
           <EmptyState
@@ -332,7 +430,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
             {noGit ? null : <Icon name="chevronRight" size={14} color={palette.dim} />}
           </Tappable>
         ) : null}
-        {missing && project && !starting ? (
+        {missing && (project || noProject) && !starting ? (
           <Text style={[local.status, local.statusText, { color: palette.muted }]}>{missing}</Text>
         ) : null}
         <View
@@ -343,13 +441,17 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
         >
           {pastedSecrets.notice}
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
+          <ChipStrip chips={chips} onRemove={menu.removeChip} />
+          {focused && !starting ? <ComposerMenu view={menu.menu} /> : null}
           <TextInput
+            ref={input}
             accessibilityLabel="First message"
             value={draft}
+            {...menu.inputProps}
             onChangeText={pastedSecrets.onChangeText}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            placeholder={hasPhotos ? "Say what to do with the photos" : "Describe the task"}
+            placeholder={hasPhotos ? "Say what to do with them" : "Describe the task"}
             placeholderTextColor={palette.dim}
             selectionColor={palette.accent}
             cursorColor={palette.accent}
@@ -360,10 +462,10 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
           <View style={local.footer}>
             <IconButton
               icon="plus"
-              label="Attach photos"
+              label="Add photos, files or context"
               variant="plain"
               busy={drafts.attaching}
-              disabled={!online || drafts.room === 0 || starting}
+              disabled={!online || starting}
               onPress={drafts.openSheet}
             />
             <View style={[local.rule, { backgroundColor: palette.borderStrong }]} />
@@ -394,6 +496,20 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
 
       <Sheet visible={sheet === "project"} title="Project" onClose={close}>
         <ScrollView style={{ maxHeight: height * 0.6 }}>
+          {canScratch ? (
+            <SheetOption
+              icon="message"
+              label={NO_PROJECT}
+              description="A question or a small task, away from your code"
+              checked={noProject}
+              onPress={() => {
+                setWithoutProject(true);
+                dropPicks();
+                setTarget(undefined);
+                close();
+              }}
+            />
+          ) : null}
           {projects.map((candidate) => (
             <SheetOption
               key={candidate.projectId}
@@ -402,6 +518,8 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
               description={candidate.path}
               checked={candidate.projectId === project?.projectId}
               onPress={() => {
+                setWithoutProject(false);
+                if (candidate.projectId !== project?.projectId) dropPicks();
                 setChosenProject(candidate.projectId);
                 setTarget(undefined);
                 close();
@@ -554,7 +672,7 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { flexGrow: 1, justifyContent: "center", padding: space.xl },
   intro: { alignItems: "center", gap: space.sm },
-  introTitle: { fontSize: 28, lineHeight: 34, fontWeight: "700", letterSpacing: -0.3, textAlign: "center" },
+  introTitle: { ...type.largeTitle, fontWeight: "600", letterSpacing: -0.3, textAlign: "center" },
   projectPill: {
     flexDirection: "row",
     alignItems: "center",
@@ -568,7 +686,8 @@ const local = StyleSheet.create({
   },
   projectTile: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
   projectName: { ...type.headline, fontWeight: "600", flexShrink: 1 },
-  projectPath: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, maxWidth: "100%" },
+  noProject: { ...type.meta, textAlign: "center" },
+  projectPath: { fontFamily: mono, ...type.micro, maxWidth: "100%" },
   where: {
     flexDirection: "row",
     alignItems: "center",
@@ -578,7 +697,7 @@ const local = StyleSheet.create({
     minHeight: TAP - 8,
     paddingHorizontal: space.sm,
   },
-  whereBranch: { fontFamily: mono, fontSize: 13, fontWeight: "500", flexShrink: 1 },
+  whereBranch: { fontFamily: mono, ...type.meta, flexShrink: 1 },
   whereNote: { ...type.caption, flexShrink: 1 },
   dock: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
   status: { paddingHorizontal: space.sm },

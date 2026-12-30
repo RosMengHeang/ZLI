@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { isLoopbackUrl, normalizeLoopbackUrl } from "../lib/previewTunnel.js";
 import { useNavigation } from "../navigation.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
@@ -42,7 +42,7 @@ export function BrowserScreen({
   initialUrl?: string;
 }) {
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const navigation = useNavigation();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
@@ -487,7 +487,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: space.sm,
     fontFamily: mono,
-    fontSize: 13,
+    fontSize: type.meta.fontSize,
   },
   localBanner: {
     flexDirection: "row",
@@ -513,6 +513,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: space.sm,
-    fontSize: 14,
+    fontSize: type.footnote.fontSize,
   },
 });

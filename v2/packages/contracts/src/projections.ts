@@ -30,6 +30,7 @@ import {
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalProjection } from "./terminal.js";
+import { Follow, Managed, mutedAs } from "./watch.js";
 
 export const EnvironmentCapabilities = z.object({
   worktrees: z.boolean().optional(),
@@ -161,6 +162,8 @@ export const RuntimeProjection = z.object({
   buddyMessages: z.array(BuddyMessage).optional(),
   goals: z.array(GoalProjection).optional(),
   buddyGroups: z.array(BuddyGroup).optional(),
+  follows: z.array(Follow).optional(),
+  managed: z.array(Managed).optional(),
 });
 export type RuntimeProjection = z.infer<typeof RuntimeProjection>;
 
@@ -237,8 +240,20 @@ export function removeSession(
   const removedRequests = new Set(
     requests.filter((request) => threads.has(request.threadId)).map((request) => `thread-request:${request.requestId}`),
   );
+  const settings = projection.buddySettings;
+  const watch = settings?.watch;
+  const deleted = new Set(projection.threads.filter((thread) => threads.has(thread.threadId)).map(mutedAs));
   return {
     ...dropHuddleMembers(projection, [...terminalIds, ...threadIds]),
+    ...(projection.managed ? { managed: projection.managed.filter(({ chat }) => !deleted.has(chat)) } : {}),
+    ...(settings && watch
+      ? {
+          buddySettings: {
+            ...settings,
+            watch: { ...watch, muted: watch.muted.filter((chatId) => !deleted.has(chatId)) },
+          },
+        }
+      : {}),
     terminals: projection.terminals
       .filter((terminal) => !terminals.has(terminal.terminalId))
       .map((terminal) => keepLink(terminal.terminalId, terminal)),
@@ -353,12 +368,16 @@ export function upsertThreadActivity(
   };
   if (!previous) return trimThread([...activities, stamped], activity.threadId, MAX_ACTIVITIES_PER_THREAD);
   const { completedAt: _previousCompletedAt, ...kept } = previous;
+  const movedTurn = activity.turnId !== undefined && activity.turnId !== previous.turnId;
   const merged: ThreadActivityProjection = {
     ...(activity.status === "running" ? kept : previous),
     ...stamped,
     ...(activity.files || previous.files ? { files: activity.files ?? previous.files } : {}),
-    // A call keeps its place in the reply when later updates report it again.
-    ...(previous.textOffset !== undefined ? { textOffset: previous.textOffset } : {}),
+    // A call keeps its place when later updates report it again. The place counts characters in one turn's reply,
+    // so a call reported under another turn, as after a restart, takes its place there instead.
+    ...(previous.textOffset === undefined
+      ? {}
+      : { textOffset: movedTurn ? (activity.textOffset ?? 0) : previous.textOffset }),
   };
   return replaceAt(activities, index, merged);
 }

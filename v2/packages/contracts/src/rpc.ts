@@ -53,10 +53,11 @@ import {
   ThreadMessageProjection,
   ThreadProjection,
   ThreadRequestProjection,
+  ThreadSuggestion,
   ThreadVisual,
+  ThreadVisualReadCommand,
   TurnUsage,
   UsageLimitStop,
-  ThreadSuggestion,
 } from "./provider.js";
 import { PullRequestCommand } from "./pullRequest.js";
 import { ReviewProjection } from "./review.js";
@@ -178,6 +179,10 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     permissionMode: PermissionMode.optional(),
     /** Nobody answers the agent's prompts as they come: it must not stop to ask. See ThreadProjection. */
     unattended: z.literal(true).optional(),
+    /** The buddy whose own conversation this is. See ThreadProjection. */
+    buddyChat: z.string().min(1).max(200).optional(),
+    /** A chat for the Primary's judgment. See ThreadProjection. */
+    judging: z.union([z.literal(true), z.literal("manage")]).optional(),
     model: z.string().min(1).max(200).optional(),
     /** A name for the agent. Rejected when another agent in the project has it. */
     name: AgentName.optional(),
@@ -268,6 +273,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     providerTurnId: z.string().min(1).max(200).optional(),
     capabilities: ProviderCapabilities.optional(),
     errorMessage: z.string().min(1).optional(),
+    /** With "stopped": the agent died in the middle of a turn, and nobody asked it to end. */
+    crashed: z.literal(true).optional(),
     usageLimit: UsageLimitStop.optional(),
   }),
   /** Whether a chat stopped at the usage limit carries on by itself once the limit resets. */
@@ -419,6 +426,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     activityId: z.string().min(1).max(200),
   }),
   ThreadAttachmentReadCommand,
+  ThreadVisualReadCommand,
   ...FileCommand.options,
   ...PullRequestCommand.options,
   ...GitChangesCommand.options,
@@ -511,6 +519,8 @@ export const ClientWireMessage = z.discriminatedUnion("type", [
     afterSequence: z.number().int().nonnegative(),
     /** The client reads quiet chats' steps with `thread.steps`, so its projections leave them out. */
     parkedSteps: z.literal(true).optional(),
+    /** Steps it already has stay when their chat goes quiet. A projection without them would cost a slow link more. */
+    keepsSteps: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("projection.get") }),
   z.object({

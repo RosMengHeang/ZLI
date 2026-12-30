@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent, savedPermission } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
@@ -16,11 +19,13 @@ import {
   type BrowserToolConfig,
   bindAgentCaller,
   codexServerConfig,
+  type McpServerContext,
   type McpServerSource,
   type McpServerSpec,
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
 import { FileService } from "../files/FileService.js";
+import { liftAppsHeader } from "../mcp/ConnectedApps.js";
 import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
 import { agentFolderTrust } from "../terminal/agentTrust.js";
@@ -33,6 +38,7 @@ import {
 import { ClaudeCodeProviderAdapter } from "./ClaudeCodeProviderAdapter.js";
 import { CodexProviderAdapter } from "./CodexProviderAdapter.js";
 import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
+import { bareCodexConfig } from "./codexBare.js";
 import { DroidProviderAdapter } from "./DroidProviderAdapter.js";
 import {
   type CliProbe,
@@ -244,9 +250,9 @@ export function createDynamicAcpAdapter(
   agent: SavedAcpAgent,
   options: ProviderRegistryOptions = {},
 ): AcpProviderAdapter {
-  const addedServers = async (worktreeId: string | undefined): Promise<readonly McpServerSpec[]> => {
+  const addedServers = async (context: McpServerContext): Promise<readonly McpServerSpec[]> => {
     try {
-      return (await options.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
+      return (await options.mcpServers?.(context)) ?? [];
     } catch {
       return [];
     }
@@ -271,7 +277,7 @@ export function createDynamicAcpAdapter(
     ...(agent.env ? { extraEnv: agent.env } : {}),
     ...(options.privateDir ? { privateDir: options.privateDir } : {}),
     ...(options.browserTool ? { browserTool: options.browserTool } : {}),
-    ...(options.mcpServers ? { mcpServers: (context) => addedServers(context.worktreeId) } : {}),
+    ...(options.mcpServers ? { mcpServers: addedServers } : {}),
     ...(options.metroEnv ? { metroEnv } : {}),
   });
 }
@@ -284,9 +290,9 @@ export function createProviderRegistry(
   const browserTool = options.browserTool;
   const writeMcpConfig = options.writeMcpConfig ?? writeAgentMcpConfig;
   const mcpConfigDir = browserTool?.mcpConfigDir ?? options.mcpConfigDir;
-  const addedServers = async (worktreeId: string | undefined): Promise<readonly McpServerSpec[]> => {
+  const addedServers = async (context: McpServerContext): Promise<readonly McpServerSpec[]> => {
     try {
-      return (await options.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
+      return (await options.mcpServers?.(context)) ?? [];
     } catch {
       return [];
     }
@@ -295,7 +301,8 @@ export function createProviderRegistry(
     worktreeId && threadId ? browserTool?.callerProof?.(worktreeId, threadId) : undefined;
   const allServers = async (worktreeId: string | undefined, cwd: string, proof?: string) => [
     ...(browserTool ? bindAgentCaller(await agentZliMcpServerSpecs(browserTool, worktreeId, cwd), proof) : []),
-    ...(await addedServers(worktreeId)),
+    // Every caller below passes headers over a pipe or in memory, or swaps them for environment references.
+    ...(await addedServers({ ...(worktreeId ? { worktreeId } : {}), appsDirect: true })),
   ];
   // Claude Code, Codex, and Droid take folder trust only from their settings files, so nothing is added to the launch.
   const trustFolder = async (
@@ -321,8 +328,11 @@ export function createProviderRegistry(
     const proof = proofFor(worktreeId, threadId);
     // Agents sharing a config file resolve their own credential in the launching process.
     const servers = liftSecretEnv(await allServers(worktreeId, cwd, proof ? `\${ZLI_AGENT_PROOF}` : undefined));
-    if (proof) servers.env.ZLI_AGENT_PROOF = proof;
-    return servers;
+    const apps = liftAppsHeader(servers.specs);
+    return {
+      specs: apps.specs,
+      env: { ...servers.env, ...apps.env, ...(proof ? { ZLI_AGENT_PROOF: proof } : {}) },
+    };
   };
   const projectServers = async (
     provider: "cursor-agent" | "droid",
@@ -395,6 +405,11 @@ export function createProviderRegistry(
           ...browserEnv(undefined, account),
         }),
       threadConfig: async (input) => {
+        if (input.judging)
+          return bareCodexConfig(
+            input.account?.env.CODEX_HOME ?? env.CODEX_HOME?.trim() ?? join(homedir(), ".codex"),
+            input.cwd,
+          );
         await trustFolder("codex", input);
         const servers = await codexThreadOverrides(input.worktreeId, input.cwd, input.threadId);
         if (!input.unattended) return servers;
@@ -404,6 +419,14 @@ export function createProviderRegistry(
     }),
     new ClaudeCodeProviderAdapter({
       createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, title, ...input }) => {
+        if (input.judging)
+          return ClaudeCodeClient.start({
+            ...input,
+            command: await resolveClaudeCommand(),
+            ...(account ? { env: { ...account.env } } : {}),
+            ...(title ? { name: title } : {}),
+            ...(options.privateDir ? { privateDir: options.privateDir } : {}),
+          });
         await trustFolder("claude-code", { cwd: input.cwd, account, trustedProjectPath });
         const autoCompactTokens = options.claudeAutoCompactTokens?.();
         // Claude's config file sits in ZLI's own folder, so the tool host's token stays out of the project.
@@ -471,7 +494,7 @@ export function createProviderRegistry(
           approveTool: isBuddyToolCall,
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
           ...(browserTool ? { browserTool } : {}),
-          ...(options.mcpServers ? { mcpServers: (context) => addedServers(context.worktreeId) } : {}),
+          ...(options.mcpServers ? { mcpServers: addedServers } : {}),
           ...(options.metroEnv ? { metroEnv } : {}),
         }),
     ),

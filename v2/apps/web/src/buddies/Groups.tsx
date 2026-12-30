@@ -9,21 +9,20 @@ import {
   type TaskProjection,
   workProjects,
 } from "@zli-v2/contracts";
-import { type CSSProperties, type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
-import { Button, IconButton } from "../ui/Button.js";
+import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
-import { Segmented } from "../ui/Segmented.js";
-import { buddyStatus, buddyStyle, statusMood } from "./BuddiesPane.js";
+import { buddyStyle } from "./BuddiesPane.js";
 import { GroupChat, groupChatWaiting, groupWork } from "./GroupChat.js";
-import { GroupSettings } from "./GroupSettings.js";
-import { teamPageId, teamStatus } from "./TeamView.js";
+import { GroupMark } from "./GroupMark.js";
+import { GroupPanel } from "./GroupPanel.js";
 import { type Run, useRun } from "./useRun.js";
 import "./groups.css";
 
@@ -50,92 +49,6 @@ export function groupStatus(projection: RuntimeProjection, group: BuddyGroup): G
   if (working > 0) return { label: working === 1 ? "Working" : `${working} working`, tone: "is-working" };
   if (groupChatWaiting(projection, group).length > 0) return { label: "Answering", tone: "is-working" };
   return { label: "Idle", tone: "" };
-}
-
-/** Faces a mark has room for; one more member than that and the last place counts the rest. */
-const PLACES = 4;
-/** A count needs a place this wide to read; in a smaller one a plain "+" says there are more. */
-const COUNT_PLACE = 13;
-
-/**
- * A group, drawn as one square tile with its members standing in it: one in the middle, two corner to corner, three
- * as a pyramid, four in a square, and past that three faces and "+N". The square never changes with the count, no
- * face covers another, and each face keeps its own mood.
- */
-export function GroupMark({
-  members,
-  projection,
-  size = 42,
-}: {
-  members: readonly BuddyProjection[];
-  /** Given, each face moves with what that member is doing. */
-  projection?: RuntimeProjection;
-  size?: number;
-}) {
-  // Whole pixels, so the pixel bodies stay sharp. What rounding leaves over goes to the gap.
-  const edge = Math.max(1, Math.floor(size * 0.08));
-  const inner = size - 2 * edge;
-  const place = Math.floor((inner - Math.max(1, Math.round(size * 0.05))) / 2);
-  const shown = members.length > PLACES ? members.slice(0, PLACES - 1) : members;
-  const more = members.length - shown.length;
-  // Alone, a face takes the middle. Two stand corner to corner, where round corners leave each a little more room.
-  const face =
-    members.length === 1
-      ? 2 * Math.round(size * 0.36)
-      : members.length === 2
-        ? Math.max(place, Math.floor(inner * 0.53))
-        : place;
-  return (
-    <span
-      className={`group-mark is-${Math.min(members.length, PLACES)}`}
-      style={
-        {
-          "--mark": `${size}px`,
-          "--place": `${place}px`,
-          "--gap": `${inner - 2 * place}px`,
-          "--dot": `${Math.min(8, Math.max(4, Math.round(face * 0.3)))}px`,
-        } as CSSProperties
-      }
-      aria-hidden="true"
-    >
-      {shown.map((buddy) => (
-        <BuddyAvatar
-          key={buddy.buddyId}
-          buddy={buddy.color}
-          look={lookOf(buddy)}
-          image={buddy.image}
-          size={face}
-          mood={projection ? statusMood(buddyStatus(buddy, projection)) : "idle"}
-        />
-      ))}
-      {members.length === 0 ? <VacantBuddy size={12 * Math.max(1, Math.round(size / 21))} /> : null}
-      {more > 0 ? (
-        <span className="group-mark-more" style={{ fontSize: place >= COUNT_PLACE ? place * 0.62 : place * 1.4 }}>
-          {place >= COUNT_PLACE ? `+${more}` : "+"}
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
-/** The outline of a buddy with nobody in it, for a group with no members. Drawn on 12 pixels, so sizes go by 12. */
-function VacantBuddy({ size }: { size: number }) {
-  return (
-    <svg
-      className="group-mark-vacant"
-      viewBox="0 0 12 12"
-      width={size}
-      height={size}
-      shapeRendering="crispEdges"
-      aria-hidden="true"
-    >
-      <path
-        fill="currentColor"
-        fillRule="evenodd"
-        d="M1 0h2v1h1v1h4V1h1V0h2v3h1v7h-1v1h-1v1H2v-1H1v-1H0V3h1zM2 1v2H1v7h1v1h8v-1h1V3h-1V1H9v1H8v1H4V2H3V1z"
-      />
-    </svg>
-  );
 }
 
 /** "Builder, Tester and 2 more", for a group's row. */
@@ -322,17 +235,10 @@ export function GroupDialog({
   );
 }
 
-type GroupTab = "work" | "members" | "settings";
-const GROUP_TABS: readonly { value: GroupTab; label: string }[] = [
-  { value: "work", label: "Work" },
-  { value: "members", label: "Members" },
-  { value: "settings", label: "Settings" },
-];
-
 /** Below this width the details would cover the chat, so they start folded. */
 const NARROW_VIEW = 700;
 
-/** A group: its chat, with its work and members beside it. */
+/** A group: its chat, with what each member is doing beside it. */
 export function GroupPage({
   projection,
   group,
@@ -349,7 +255,6 @@ export function GroupPage({
   onSelect(pageId: string | undefined): void;
 }) {
   const [info, setInfo] = useState(true);
-  const [tab, setTab] = useState<GroupTab>("work");
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -371,10 +276,25 @@ export function GroupPage({
   }, []);
   const members = groupMembers(projection, group);
   const status = groupStatus(projection, group);
-  const work = groupWork(projection, group.groupId);
-  const live = work.filter((entry) => entry.status === "working" || entry.status === "needs_you");
-  const ended = work.filter((entry) => entry.status === "done" || entry.status === "stopped");
-  const project = projection.projects.find((entry) => entry.projectId === group.projectId);
+  const show = (taskId: string | undefined) => {
+    const view = viewRef.current;
+    if (!view) return;
+    // Over the chat, the details would hide what they point at.
+    if (view.clientWidth > 0 && view.clientWidth < NARROW_VIEW) setInfo(false);
+    const card = [...view.querySelectorAll<HTMLElement>("[data-task]")].find((entry) => entry.dataset.task === taskId);
+    const calm =
+      typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior = calm ? "auto" : "smooth";
+    if (!card) {
+      view.querySelector(".buddy-chat-end")?.scrollIntoView({ block: "end", behavior });
+      return;
+    }
+    card.scrollIntoView({ block: "center", behavior });
+    card.classList.remove("is-shown");
+    // Read, so the same card lights up again on a second click.
+    void card.offsetWidth;
+    card.classList.add("is-shown");
+  };
   const remove = async () => {
     setBusy(true);
     const ok = await run({ type: "buddies.group.remove", groupId: group.groupId });
@@ -393,7 +313,7 @@ export function GroupPage({
             title={info ? "Hide details" : "Show details"}
             onClick={() => setInfo((open) => !open)}
           >
-            <GroupMark members={members} projection={projection} size={64} />
+            <GroupMark members={members} leadId={group.leadId} projection={projection} size={64} />
             <span className="buddy-view-chip">
               <h2 className="buddy-view-name">{group.name}</h2>
               {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
@@ -410,102 +330,17 @@ export function GroupPage({
         inert={!info}
       >
         <div className="buddy-view-info-inner">
-          <div className="buddy-info-hero group-info-hero">
-            <IconButton
-              className="buddy-info-close"
-              label="Hide details"
-              icon="x"
-              size="sm"
-              onClick={() => setInfo(false)}
-            />
-            <GroupMark members={members} size={72} />
-            <h3 className="group-info-name">{group.name}</h3>
-            <span className="buddy-info-pills">
-              <span className="buddy-info-pill" title="Project">
-                <Icon name="folder" size={12} /> {project?.name ?? "Asks each time"}
-              </span>
-              <span className="buddy-info-pill" title="Members">
-                <Icon name="users" size={12} /> {members.length} {members.length === 1 ? "member" : "members"}
-              </span>
-            </span>
-          </div>
-          <Segmented<GroupTab>
-            className="buddy-tabs"
-            label="Details"
-            value={tab}
-            options={GROUP_TABS}
-            onChange={setTab}
+          <GroupPanel
+            projection={projection}
+            group={group}
+            members={members}
+            run={run}
+            onSelect={onSelect}
+            onShow={show}
+            onEdit={() => setEditing(true)}
+            onDelete={() => setRemoving(true)}
+            onClose={() => setInfo(false)}
           />
-          {tab === "work" ? (
-            <section className="group-info-section" aria-label="Work">
-              {work.length === 0 ? (
-                <p className="group-info-empty">
-                  Nothing yet. Ask the group for something bigger than one job and the lead plans it here.
-                </p>
-              ) : null}
-              {live.length > 0 ? <h4 className="buddy-label">Going now</h4> : null}
-              {live.map((entry) => (
-                <button
-                  key={entry.goalId}
-                  type="button"
-                  className={`group-work-card is-${entry.status}`}
-                  onClick={() => onSelect(teamPageId(entry.goalId))}
-                >
-                  <span className="group-work-text">
-                    <span className="group-work-title">{entry.text}</span>
-                    <span className="group-work-line">{teamStatus(entry)}</span>
-                  </span>
-                  <Icon name="chevronRight" size={14} className="group-work-go" />
-                </button>
-              ))}
-              {ended.length > 0 ? <h4 className="buddy-label">Finished</h4> : null}
-              {ended.slice(0, 8).map((entry) => (
-                <button
-                  key={entry.goalId}
-                  type="button"
-                  className={`group-work-card is-${entry.status}`}
-                  onClick={() => onSelect(teamPageId(entry.goalId))}
-                >
-                  <span className="group-work-text">
-                    <span className="group-work-title">{entry.text}</span>
-                    <span className="group-work-line">{teamStatus(entry)}</span>
-                  </span>
-                  <Icon name="chevronRight" size={14} className="group-work-go" />
-                </button>
-              ))}
-            </section>
-          ) : tab === "settings" ? (
-            <GroupSettings projection={projection} group={group} run={run} />
-          ) : (
-            <section className="group-info-section" aria-label="Members">
-              <ul className="group-members">
-                {members.map((buddy) => (
-                  <li key={buddy.buddyId}>
-                    <button
-                      type="button"
-                      className="group-member"
-                      style={buddyStyle(buddy)}
-                      onClick={() => onSelect(buddy.buddyId)}
-                    >
-                      <span className="group-pick-tile">
-                        <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={22} />
-                      </span>
-                      <span className="group-pick-name">{buddy.name}</span>
-                      {buddy.buddyId === group.leadId ? <span className="zli-pill">Lead</span> : null}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <div className="group-info-actions">
-                <Button size="sm" icon="pencil" onClick={() => setEditing(true)}>
-                  Edit group
-                </Button>
-                <Button size="sm" variant="ghost" icon="trash" onClick={() => setRemoving(true)}>
-                  Delete group
-                </Button>
-              </div>
-            </section>
-          )}
         </div>
       </aside>
       {editing ? (

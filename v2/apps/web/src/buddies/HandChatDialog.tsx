@@ -44,6 +44,15 @@ export function HandChatDialog({
     event.preventDefault();
     if (!to) return;
     setBusy(true);
+    // The Primary runs a chat itself until it is done. A terminal has no chat to run, so it is told about that one.
+    const primary = buddies.find((buddy) => buddy.buddyId === to && buddy.role === "primary");
+    if (primary && projection.threads.some((thread) => thread.threadId === chat.id)) {
+      const goal = note.trim();
+      const given = await run({ type: "buddies.manage.set", threadId: chat.id, ...(goal ? { goal } : {}) });
+      setBusy(false);
+      if (given) onSent(to);
+      return;
+    }
     const text = handChatText(chat, note);
     const group = groups.find((entry) => groupPageId(entry.groupId) === to);
     const ok = group

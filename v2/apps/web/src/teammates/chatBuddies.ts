@@ -1,5 +1,4 @@
-import { useSyncExternalStore } from "react";
-
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { BUDDY_COLOR_NAMES, type Buddy, parseBuddy } from "./buddies.js";
 
 /**
@@ -98,7 +97,7 @@ function subscribe(listener: () => void): () => void {
 
 /** The chat's buddy: the one it was given, or its hashed one until then. */
 export function useChatBuddy(chatId: string): Buddy {
-  const stored = useSyncExternalStore(
+  const stored = useExternalStore(
     subscribe,
     () => read()[chatId],
     () => undefined,

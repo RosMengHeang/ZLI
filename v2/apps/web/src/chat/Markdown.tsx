@@ -202,8 +202,9 @@ export function parseMarkdown(source: string): Block[] {
   return blocks;
 }
 
+// Bold and italic must read each character only one way, or an unclosed `**` freezes the window.
 const INLINE =
-  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]+|\*(?!\*)|`)+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n]+)+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)|(<video\s(?:[^<>\n]*?\s)?src=(?:"[^"<>\n]+"|'[^'<>\n]+')[^<>\n]*>(?:[^<\n]*<\/video>)?)/gu;
+  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]|\*(?!\*)|`(?![^`\n]+`))+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n])+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)|(<video\s(?:[^<>\n]*?\s)?src=(?:"[^"<>\n]+"|'[^'<>\n]+')[^<>\n]*>(?:[^<\n]*<\/video>)?)/gu;
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[a-z0-9+/=]+$/iu;
 const WEB_URL = /^https?:\/\/[^\s]+$/iu;
 
@@ -523,7 +524,7 @@ function settledEnd(text: string, from: number): number {
     if (fence) {
       if (closesFence(line, fence)) fence = undefined;
     } else {
-      if (blank && /^\S/u.test(line) && !ITEM.test(line)) end = start;
+      if (blank && startsBlock(line)) end = start;
       fence = openFence(line)?.marker;
       // Inside a table this line would be a row, not a fence.
       if (fence && line.includes("|")) return end;
@@ -533,13 +534,20 @@ function settledEnd(text: string, from: number): number {
   }
 }
 
+/** Whether a line after a blank one starts a block of its own, rather than going on with the list above. */
+function startsBlock(line: string): boolean {
+  return /^\S/u.test(line) && !ITEM.test(line);
+}
+
 /**
  * The blocks of a reply that may still be growing. The complete ones are read once and stay the same objects, so
  * a streamed word reads and draws only the block it lands in.
  */
 export function parseGrowing(source: string, known: SettledMarkdown): { blocks: Block[]; settled: SettledMarkdown } {
   const text = source.includes("\r") ? source.replace(/\r\n?/gu, "\n") : source;
-  let settled = text.startsWith(known.text) ? known : NOTHING_SETTLED;
+  // An edited reply can go on differently after the complete blocks, and a new item there belongs to their last list.
+  const goesOn = text.startsWith(known.text) && startsBlock(text.slice(known.text.length).split("\n", 1)[0] ?? "");
+  let settled = goesOn ? known : NOTHING_SETTLED;
   const from = settled.text.length;
   const end = settledEnd(text, from);
   if (end > from) {

@@ -76,6 +76,11 @@ export function videoMimeType(path: string): string | undefined {
   return extension ? VIDEO_MIME_TYPES.get(extension.toLowerCase()) : undefined;
 }
 
+/** How much of a video one files.readVideo answer carries. Small, so a phone stays responsive as it decrypts them. */
+export const VIDEO_CHUNK_BYTES = 384 * 1024;
+/** Videos past this size stay on the desktop: a phone keeps the whole file to play it. */
+export const MAX_PHONE_VIDEO_BYTES = 200 * 1024 * 1024;
+
 /** Where the desktop app streams videos from, so the player can seek without the whole file in memory. */
 export const VIDEO_URL = "zli-v2://media/video";
 
@@ -88,7 +93,8 @@ export const MAX_SEARCH_RESULTS = 2_000;
 
 /** Handled directly by the runtime server; none of these reach the event log. */
 export const FileCommand = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("files.list"), worktreeId: WorktreeId }),
+  /** `known`: the version of the list the asker still holds, so an unchanged one is not sent again. */
+  z.object({ type: z.literal("files.list"), worktreeId: WorktreeId, known: z.string().max(64).optional() }),
   z.object({ type: z.literal("files.read"), worktreeId: WorktreeId, path: WorktreeFilePath }),
   /** The bytes of an image or PDF, for previews. */
   z.object({ type: z.literal("files.readData"), worktreeId: WorktreeId, path: WorktreeFilePath }),
@@ -104,6 +110,20 @@ export const FileCommand = z.discriminatedUnion("type", [
       .min(1)
       .max(4_000)
       .refine((value) => !value.includes("\0"), "Path must not contain NUL."),
+  }),
+  /**
+   * One part of a video an agent showed, by relative or absolute path, for a client that cannot open VIDEO_URL. Reads
+   * only video files, from the same folders as files.readImage.
+   */
+  z.object({
+    type: z.literal("files.readVideo"),
+    worktreeId: WorktreeId,
+    path: z
+      .string()
+      .min(1)
+      .max(4_000)
+      .refine((value) => !value.includes("\0"), "Path must not contain NUL."),
+    offset: z.number().int().nonnegative(),
   }),
   /** The file's uncommitted changes against HEAD, as a unified diff. */
   z.object({ type: z.literal("files.diff"), worktreeId: WorktreeId, path: WorktreeFilePath }),
@@ -134,6 +154,7 @@ export const FILE_COMMAND_TYPES = [
   "files.read",
   "files.readData",
   "files.readImage",
+  "files.readVideo",
   "files.diff",
   "files.write",
   "files.search",
@@ -157,6 +178,10 @@ export type FileListEntry = z.infer<typeof FileListEntry>;
 export const FileListResult = z.object({
   files: z.array(FileListEntry),
   truncated: z.boolean(),
+  /** Names this exact list. Absent from hosts older than it. */
+  version: z.string().max(64).optional(),
+  /** The list is still the `known` one, and `files` is left empty. */
+  unchanged: z.literal(true).optional(),
 });
 export type FileListResult = z.infer<typeof FileListResult>;
 
@@ -182,6 +207,18 @@ export const FileDataResult = z.object({
   dataBase64: z.string(),
 });
 export type FileDataResult = z.infer<typeof FileDataResult>;
+
+export const VideoChunkResult = z.object({
+  mimeType: z.string(),
+  /** The whole file's size. */
+  size: z.number().int().nonnegative(),
+  /** Changes when the file does, so parts of two recordings are never put together. */
+  version: z.string(),
+  offset: z.number().int().nonnegative(),
+  /** At most VIDEO_CHUNK_BYTES, and empty at the end of the file. */
+  dataBase64: z.string(),
+});
+export type VideoChunkResult = z.infer<typeof VideoChunkResult>;
 
 export const MAX_FILE_DIFF_CHARS = 200_000;
 

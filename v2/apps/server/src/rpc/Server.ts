@@ -68,19 +68,21 @@ import {
   type SkillCommand,
   TerminalId,
   type TerminalReadResult,
+  type ThreadVisualData,
   USAGE_COMMAND_TYPES,
   type UsageCommand,
   type UsageRange,
   type UsageReport,
   type UsageSettings,
   type UseResetResult,
+  VideoChunkResult,
 } from "@zli-v2/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
 import { parkableThreads } from "../db/StepParking.js";
 import { AgentServers } from "../devservers/agentServers.js";
-import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
+import { BackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
 import { ForgeService } from "../forges/ForgeService.js";
@@ -235,6 +237,7 @@ export class RpcServer {
   private readonly attachmentsDir: string | undefined;
   private readonly pullRequestService: PullRequestService;
   private readonly agentServers = new AgentServers();
+  private readonly backgroundCommands = new BackgroundCommands();
   private readonly gitChangesService: GitChangesService;
   private readonly issues: IssueSources;
   private readonly forges: ForgeService;
@@ -268,6 +271,7 @@ export class RpcServer {
   private readonly pendingClients = new Set<WebSocket>();
   /** Clients that read quiet chats' steps when they need them, with the chats whose steps each was not sent. */
   private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
+  private readonly keepsStepsClients = new WeakSet<WebSocket>();
   /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
   private readonly sentProviders = new WeakMap<WebSocket, string>();
   /** Terminals whose snapshot is still in the client's socket. */
@@ -389,7 +393,7 @@ export class RpcServer {
   async sendParkedSteps(): Promise<void> {
     const { parkedThreads } = await this.engine.projectionAndParked();
     for (const client of this.clients) {
-      const without = this.parkedStepsClients.get(client);
+      const without = this.keepsStepsClients.has(client) ? undefined : this.parkedStepsClients.get(client);
       if (without && parkedThreads.some((threadId) => !without.has(threadId)))
         void this.sendProjection(client, this.lastProviders).catch(() => undefined);
     }
@@ -1166,13 +1170,15 @@ export class RpcServer {
   private async runFileCommand(root: string, command: FileCommand): Promise<unknown> {
     switch (command.type) {
       case "files.list":
-        return FileListResult.parse(await this.fileService.list(root));
+        return FileListResult.parse(await this.fileService.listSince(root, command.known));
       case "files.read":
         return FileReadResult.parse(await this.fileService.read(root, command.path));
       case "files.readData":
         return FileDataResult.parse(await this.fileService.readData(root, command.path));
       case "files.readImage":
         return FileDataResult.parse(await this.fileService.readImage(root, command.path));
+      case "files.readVideo":
+        return VideoChunkResult.parse(await this.fileService.readVideo(root, command.path, command.offset));
       case "files.diff":
         return FileDiffResult.parse(await this.fileService.diff(root, command.path));
       case "files.write":
@@ -1225,6 +1231,27 @@ export class RpcServer {
     return true;
   }
 
+  /** The page an agent showed, for a phone, whose copy of the message leaves it out. */
+  private async handleVisualRead(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.visual.read") return false;
+    const visual = (await this.engine.projection()).messages?.find(
+      (message) => message.threadId === command.threadId && message.messageId === command.messageId,
+    )?.visual;
+    const { commandId } = request;
+    if (visual?.kind === "html") {
+      const result: ThreadVisualData = { html: visual.html };
+      send(client, { type: "response", response: { commandId, accepted: true, result } });
+      return true;
+    }
+    const message = "That page is not part of the conversation.";
+    send(client, {
+      type: "response",
+      response: { commandId, accepted: false, error: { code: "invalid_request", message, retryable: false } },
+    });
+    return true;
+  }
+
   /**
    * The local servers chat agents started themselves, read from their steps and a port check, and the
    * commands they left running in the background, found among ZLI's own processes.
@@ -1247,7 +1274,7 @@ export class RpcServer {
       const [servers, background] = await Promise.all([
         // Without the ports or processes, ZLI cannot tell the chat's servers from other programs, so it names none.
         this.agentServers.find(projection, command.threadIds).catch(() => []),
-        findBackgroundCommands(projection, command.threadIds).catch(() => []),
+        this.backgroundCommands.find(projection, command.threadIds).catch(() => []),
       ]);
       send(client, {
         type: "response",
@@ -1589,6 +1616,7 @@ export class RpcServer {
         if (await this.handleAgentServers(client, message.data.request)) return;
         if (await this.handleFileCommand(client, message.data.request)) return;
         if (await this.handleAttachmentRead(client, message.data.request)) return;
+        if (await this.handleVisualRead(client, message.data.request)) return;
         if (await this.handlePullRequestCommand(client, message.data.request)) return;
         if (await this.handleGitChangesCommand(client, message.data.request)) return;
         if (await this.handleIssueCommand(client, message.data.request)) return;
@@ -1690,6 +1718,8 @@ export class RpcServer {
       case "subscribe": {
         if (message.data.parkedSteps) this.parkedStepsClients.set(client, new Set());
         else this.parkedStepsClients.delete(client);
+        if (message.data.keepsSteps) this.keepsStepsClients.add(client);
+        else this.keepsStepsClients.delete(client);
         const unsubscribe = this.engine.subscribe((envelope) => {
           // The client folds this step in, so it holds some of the chat's steps from here on.
           if (envelope.event.type === "thread.activity.updated")
@@ -1934,7 +1964,10 @@ function fileErrorMessage(command: FileCommand, error: unknown): string {
   const action =
     command.type === "files.write"
       ? "save"
-      : command.type === "files.read" || command.type === "files.readData" || command.type === "files.readImage"
+      : command.type === "files.read" ||
+          command.type === "files.readData" ||
+          command.type === "files.readImage" ||
+          command.type === "files.readVideo"
         ? "open"
         : command.type === "files.diff"
           ? "read the diff of"

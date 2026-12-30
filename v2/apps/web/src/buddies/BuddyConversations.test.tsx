@@ -202,6 +202,27 @@ describe("a buddy's conversations", () => {
     expect(groupChatLines(projection, "g2")).toEqual([]);
   });
 
+  it("keeps a group's lines out of the buddy's own chat once the group or its question is gone", async () => {
+    const answer = said("Shipped it", 5, { team: "team-1" });
+    const texts = (projection: RuntimeProjection) =>
+      buddyTranscript(pip, projection).flatMap((item) => ("text" in item ? [item.text] : []));
+    expect(texts(state([own, inGroup, answer], { requests: [], buddyGroups: [] }))).toEqual(["Fix the login"]);
+    // Only the newest messages are kept, so an answer can outlive what it answers.
+    expect(texts(state([answer, own], { requests: [] }))).toEqual(["Fix the login"]);
+  });
+
+  it("keeps help a buddy gave to a group out of its own chat", async () => {
+    const asked = { ...own, messageId: "help", from: "rex", text: "Is it green?", helps: "g1", at: at(4) };
+    const projection = state([own, asked, said("It is green.", 5, { helps: "g1" })], {
+      buddies: [pip, buddy("rex", "Rex")],
+      requests: [],
+    });
+    await show(projection, "own");
+    const log = document.querySelector('[role="log"]')?.textContent ?? "";
+    expect(log).toContain("Fix the login");
+    expect(log).not.toContain("green");
+  });
+
   it("waits in a group only for that group, and stops only its own message there", async () => {
     const projection = state([own, inGroup], { requests: [] });
     const busyAlone = {
@@ -243,6 +264,10 @@ describe("a buddy's conversations", () => {
     expect(await text(started("g1"), "g1")).toContain("Job card: Name the release");
     expect(await text(started("g1"), "g2")).not.toContain("Name the release");
     expect(await text(started("g1"), "own")).toContain("Waiting for you in g1: Name the release");
+    // One that asks nothing is only in its group.
+    const running = started("g1");
+    for (const task of running.tasks ?? []) task.status = "working";
+    expect(await text(running, "own")).not.toContain("Name the release");
     expect(await text(started(), "g1")).not.toContain("Name the release");
     const marks = (projection: RuntimeProjection) => [
       buddyStatus(pip, projection).label,

@@ -596,6 +596,7 @@ describe("TerminalReactor", () => {
     await reactor.waitForIdle();
     servers = [];
     await create(3, { provider: "codex" });
+    await create(4, { provider: "copilot" });
     await reactor.waitForIdle();
 
     expect(written).toEqual([{ dir: "C:\\ZLI\\data\\mcp", kind: "claude", names: ["github"] }]);
@@ -609,7 +610,13 @@ describe("TerminalReactor", () => {
     // A server removed in Settings is gone from the next launch.
     expect(spawned[2]?.args).toEqual(["--dangerously-bypass-approvals-and-sandbox"]);
     // The worktree picks the project, which decides which project-limited servers the agent gets.
-    expect(asked).toEqual([{ worktreeId }, { worktreeId }, { worktreeId }]);
+    // Copilot reads its servers from a file, so it does not ask for the connected apps' own address and token.
+    expect(asked).toEqual([
+      { worktreeId, appsDirect: true },
+      { worktreeId, appsDirect: true },
+      { worktreeId, appsDirect: true },
+      { worktreeId, appsDirect: false },
+    ]);
   });
 
   it("gives Droid its servers in a project MCP file in the worktree that git does not see", async () => {

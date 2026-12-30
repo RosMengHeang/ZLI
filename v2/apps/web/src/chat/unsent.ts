@@ -6,8 +6,8 @@
  * Text, files by path and pasted text survive a restart in this browser's storage. Images are bytes held in
  * memory only, so after a restart the entry says they are gone and asks for them again.
  */
-import { useCallback, useSyncExternalStore } from "react";
-
+import { useCallback } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { forgetDelivery } from "./delivery.js";
 import type { KeptAttachment } from "./drafts.js";
 
@@ -213,7 +213,7 @@ function subscribe(listener: () => void): () => void {
 
 /** One box's messages, kept current wherever they change, as when a send finishes after its box closed. */
 export function useUnsent(key: string): readonly UnsentMessage[] {
-  return useSyncExternalStore(
+  return useExternalStore(
     subscribe,
     useCallback(() => readUnsent(key), [key]),
     () => NONE,

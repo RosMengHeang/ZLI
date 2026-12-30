@@ -6,15 +6,15 @@ import {
   deliverAgentMessage,
   deriveSharedProjectContexts,
   type EnvironmentDescriptor,
-  finishTurnActivities,
+  foldSharedEvent,
   importChat,
   isBuddyEvent,
   isHuddleEvent,
+  isSharedEvent,
   pruneDevServers,
   RuntimeEvent,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
-  recordTurnStatus,
   removeDevServer,
   removeSession,
   setThreadMove,
@@ -69,6 +69,9 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
       ...applyHuddleEvent(projection, event, envelope.occurredAt),
       lastSequence: envelope.sequence,
     };
+
+  if (isSharedEvent(event))
+    return { ...foldSharedEvent(projection, event, envelope.occurredAt), lastSequence: envelope.sequence };
 
   switch (event.type) {
     case "project.registered":
@@ -150,16 +153,6 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         worktrees: projection.worktrees.map((worktree) =>
           worktree.worktreeId === event.worktreeId ? { ...worktree, branch: event.branch } : worktree,
         ),
-        lastSequence: envelope.sequence,
-      };
-    case "worktree.removed":
-    case "worktree.archived":
-      return {
-        ...projection,
-        worktrees: projection.worktrees.filter((worktree) => worktree.worktreeId !== event.worktreeId),
-        ...(projection.worktreeSetups
-          ? { worktreeSetups: projection.worktreeSetups.filter((setup) => setup.worktreeId !== event.worktreeId) }
-          : {}),
         lastSequence: envelope.sequence,
       };
     case "worktree.remove.requested":
@@ -245,39 +238,6 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
           ...projection.threads,
           { ...event.thread, createdAt: envelope.occurredAt, updatedAt: envelope.occurredAt },
         ],
-        lastSequence: envelope.sequence,
-      };
-    case "thread.status.changed":
-      return {
-        ...projection,
-        ...(projection.activities
-          ? { activities: finishTurnActivities(projection.activities, event, envelope.occurredAt) }
-          : {}),
-        turns: recordTurnStatus(projection.turns ?? [], event, envelope.occurredAt),
-        threads: projection.threads.map((thread) => {
-          if (thread.threadId !== event.threadId) return thread;
-          const { errorMessage: _previousError, usageLimit: previousLimit, ...rest } = thread;
-          const keepPreviousError = !event.errorMessage && (event.status === "failed" || event.status === "stopped");
-          // A limit stop lasts until the agent runs again; a restart that marks it stopped keeps it.
-          const usageLimit = event.usageLimit
-            ? { ...event.usageLimit, ...(previousLimit?.autoResume ? { autoResume: true } : {}) }
-            : keepPreviousError
-              ? previousLimit
-              : undefined;
-          return {
-            ...rest,
-            status: event.status,
-            updatedAt: envelope.occurredAt,
-            ...(event.turnId ? { activeTurnId: event.turnId } : {}),
-            ...(event.capabilities ? { capabilities: event.capabilities } : {}),
-            ...(event.errorMessage
-              ? { errorMessage: event.errorMessage }
-              : keepPreviousError && thread.errorMessage
-                ? { errorMessage: thread.errorMessage }
-                : {}),
-            ...(usageLimit ? { usageLimit } : {}),
-          };
-        }),
         lastSequence: envelope.sequence,
       };
     case "thread.limit.resume.changed":
@@ -377,25 +337,6 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     case "thread.respond.requested":
     case "thread.user-input.requested":
       return { ...projection, lastSequence: envelope.sequence };
-    case "thread.send.requested": {
-      const { permissionMode, reasoningEffort } = event;
-      return {
-        ...projection,
-        threads: projection.threads.map((thread) => {
-          if (thread.threadId !== event.threadId) return thread;
-          // A send is the person going on, so an earlier Stop no longer holds.
-          const { stopRequested: _, ...rest } = thread;
-          // Working from the moment a message is accepted, so a second message queues instead of racing it.
-          return {
-            ...withSuggestion(rest, undefined),
-            ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
-            ...(permissionMode ? { permissionMode } : {}),
-            ...(reasoningEffort ? { reasoningEffort } : {}),
-          };
-        }),
-        lastSequence: envelope.sequence,
-      };
-    }
     case "thread.queued":
       return {
         ...projection,
@@ -438,19 +379,6 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         lastSequence: envelope.sequence,
       };
     }
-    case "thread.interrupt.requested":
-    case "thread.stop.requested":
-      // A steer cuts the turn short only to send the steered message next: the work goes on.
-      if (event.type === "thread.interrupt.requested" && event.steer)
-        return { ...projection, lastSequence: envelope.sequence };
-      // Kept in the projection, not only in memory, so a restart does not pick up work the person stopped.
-      return {
-        ...projection,
-        threads: projection.threads.map((thread) =>
-          thread.threadId === event.threadId ? { ...thread, stopRequested: true as const } : thread,
-        ),
-        lastSequence: envelope.sequence,
-      };
     case "session.deleted":
       return { ...removeSession(projection, event.terminalIds, event.threadIds), lastSequence: envelope.sequence };
     case "browser.updated":
@@ -490,98 +418,8 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     case "review.abortMerge.requested":
       return { ...projection, lastSequence: envelope.sequence };
     case "diagnostics.bundle.requested":
+    case "worktree.setup.retry.requested":
       return { ...projection, lastSequence: envelope.sequence };
-    case "diagnostics.bundle.created":
-      return {
-        ...projection,
-        diagnostics: { lastBundle: event.bundle },
-        lastSequence: envelope.sequence,
-      };
-    case "diagnostics.bundle.failed":
-      return {
-        ...projection,
-        diagnostics: { ...(projection.diagnostics ?? {}), lastError: event.message },
-        lastSequence: envelope.sequence,
-      };
-    case "legacy.scan.completed":
-      return {
-        ...projection,
-        legacyImport: {
-          status: "ready",
-          preview: event.preview,
-          batchId: event.preview.batchId,
-          importedProjectIds: [],
-          importedWorktreeIds: [],
-        },
-        lastSequence: envelope.sequence,
-      };
-    case "legacy.scan.requested":
-      return {
-        ...projection,
-        legacyImport: {
-          ...(projection.legacyImport ?? { importedProjectIds: [], importedWorktreeIds: [] }),
-          status: "scanning",
-          batchId: event.batchId,
-        },
-        lastSequence: envelope.sequence,
-      };
-    case "legacy.import.requested":
-      return {
-        ...projection,
-        legacyImport: {
-          ...(projection.legacyImport ?? { importedProjectIds: [], importedWorktreeIds: [] }),
-          status: "importing",
-          batchId: event.batchId,
-        },
-        lastSequence: envelope.sequence,
-      };
-    case "legacy.import.completed":
-      return {
-        ...projection,
-        legacyImport: {
-          ...(projection.legacyImport ?? { importedProjectIds: [], importedWorktreeIds: [] }),
-          status: "imported",
-          batchId: event.batchId,
-          importedProjectIds: event.importedProjectIds,
-          importedWorktreeIds: event.importedWorktreeIds,
-          error: undefined,
-        },
-        lastSequence: envelope.sequence,
-      };
-    case "legacy.rollback.requested":
-      return {
-        ...projection,
-        legacyImport: {
-          ...(projection.legacyImport ?? { importedProjectIds: [], importedWorktreeIds: [] }),
-          status: "importing",
-          batchId: event.batchId,
-        },
-        lastSequence: envelope.sequence,
-      };
-    case "legacy.rollback.completed":
-      return {
-        ...projection,
-        legacyImport: {
-          ...(projection.legacyImport ?? { importedProjectIds: [], importedWorktreeIds: [] }),
-          status: "rolled-back",
-          batchId: event.batchId,
-          importedProjectIds: [],
-          importedWorktreeIds: [],
-          error: undefined,
-        },
-        lastSequence: envelope.sequence,
-      };
-    case "legacy.operation.failed":
-      return {
-        ...projection,
-        legacyImport: {
-          ...(projection.legacyImport ?? { importedProjectIds: [], importedWorktreeIds: [] }),
-          status: "failed",
-          batchId: event.batchId,
-          error: event.message,
-        },
-        lastSequence: envelope.sequence,
-      };
     case "runtime.ready":
     case "runtime.reactor.failed":
     case "runtime.event.unknown":
@@ -599,46 +437,6 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
       return {
         ...projection,
         devServers: removeDevServer(projection.devServers ?? [], event.terminalId, event.port),
-        lastSequence: envelope.sequence,
-      };
-    case "worktree.setup.changed":
-      return {
-        ...projection,
-        worktreeSetups: [
-          ...(projection.worktreeSetups ?? []).filter((setup) => setup.worktreeId !== event.setup.worktreeId),
-          event.setup,
-        ],
-        lastSequence: envelope.sequence,
-      };
-    case "worktree.setup.responded":
-      return {
-        ...projection,
-        worktreeSetups: (projection.worktreeSetups ?? []).map((setup) => {
-          if (setup.worktreeId !== event.worktreeId || setup.status !== "waiting") return setup;
-          if (event.decision === "skip") {
-            const { commandIndex: _index, terminalId: _terminal, exitCode: _code, ...rest } = setup;
-            return { ...rest, status: "skipped" };
-          }
-          return {
-            ...setup,
-            status: "running",
-            approvedHash: event.commandsHash,
-            commandIndex: setup.completedCommands ?? 0,
-          };
-        }),
-        lastSequence: envelope.sequence,
-      };
-    case "worktree.setup.retry.requested":
-      return { ...projection, lastSequence: envelope.sequence };
-    case "project.setup.trusted":
-      return {
-        ...projection,
-        setupTrust: [
-          ...(projection.setupTrust ?? []).filter(
-            (trust) => trust.projectId !== event.projectId || trust.commandsHash !== event.commandsHash,
-          ),
-          { projectId: event.projectId, commandsHash: event.commandsHash, trustedAt: envelope.occurredAt },
-        ],
         lastSequence: envelope.sequence,
       };
   }

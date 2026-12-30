@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 /**
  * The picture the person chose for the chat background. It lives in its own storage key, apart from the
@@ -42,7 +43,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useBackdropImageUrl(): string | null {
-  return useSyncExternalStore(subscribe, readBackdropImage, () => null);
+  return useExternalStore(subscribe, readBackdropImage, () => null);
 }
 
 /** Saves the picture, or throws when the window cannot store it. */

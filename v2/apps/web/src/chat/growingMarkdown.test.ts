@@ -54,4 +54,10 @@ describe("parseGrowing", () => {
     expect(grown.blocks.slice(0, 2).map((block, index) => block === start.blocks[index])).toEqual([true, true]);
     expect(grown.blocks.at(-1)).toEqual({ kind: "paragraph", text: "Three" });
   });
+
+  it("reads an edited reply whole when a list goes on where a paragraph used to start", () => {
+    const before = parseGrowing("1. one\n\nConclusion.\n", { text: "", blocks: [] });
+    const edited = "1. one\n\n2. two\n";
+    expect(parseGrowing(edited, before.settled).blocks).toEqual(parseMarkdown(edited));
+  });
 });

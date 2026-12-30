@@ -178,6 +178,14 @@ describe("Cursor and Droid chats", () => {
           toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:1234", token: "test-token" }) },
           callerProof: (wt, id) => `proof-${wt}-${id}`,
         },
+        mcpServers: async (context) => [
+          {
+            transport: "http",
+            name: "composio",
+            url: "http://127.0.0.1:4000/composio",
+            headers: { Authorization: context.appsDirect ? "Bearer relay-token" : "not asked for" },
+          },
+        ],
         writeWorktreeFile: async (_path, _rel, contents) => {
           writes.push(contents ?? "");
           return true;
@@ -191,6 +199,7 @@ describe("Cursor and Droid chats", () => {
     const droid = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
     const claude = vi.spyOn(ClaudeCodeClient, "start").mockResolvedValue(client as never);
     const cursor = vi.spyOn(CursorAgentClient, "start").mockResolvedValue(client as never);
+    const apps = ["ZLI_MCP_HEADER_2", "ZLI_MCP_HEADER_0", "ZLI_MCP_HEADER_2"];
     for (const suffix of ["1", "2"]) {
       const threadId = ThreadId.parse(`33333333-3333-4333-8333-33333333333${suffix}`);
       for (const provider of ["droid", "claude-code", "cursor-agent"] as const)
@@ -198,12 +207,63 @@ describe("Cursor and Droid chats", () => {
       expect(droid.mock.lastCall?.[0]?.env?.ZLI_MCP_HEADER_1).toBe(`proof-wt-${threadId}`);
       expect(claude.mock.lastCall?.[0]?.env?.ZLI_AGENT_PROOF).toBe(`proof-wt-${threadId}`);
       expect(cursor.mock.lastCall?.[0]?.env?.ZLI_MCP_HEADER_1).toBe(`proof-wt-${threadId}`);
+      for (const [index, start] of [droid, claude, cursor].entries())
+        expect(start.mock.lastCall?.[0]?.env?.[apps[index] ?? ""]).toBe("Bearer relay-token");
     }
     expect(writes).toHaveLength(6);
     expect(writes.slice(0, 3)).toEqual(writes.slice(3));
     expect(writes.join("")).not.toContain("proof-wt-");
+    expect(writes.join("")).not.toContain("relay-token");
+    for (const [index, name] of apps.entries()) expect(writes[index]).toContain(name);
     expect(writes[0]).toContain("X-Zli-Caller");
     expect(writes[1]).toContain("ZLI_AGENT_PROOF");
+  });
+
+  it("starts a judging chat without ZLI's servers, the person's, or a way to reach either", async () => {
+    const cwd = await fakeClis(["claude", "codex"]);
+    const asked = vi.fn(async () => [spec]);
+    const writeMcpConfig = vi.fn(async () => join(cwd, "test.json"));
+    const registry = createProviderRegistry(
+      { CODEX_HOME: cwd },
+      {
+        browserTool: {
+          command: "/zli",
+          script: "/browser.js",
+          agentScript: "/agent.js",
+          controlFile: "/control",
+          shimDir: "/bin",
+          mcpConfigDir: cwd,
+          callerProof: () => "proof",
+        },
+        mcpServers: asked,
+        writeMcpConfig,
+        instructionsDir: cwd,
+      },
+    );
+    await writeFile(join(cwd, "config.toml"), '[mcp_servers.linear]\nurl = "https://example.com"\n');
+    const claude = vi.spyOn(ClaudeCodeClient, "start").mockResolvedValue(client as never);
+    const startSession = vi.fn(async (_input: { config?: unknown }) => ({ providerThreadId: "t" }));
+    vi.spyOn(CodexAppServerClient, "connect").mockResolvedValue({ ...client, startSession } as never);
+    const input = {
+      threadId: ThreadId.parse("33333333-3333-4333-8333-333333333333"),
+      cwd,
+      worktreeId: "wt",
+      permissionMode: "read-only" as const,
+      unattended: true,
+      judging: true,
+    };
+    await registry.get("claude-code")?.startSession(input);
+    await registry.get("codex")?.startSession(input);
+    expect(asked).not.toHaveBeenCalled();
+    expect(writeMcpConfig).not.toHaveBeenCalled();
+    const started = claude.mock.lastCall?.[0];
+    expect(started).toMatchObject({ judging: true, unattended: true, permissionMode: "read-only" });
+    for (const key of ["mcpConfig", "env", "appendSystemPromptFile"]) expect(started).not.toHaveProperty(key);
+    expect(startSession.mock.lastCall?.[0]?.config).toMatchObject({
+      "features.shell_tool": false,
+      "mcp_servers.linear.enabled": false,
+    });
+    expect(JSON.stringify(startSession.mock.lastCall)).not.toContain("proof");
   });
 
   it("gives a Grok Build chat its own proof", async () => {

@@ -2,7 +2,7 @@
 
 import type { MobileAccessStatus } from "@zli-v2/contracts";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
@@ -11,7 +11,13 @@ import { countdown, deviceDetail, newlyPaired, qrPath } from "./mobileAccessView
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-afterEach(() => {
+const roots: Root[] = [];
+
+afterEach(async () => {
+  // A section left mounted keeps its one-second clock, and a tick during a later test can hold back its updates.
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.replaceChildren();
   delete (window as { zli?: ZliBridge }).zli;
 });
@@ -63,14 +69,20 @@ const relayOff: MobileAccessStatus["relay"] = {
   remoteTerminalInput: false,
 };
 
-/** Fixtures leave out the relay and previewTunnel unless a test is about them. */
-type StatusFixture = Omit<MobileAccessStatus, "relay" | "previewTunnel"> & {
+/** Fixtures leave out the relay and the switches unless a test is about them. */
+type StatusFixture = Omit<MobileAccessStatus, "relay" | "previewTunnel" | "otherMachines"> & {
   previewTunnel?: boolean;
+  otherMachines?: boolean;
   relay?: Partial<MobileAccessStatus["relay"]>;
 };
 
 function withRelay(status: StatusFixture): MobileAccessStatus {
-  return { ...status, previewTunnel: status.previewTunnel ?? true, relay: { ...relayOff, ...status.relay } };
+  return {
+    ...status,
+    previewTunnel: status.previewTunnel ?? true,
+    otherMachines: status.otherMachines ?? false,
+    relay: { ...relayOff, ...status.relay },
+  };
 }
 
 function fakeBridge(initial: StatusFixture) {
@@ -110,6 +122,10 @@ function fakeBridge(initial: StatusFixture) {
       current = { ...current, relay: { ...current.relay, remoteTerminalInput: enabled } };
       return current;
     }),
+    setOtherMachines: vi.fn(async (enabled: boolean) => {
+      current = { ...current, otherMachines: enabled };
+      return current;
+    }),
     respondToPairing: vi.fn(async (_id: string, _allow: boolean) => {
       const { pairingRequest: _request, ...rest } = current;
       current = rest;
@@ -144,6 +160,7 @@ async function render() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  roots.push(root);
   await act(async () => root.render(<MobileAccessSection />));
   return container;
 }
@@ -262,6 +279,15 @@ describe("MobileAccessSection", () => {
     const rows = [...container.querySelectorAll(".mobile-device-row")].map((row) => row.textContent ?? "");
     expect(rows.find((row) => row.includes("iPhone"))).toContain("Gets alerts while ZLI Remote is closed");
     expect(rows.find((row) => row.includes("Pixel 9"))).not.toContain("Gets alerts");
+  });
+
+  it("keeps chats on other computers off until the person turns them on", async () => {
+    const bridge = fakeBridge({ enabled: true, state: "listening", hosts: ["10.0.0.2"], port: 47321, devices: [] });
+    const container = await render();
+    expect(toggle(container, "Chats on other computers").checked).toBe(false);
+    await act(async () => toggle(container, "Chats on other computers").click());
+    expect(bridge.api.setOtherMachines).toHaveBeenCalledWith(true);
+    expect(toggle(container, "Chats on other computers").checked).toBe(true);
   });
 
   it("shows a load failure with a way to try again", async () => {

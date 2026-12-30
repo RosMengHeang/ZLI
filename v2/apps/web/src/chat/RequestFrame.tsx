@@ -14,20 +14,25 @@ export type RequestAsker = {
   buddy?: Pick<BuddyProjection, "buddyId" | "name" | "color" | "look" | "image"> | undefined;
 };
 
+/** The chat that asks, when the card shows outside of it, and what the Primary would answer. */
+export type AskingChat = { title: string; onOpen(): void; advice?: string };
+
 /** The top line of every request card: who asks, what for, and paging between open ones. */
 export function RequestHead({
   id,
   asker,
   title,
   position,
+  chat,
 }: {
+  chat?: AskingChat | undefined;
   id: string;
   asker: RequestAsker;
   title: ReactNode;
   position: RequestPosition | undefined;
 }) {
   const { buddy, provider } = asker;
-  return (
+  const head = (
     <header className="chat-request-head">
       <span className="chat-request-mark" aria-hidden="true">
         {buddy ? (
@@ -37,6 +42,11 @@ export function RequestHead({
         )}
       </span>
       <p id={id} className="chat-request-title">
+        {chat ? (
+          <button type="button" className="chat-request-chat" title="Open chat" onClick={chat.onOpen}>
+            {chat.title}
+          </button>
+        ) : null}
         {title}
       </p>
       {position ? (
@@ -63,6 +73,13 @@ export function RequestHead({
         </span>
       ) : null}
     </header>
+  );
+  if (!chat?.advice) return head;
+  return (
+    <>
+      {head}
+      <p className="chat-request-note is-advice">{chat.advice}</p>
+    </>
   );
 }
 

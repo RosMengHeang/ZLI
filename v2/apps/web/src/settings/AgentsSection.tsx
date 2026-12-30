@@ -1,4 +1,5 @@
 import {
+  type BuddyCommand,
   buddiesInOrder,
   DEFAULT_TEAM_DEFAULTS,
   type RuntimeProjection,
@@ -14,12 +15,18 @@ import { lookOf } from "../teammates/pixelBuddies.js";
 import { Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { Segmented } from "../ui/Segmented.js";
+import { Switch } from "../ui/Switch.js";
 import { AgentMessagesSection } from "./AgentMessagesSection.js";
 import { SavedSecretsGroup } from "./SavedSecretsGroup.js";
 import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
 
 const PARALLEL = [1, 2, 3, 4, 5, 6] as const;
 const ROUNDS = [0, 1, 2, 3] as const;
+/** 0 is no limit. */
+const BUDGETS = [0, 1, 5, 10, 25, 50, 100, 250].map((usd) => ({
+  label: usd ? `$${usd}` : "No limit",
+  value: String(usd),
+}));
 
 /**
  * Agents in one place: the buddies on the team, how far agents may reach each other, and how teams run by
@@ -31,19 +38,21 @@ export function AgentsSection({ projection }: { projection: RuntimeProjection | 
   const [problem, setProblem] = useState<string>();
   const buddies = projection ? buddiesInOrder(projection) : [];
   const defaults = projection ? teamDefaults(projection.buddySettings) : DEFAULT_TEAM_DEFAULTS;
-  const save = async (change: Partial<TeamDefaults>) => {
+  const jobs = projection?.buddySettings?.jobs;
+  const send = async (command: BuddyCommand) => {
     setProblem(undefined);
     try {
       const response = await dispatch({
         protocolVersion: 1,
         commandId: makeCommandId(),
-        command: { type: "buddies.team", team: { ...defaults, ...change } },
+        command,
       });
       if (response?.accepted === false) setProblem(response.error.message);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "That did not save.");
     }
   };
+  const save = (change: Partial<TeamDefaults>) => send({ type: "buddies.team", team: { ...defaults, ...change } });
   return (
     <>
       <SettingsPageHeader title="Agents">
@@ -74,6 +83,30 @@ export function AgentsSection({ projection }: { projection: RuntimeProjection | 
         )}
       </SettingsGroup>
       <AgentMessagesSection embedded />
+      <SettingsGroup title="Jobs">
+        <SettingsRow
+          label="Job budget"
+          description="Stop a job when its reported cost reaches this amount. Keep going gives it the same amount again."
+        >
+          <Select
+            label="Job budget"
+            value={String(jobs?.budgetUsd ?? 0)}
+            options={BUDGETS}
+            onChange={(value) => void send({ type: "buddies.jobs.set", budgetUsd: Number(value) })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Keep the computer awake during jobs"
+          description="The screen can still turn off. Closing a laptop's lid can still put it to sleep."
+        >
+          <Switch
+            label="Keep the computer awake during jobs"
+            compact
+            checked={jobs?.keepAwake !== false}
+            onChange={(keepAwake) => void send({ type: "buddies.jobs.set", keepAwake })}
+          />
+        </SettingsRow>
+      </SettingsGroup>
       <SavedSecretsGroup projects={projection?.projects ?? []} />
       <SettingsGroup title="Team defaults">
         <SettingsRow
@@ -120,10 +153,7 @@ export function AgentsSection({ projection }: { projection: RuntimeProjection | 
           <Select
             label="Team budget"
             value={String(defaults.budgetUsd ?? 0)}
-            options={[0, 1, 5, 10, 25, 50, 100, 250].map((n) => ({
-              label: n ? `$${n}` : "No limit",
-              value: String(n),
-            }))}
+            options={BUDGETS}
             onChange={(value) => void save({ budgetUsd: Number(value) || undefined })}
           />
         </SettingsRow>

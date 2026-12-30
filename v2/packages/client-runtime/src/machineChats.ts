@@ -1,4 +1,4 @@
-import type { MachineChat, RuntimeProjection, ThreadProjection } from "@zli-v2/contracts";
+import { buddyChatRule, type MachineChat, type RuntimeProjection, type ThreadProjection } from "@zli-v2/contracts";
 
 import { conversationThreads } from "./chatSwitch.js";
 import { isCompactionRequest } from "./chatView.js";
@@ -6,14 +6,14 @@ import { isCompactionRequest } from "./chatView.js";
 const MAX_CHATS = 200;
 const TITLE_CHARS = 72;
 
-type Source = Pick<RuntimeProjection, "threads" | "messages" | "worktrees" | "projects" | "buddies">;
+type Source = Pick<RuntimeProjection, "threads" | "messages" | "worktrees" | "projects" | "buddies" | "tasks">;
 
 /**
  * The chats of a machine for a list on another one, newest first. Leaves out what is no chat of its own there:
  * side questions, agents another agent started or was joined by, buddies' chats, and chats that moved away.
  */
 export function machineChats(projection: Source): MachineChat[] {
-  const buddyChats = new Set((projection.buddies ?? []).flatMap((buddy) => buddy.chatThreadId ?? []));
+  const isBuddyChat = buddyChatRule(projection);
   const latest = new Map<string, ThreadProjection>();
   for (const thread of projection.threads) latest.set(thread.sessionId ?? thread.threadId, thread);
   const worktrees = new Map(projection.worktrees.map((worktree) => [worktree.worktreeId, worktree]));
@@ -28,7 +28,7 @@ export function machineChats(projection: Source): MachineChat[] {
         !thread.startedBy &&
         !thread.forBuddy &&
         thread.move?.state !== "departed" &&
-        !buddyChats.has(thread.threadId),
+        !isBuddyChat(thread),
     )
     .sort((left, right) => timeOf(right).localeCompare(timeOf(left)))
     .slice(0, MAX_CHATS)

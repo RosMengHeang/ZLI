@@ -9,6 +9,7 @@ import {
   type WorktreeId,
 } from "@zli-v2/contracts";
 
+import { readHead } from "../files/FileService.js";
 import { type GitProcess, GitProcessError, type GitResult, QUIET_DIFF } from "../git/GitProcess.js";
 import { hidingEdits } from "../git/markedFiles.js";
 import { isConflict, parseStatusZ, type StatusEntry } from "./gitStatus.js";
@@ -298,6 +299,7 @@ export function parseNumstat(stdout: string): NumstatEntry[] {
 }
 
 const MAX_COUNTED_BYTES = 2 * 1024 * 1024;
+const BINARY_SNIFF_BYTES = 8_000;
 
 const COUNT_CONCURRENCY = 16;
 
@@ -317,9 +319,12 @@ async function countLines(worktreePath: string, path: string): Promise<NumstatEn
   try {
     const candidate = join(worktreePath, path);
     const info = await lstat(candidate);
-    if (!info.isFile() || info.size > MAX_COUNTED_BYTES) return empty;
+    if (!info.isFile()) return empty;
+    if (info.size > MAX_COUNTED_BYTES) {
+      return { ...empty, binary: (await readHead(candidate, BINARY_SNIFF_BYTES)).includes(0) };
+    }
     const bytes = await readFile(candidate);
-    if (bytes.subarray(0, 8_000).includes(0)) return { ...empty, binary: true };
+    if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return { ...empty, binary: true };
     let lines = 0;
     for (let at = bytes.indexOf(10); at !== -1; at = bytes.indexOf(10, at + 1)) lines += 1;
     if (bytes.length > 0 && bytes[bytes.length - 1] !== 10) lines += 1;
@@ -407,7 +412,7 @@ async function readUntrackedPatch(worktreePath: string, file: ReviewFileProjecti
     if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
       return `Untracked file outside worktree: ${file.path}`;
     }
-    const content = await readFile(target, "utf8");
+    const content = (await readHead(target, MAX_PATCH_BYTES)).toString("utf8");
     return `Untracked file: ${file.path}\n\n${content}`;
   } catch {
     return `Untracked file: ${file.path}`;

@@ -53,6 +53,33 @@ function createFakeView(url: string) {
 }
 
 describe("BrowserManager", () => {
+  it("keeps every page off screen while the window is in the tray, whatever is selected there", async () => {
+    const views: Array<ReturnType<typeof createFakeView>> = [];
+    const create = () => {
+      const view = createFakeView("https://example.com");
+      views.push(view);
+      return view;
+    };
+    const host = { addChildView: () => undefined, removeChildView: () => undefined };
+    const manager = new BrowserManager({ create }, host);
+    const shown = () => views.map((view) => view.visible);
+    const first = await manager.create({ worktreeId, profileId, url: "https://example.com" });
+    await manager.activate(first.browserTabId);
+    manager.setWindowShown(false);
+    expect(shown()).toEqual([false]);
+
+    const second = await manager.create({ worktreeId, profileId, url: "https://example.org" });
+    await manager.activate(second.browserTabId);
+    expect(shown()).toEqual([false, false]);
+    manager.setWindowShown(true);
+    expect(shown()).toEqual([false, true]);
+
+    manager.setWindowShown(false);
+    manager.hide();
+    manager.setWindowShown(true);
+    expect(shown()).toEqual([false, false]);
+  });
+
   it("hosts Chromium WebContentsView tabs per worktree and activates one at a time", async () => {
     const views: Array<ReturnType<typeof createFakeView>> = [];
     const factory: BrowserViewFactory = {

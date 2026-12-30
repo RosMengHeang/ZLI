@@ -23,8 +23,8 @@ import {
   BrowserWaitForNetworkIdleInput,
   FreePortsInput,
   LOCAL_MACHINE_ID,
-  MoveArrival,
   MobileTestInput,
+  MoveArrival,
   type OpenInApp,
   OpenInRequest,
   RpcRequest,
@@ -42,6 +42,7 @@ import {
   ipcMain,
   nativeTheme,
   net,
+  powerSaveBlocker,
   protocol,
   safeStorage,
   screen,
@@ -60,6 +61,7 @@ import { leaveAppImage } from "./app/appImageEnvironment.js";
 import { CrashReporter } from "./app/CrashReporter.js";
 import { busyAgentCount, QuitController, quitWarning } from "./app/QuitController.js";
 import { bringToFront, claimSingleInstance } from "./app/SingleInstance.js";
+import { TrayHide } from "./app/TrayHide.js";
 import { BrowserAutomation } from "./browser/BrowserAutomation.js";
 import { createBrowserControlActions } from "./browser/BrowserControlActions.js";
 import { BrowserControlServer } from "./browser/BrowserControlServer.js";
@@ -78,6 +80,7 @@ import { freePorts, type PreviewViewLike, RunPreviews, type RunPreviewsHost } fr
 import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
+import { KeepAwake } from "./keepAwake.js";
 import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
 import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
@@ -97,8 +100,8 @@ import { RemoteMachine } from "./machines/RemoteMachine.js";
 import { MachinePreviewPages } from "./machines/sandbox/MachinePreviewPages.js";
 import { RemotePreviews } from "./machines/sandbox/RemotePreviews.js";
 import { SandboxKeeper } from "./machines/sandbox/SandboxKeeper.js";
-import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
 import { SandboxSetupStore } from "./machines/sandbox/SandboxSetupStore.js";
+import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
 import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
@@ -123,8 +126,9 @@ import type { SecretCodec } from "./remote/MobileAccessStore.js";
 import { shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
 import { EnvironmentProcess } from "./runtime/EnvironmentProcess.js";
 import { ensureScratchFolder } from "./scratch/ScratchFolder.js";
+import { ensureScratchProject } from "./scratch/scratchProject.js";
 import {
-  isPermissionAllowed,
+  isAppPermissionAllowed,
   shouldOpenExternal,
   visualFrameResponse,
   withRendererPolicy,
@@ -234,6 +238,7 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
   },
 };
 let browserManager: BrowserManager | undefined;
+let trayHide: TrayHide | undefined;
 let runPreviews: RunPreviews | undefined;
 /** Apps of other machines, drawn over their pages. Kept apart so Compare's list does not close them. */
 let machinePreviews: MachinePreviewPages | undefined;
@@ -248,6 +253,7 @@ let mobileTestOps: Record<string, MobileDevTestOp> = {};
 let popOuts: PopOutWindows | undefined;
 let mainWindow: BrowserWindow | undefined;
 let tray: TrayController | undefined;
+const keepAwake = new KeepAwake(powerSaveBlocker);
 let notifier: AgentNotifier | undefined;
 let mobileAccess: { stop(): Promise<void> } | undefined;
 let peerHost: PeerHostManager | undefined;
@@ -275,7 +281,10 @@ const openInIcons = new Map<string, Promise<string | undefined>>();
 const OPEN_IN_TTL_MS = 60_000;
 
 // app.exit skips before-quit and will-quit, whose shutdown would stop the daemon the first copy still uses.
-const firstInstance = claimSingleInstance(app, () => mainWindow);
+const firstInstance = claimSingleInstance(app, () => {
+  trayHide?.cancel();
+  return mainWindow;
+});
 if (!firstInstance) app.exit(0);
 // Before the profile opens, and only with the lock: a second launch must not delete caches the first copy is using.
 else trimCodeCaches(app.getPath("sessionData"), appBuildId());
@@ -290,10 +299,13 @@ async function main(): Promise<void> {
   await app.whenReady();
   markStartup("app-ready");
   const rendererRoot = process.env.ZLI_RENDERER_ROOT ?? defaultRendererRoot();
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(isPermissionAllowed(permission));
+  const rendererUrl = process.env.ZLI_RENDERER_URL ?? `${APP_ORIGIN}/index.html`;
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    callback(isAppPermissionAllowed(permission, details.requestingUrl, rendererUrl));
   });
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => isPermissionAllowed(permission));
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, _origin, details) =>
+    isAppPermissionAllowed(permission, details.requestingUrl, rendererUrl),
+  );
   // The window starts loading while the handlers are still being registered, so its renderer process and preload
   // start in the meantime. The page's scripts are held until every channel they can call exists.
   let openScripts: () => void = () => undefined;
@@ -409,7 +421,6 @@ async function main(): Promise<void> {
   mainWindow = electronWindow;
   markStartup("window-created");
   applyZoomKeys(window, zoomApp);
-  const rendererUrl = process.env.ZLI_RENDERER_URL ?? `${APP_ORIGIN}/index.html`;
   // A dev server serves its pages itself, without waiting for openScripts, so they load once the handlers exist.
   const pageLoaded = process.env.ZLI_RENDERER_URL ? undefined : window.loadURL?.(rendererUrl);
   // The load is awaited below; until then a failure must not count as unhandled.
@@ -445,6 +456,8 @@ async function main(): Promise<void> {
     if (process.platform !== "linux") hideOrQuit();
     else void linuxTrayShown().then((shown) => (shown ? hideOrQuit() : app.quit()));
   });
+  trayHide = new TrayHide(electronWindow, (shown) => browserManager?.setWindowShown(shown));
+  electronWindow.on("show", () => trayHide?.cancel());
   let showUpdates: ShowUpdates | undefined;
   tray = new TrayController({
     createTray: () =>
@@ -452,8 +465,8 @@ async function main(): Promise<void> {
         // Packaged builds carry only the square icon.
         (process.platform === "darwin" ? appIcon("icon.png") : undefined) ?? appIcon("icon-square.png"),
       ),
-    showWindow: () => bringToFront(electronWindow),
-    hideWindow: () => electronWindow.hide(),
+    showWindow: () => showMainWindow(),
+    hideWindow: () => trayHide?.start(),
     checkForUpdates: () => showUpdates?.(),
     quit: () => app.quit(),
     command: (command) =>
@@ -664,7 +677,7 @@ async function main(): Promise<void> {
         : join(app.getPath("userData"), "update-settings.json"),
       openExternal: openExternalUrl,
       prepareToInstall: () => quitController.stop(),
-      showWindow: () => bringToFront(electronWindow),
+      showWindow: () => showMainWindow(),
       log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
     }).catch((error: unknown) => {
       console.error("Update checks could not start", error);
@@ -693,6 +706,18 @@ async function main(): Promise<void> {
       subscribe: (listener) => runtimeFeed.subscribe((projection) => listener(projection)),
       fetch: (url, init) => net.fetch(url, init),
       browser: () => browserManager,
+      machines,
+      filesFolder: process.env.ZLI_DATABASE_PATH
+        ? `${databasePath}.phone-files`
+        : join(app.getPath("userData"), "phone-files"),
+      scratch: async () => {
+        const client = runtime;
+        if (!client || !scratchFolderPath) return { error: "ZLI is still starting. Try again in a moment." };
+        return ensureScratchProject(scratchFolderPath, {
+          ...runtimeFeed,
+          command: (request) => client.command(request),
+        });
+      },
       log: (level, message, detail) => desktopDiagnostics.record(level, message, { component: "mobile", ...detail }),
     }).catch((error: unknown) => {
       console.error("Phone access could not start", error);
@@ -719,7 +744,11 @@ async function main(): Promise<void> {
   setTimeout(() => {
     if (quitController.exiting) return;
     tray?.update(runtime?.projection());
-    runtimeFeed.subscribe((projection) => tray?.update(projection));
+    keepAwake.update(runtime?.projection());
+    runtimeFeed.subscribe((projection) => {
+      tray?.update(projection);
+      keepAwake.update(projection);
+    });
     // Packaged macOS builds take the dock icon from the bundle. A development launch shows Electron's until here.
     const dockIcon = process.platform === "darwin" && !app.isPackaged ? appIcon("icon.png") : undefined;
     if (dockIcon) app.dock?.setIcon(dockIcon);
@@ -1626,6 +1655,7 @@ if (firstInstance) {
 
 app.on("will-quit", () => {
   tray?.destroy();
+  keepAwake.dispose();
   browserControl?.stop();
 });
 
@@ -1640,10 +1670,15 @@ const quitController = new QuitController({
 
 app.on("before-quit", (event) => quitController.beforeQuit(event));
 
-app.on("activate", () => bringToFront(mainWindow));
+app.on("activate", showMainWindow);
 
 // ZLI has one window, and nothing reopens it once destroyed, so closing all windows quits on every platform.
 app.on("window-all-closed", () => app.quit());
+
+function showMainWindow(): void {
+  trayHide?.cancel();
+  bringToFront(mainWindow);
+}
 
 async function confirmQuit(busyCount: number): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {

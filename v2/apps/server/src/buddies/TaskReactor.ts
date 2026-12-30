@@ -10,12 +10,14 @@ import {
   groupMembers,
   isActiveTask,
   isBuddyHome,
+  isBusyTask,
   isOpenTask,
   isSecretCard,
   isTeam,
   isWorktreeSetupBlocking,
   jobAccess,
   jobSpend,
+  KEEP_GOING,
   MAX_ACTIVE_JOBS,
   MAX_GOAL_ROUNDS,
   overBudget,
@@ -27,7 +29,10 @@ import {
   type RuntimeEvent,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
+  redactSecrets,
+  runsUntilDone,
   type TaskProjection,
+  type TaskProof,
   type TaskResult,
   taskGroup,
   taskSpend,
@@ -40,7 +45,8 @@ import {
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
-import type { ProviderReactor } from "../providers/ProviderReactor.js";
+import { CONTINUE_PROMPT, type ProviderReactor } from "../providers/ProviderReactor.js";
+import { RESUME_TEXT } from "../providers/UsageLimitResumer.js";
 import { BuddyApprovals, buddyAccess } from "./approvals.js";
 import {
   candidatesFor,
@@ -53,6 +59,7 @@ import {
 } from "./autopick.js";
 import {
   answerText,
+  continueText,
   handbackText,
   handoffGoal,
   jobBrief,
@@ -62,11 +69,15 @@ import {
   reviseText,
   stepUpText,
 } from "./brief.js";
+import { shortCommand } from "./checkCommand.js";
 import type { BuddyHomes } from "./homes.js";
 import { Lanes } from "./lanes.js";
 import { lessonFromAnswer, lessonFromRevision } from "./lessons.js";
+import { type Decision, parseDecision } from "./manageBrief.js";
 import { stableId } from "./stableId.js";
 import type { TeamGit } from "./teamGit.js";
+import { BIG_STEP_ANSWERS, checkedMove, firstMove, jobProof, type Move, stoppedJobBrief } from "./untilDone.js";
+import { type WorkRecord, workRecord } from "./workRecord.js";
 
 export type TaskReactorOptions = {
   git?: TeamGit;
@@ -82,6 +93,16 @@ export type TaskReactorOptions = {
   checkEveryMs?: number;
   /** Where web jobs run: each buddy's home. Without it, web jobs fail. */
   homes?: BuddyHomes;
+  /**
+   * A buddy's words on how a stopped job goes on. "limit" says it was asked often enough today, nothing that it gave
+   * none. Without this, a job that stops early gets one reminder and ends with what it has.
+   */
+  decide?: (
+    state: RuntimeProjection,
+    reader: BuddyProjection,
+    ask: { key: string; text: string },
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
   /** Whether a chat's ended turn is still having its files saved, and when that is over. */
   changes?: Pick<ProviderReactor, "savingChanges" | "onChangesSaved">;
 };
@@ -90,9 +111,14 @@ export type TaskReactorOptions = {
 const SAVE_LIMIT_MS = 5 * 60_000;
 /** One turn of a job's agent past this is stuck or looping, not working. */
 const TURN_LIMIT_MS = 90 * 60_000;
+/** How long after a usage limit's reset a job's agent has to go on before the person is asked. */
+const RESET_GRACE_MS = 10 * 60_000;
 
 /** A chat in these states has no turn going. */
 const ENDED_TURN: ReadonlySet<string> = new Set(["idle", "failed", "stopped"]);
+
+/** One look at a stopped job by a buddy, for the step the job was on. */
+type Reading = { step: string; over: boolean; decision?: Decision | undefined };
 
 function isRunning(task: TaskProjection): boolean {
   return task.status === "working" || task.status === "needs_you";
@@ -155,9 +181,14 @@ export class TaskReactor {
   private readonly reactions: RuntimeEventEnvelope[] = [];
   /** Each buddy's jobs in order, the buddies side by side: one slow start holds up nobody else. */
   private readonly lanes: Lanes;
+  /** The stopped jobs a buddy reads, by job. They run outside the lanes, since one can take minutes. */
+  private readonly readings = new Map<string, Reading>();
+  private readonly reads = new Set<Promise<void>>();
+  private readonly closing = new AbortController();
   /** Chats with a turn going. */
   private readonly working = new Set<string>();
   private readonly now: () => Date;
+  private readonly startedAt: number;
   private readonly timer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -165,6 +196,7 @@ export class TaskReactor {
     private readonly options: TaskReactorOptions,
   ) {
     this.now = options.now ?? (() => new Date());
+    this.startedAt = this.now().getTime();
     this.approvals = new BuddyApprovals(engine);
     this.lanes = new Lanes(
       (buddyId) => this.advance(buddyId),
@@ -180,15 +212,17 @@ export class TaskReactor {
   }
 
   stop(): void {
+    this.closing.abort();
     this.unsubscribe();
     this.unsubscribeSaved?.();
     clearInterval(this.timer);
   }
 
   async waitForIdle(): Promise<void> {
-    while (this.running || this.lanes.busy) {
+    while (this.running || this.lanes.busy || this.reads.size > 0) {
       await this.running;
       await this.lanes.idle();
+      await Promise.all(this.reads);
     }
   }
 
@@ -287,9 +321,11 @@ export class TaskReactor {
   /** Starts the oldest queued jobs that fit within each buddy's limit and the overall limit. */
   private async startQueued(state: RuntimeProjection): Promise<void> {
     const tasks = state.tasks ?? [];
-    let total = tasks.filter(isActiveTask).length;
+    // A job that waits for a teammate's part does nothing meanwhile. Counted, it could keep that part from starting.
+    const running = tasks.filter((task) => isActiveTask(task) && !this.waitsForPart(state, task));
+    let total = running.length;
     const perBuddy = new Map<string, number>();
-    for (const task of tasks) if (isActiveTask(task)) perBuddy.set(task.buddyId, (perBuddy.get(task.buddyId) ?? 0) + 1);
+    for (const task of running) perBuddy.set(task.buddyId, (perBuddy.get(task.buddyId) ?? 0) + 1);
     const queued = tasks
       .filter((task) => task.status === "queued")
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -350,14 +386,7 @@ export class TaskReactor {
   }
 
   private placement(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection) {
-    // A team's task needs a branch of its own to be merged, even when the Primary does it.
-    if (
-      buddy.role === "primary" &&
-      !task.parentTaskId &&
-      !task.origin.threadId &&
-      !task.origin.goalId &&
-      !teamOf(state, task)
-    ) {
+    if (handsOut(state, task, buddy) && !task.parentTaskId && !task.origin.threadId && !task.origin.goalId) {
       const checkout = state.worktrees.find(
         (worktree) =>
           worktree.projectId === task.projectId && worktree.kind === "checkout" && worktree.status === "ready",
@@ -532,8 +561,7 @@ export class TaskReactor {
       project,
       branch: worktree.branch,
       parent,
-      // A team's task is the Primary's to do itself, on its own branch.
-      primary: buddy.role === "primary" && !isBuddyHome(project) && !teamOf(state, task),
+      primary: handsOut(state, task, buddy) && !isBuddyHome(project),
       homePath: isBuddyHome(project) ? worktree.path : undefined,
       about: state.buddySettings?.aboutMe,
       group: taskGroup(state, task),
@@ -687,6 +715,13 @@ export class TaskReactor {
     }
     if (task.status === "needs_you") {
       // The person sent the change in the job's own chat instead. A turn can be over before this looks at it.
+      if ((task.needs?.kind === "stuck" || task.needs?.kind === "question") && wroteSince(state, task)) {
+        await this.dispatch(
+          { type: "task.status", taskId: task.taskId, status: "working", fresh: true },
+          `task:${task.taskId}:fresh:${task.updatedAt}`,
+        );
+        return;
+      }
       const goesOn = thread.status === "idle" ? !stoppedUnsent(state, thread.threadId) : thread.status !== "stopped";
       if (goesOn && task.needs?.text?.startsWith(STOPPED_UNSENT)) await this.setStatus(task, "working");
       return;
@@ -710,7 +745,10 @@ export class TaskReactor {
         return;
       }
     }
+    if (task.waitsUntil && !thread.usageLimit)
+      await this.dispatch({ type: "task.wait", taskId: task.taskId }, `task:${task.taskId}:waited:${task.waitsUntil}`);
     if (thread.usageLimit) {
+      if (task.waitsUntil === thread.usageLimit.resetsAt && this.resetsLater(task.waitsUntil)) return;
       await this.switchAway(state, task, `${task.pick?.model ?? thread.provider} hit its usage limit`);
       return;
     }
@@ -718,7 +756,22 @@ export class TaskReactor {
       await this.stepUp(state, task, thread.errorMessage);
       return;
     }
-    if (thread.status === "stopped") {
+    const resting = this.resting(task, thread);
+    const waiting = (state.queuedMessages ?? []).some((message) => message.threadId === thread.threadId);
+    if (resting && waiting) {
+      await this.dispatch(
+        { type: "thread.wake", threadId: thread.threadId } as RuntimeCommand,
+        `task:${task.taskId}:wake:${thread.updatedAt}`,
+      );
+      return;
+    }
+    // Idle before its first answer means the brief has not gone in yet. A chat that rests may have been cut off
+    // before it said a word.
+    const answered = (state.messages ?? []).some(
+      (message) =>
+        message.threadId === thread.threadId && (message.role === "assistant" || (resting && message.role === "user")),
+    );
+    if (thread.status === "stopped" && !(resting && answered)) {
       // A job let go on past its spending limit wakes its stopped chat with a queued note: it is not over yet.
       const resuming =
         Boolean(thread.providerSessionId) &&
@@ -729,14 +782,9 @@ export class TaskReactor {
       await this.setStatus(task, "stopped");
       return;
     }
-    if (thread.status !== "idle") return;
-    // Idle before its first answer means the brief has not gone in yet.
-    const answered = (state.messages ?? []).some(
-      (message) => message.threadId === thread.threadId && message.role === "assistant",
-    );
-    const waiting = (state.queuedMessages ?? []).some((message) => message.threadId === thread.threadId);
+    if (thread.status !== "idle" && !resting) return;
     if (waiting) return;
-    if (stoppedUnsent(state, thread.threadId)) {
+    if (!resting && stoppedUnsent(state, thread.threadId)) {
       if (answered)
         await this.setStatus(task, "needs_you", {
           kind: "stuck",
@@ -751,7 +799,11 @@ export class TaskReactor {
       return;
     }
     if (!answered || this.helping(state, thread.threadId)) return;
-    if (task.finished) {
+    if (this.options.decide && runsUntilDone(task)) {
+      // What it gave to a teammate is part of the job. The end of that part starts another pass.
+      if (this.waitsForPart(state, task)) return;
+      if (await this.keepGoing(state, task, thread.threadId, this.options.decide)) return;
+    } else if (task.finished) {
       const failedCheck = task.finished.checks?.find((check) => !check.passed);
       if (failedCheck && teamOf(state, task)) {
         await this.fail(task, firstSentence(`Check failed: ${failedCheck.command}`, 200));
@@ -798,8 +850,29 @@ export class TaskReactor {
     );
   }
 
+  /** Whether the job's own agent is done for now, and a part it gave to a teammate is not. */
+  private waitsForPart(state: RuntimeProjection, task: TaskProjection): boolean {
+    if (!this.options.decide || !runsUntilDone(task) || task.status !== "working" || task.finished) return false;
+    const chat = state.threads.find((thread) => thread.threadId === task.threadId)?.status;
+    return (
+      (chat === "idle" || chat === "stopped") &&
+      (state.tasks ?? []).some((entry) => entry.parentTaskId === task.taskId && isBusyTask(entry))
+    );
+  }
+
+  /** Whether ZLI closed or let its agent go, so the job is not over: its next message starts the chat again. */
+  private resting(task: TaskProjection, thread: RuntimeProjection["threads"][number]): boolean {
+    return (
+      thread.status === "stopped" &&
+      this.options.decide !== undefined &&
+      runsUntilDone(task) &&
+      thread.providerSessionId !== undefined &&
+      !thread.stopRequested
+    );
+  }
+
   /**
-   * Stops a team task that spent past the limit the person set for it, and asks them how to go on. Spending is
+   * Stops a team task or a job that spent past the limit the person set for it, and asks them how to go on. Spending is
    * known only as the agent reports it, at the end of a turn or as it goes, so a turn can run past the limit
    * before it is stopped. A job that already handed in its work, or was nudged for its summary, is left to
    * finish: stopping it would only throw the work away.
@@ -809,10 +882,17 @@ export class TaskReactor {
     task: TaskProjection,
     thread: RuntimeProjection["threads"][number],
   ): Promise<boolean> {
-    const limit = teamOf(state, task)?.team.plan.find((entry) => entry.taskId === task.taskId)?.budgetUsd;
+    const team = teamOf(state, task);
+    const budget = runsUntilDone(task) ? state.buddySettings?.jobs?.budgetUsd : undefined;
+    // Each time the person says to keep going, the job gets as much again.
+    const legs = 1 + task.revisions.filter((revision) => revision.note === KEEP_GOING).length;
+    const limit = team
+      ? team.team.plan.find((entry) => entry.taskId === task.taskId)?.budgetUsd
+      : budget && budget * legs;
     if (limit === undefined) return false;
     const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
-    if (!busy && (thread.status !== "idle" || task.finished || task.nudged)) return false;
+    if (!busy && ((thread.status !== "idle" && !this.resting(task, thread)) || task.finished || task.nudged))
+      return false;
     const spent = taskSpend(state, task).usd;
     if (spent < limit) return false;
     if (busy)
@@ -822,7 +902,9 @@ export class TaskReactor {
       );
     await this.setStatus(task, "needs_you", {
       kind: "budget",
-      text: `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} limit, so I stopped it. Raise the limit, use the work as it is, or drop it`,
+      text: team
+        ? `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} limit, so I stopped it. Raise the limit, use the work as it is, or drop it`
+        : `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} budget, so I stopped it. Keep going gives it $${(budget ?? 0).toFixed(2)} more`,
     });
     return true;
   }
@@ -866,6 +948,127 @@ export class TaskReactor {
     return now - since <= SAVE_LIMIT_MS;
   }
 
+  /**
+   * Takes a stopped job on until its work is proven or it needs the person. False when it should get the reminder:
+   * nobody could say what is next, and it never called itself finished.
+   */
+  private async keepGoing(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    threadId: string,
+    decide: NonNullable<TaskReactorOptions["decide"]>,
+  ): Promise<boolean> {
+    if (state.buddySettings?.paused) return true;
+    const last = (state.turns ?? []).findLast((entry) => entry.threadId === threadId);
+    const turn = last?.turnId ?? "";
+    const home = isBuddyHome(state.projects.find((entry) => entry.projectId === task.projectId));
+    const record = await this.recordOf(state, task);
+    const first = firstMove(task, record, home);
+    if (first.kind === "next") return this.make(state, task, first, { turn, record, home });
+
+    const answered = task.questions.filter((question) => question.answer !== undefined).length;
+    const step = [
+      threadId,
+      turn,
+      task.revisions.length,
+      answered,
+      task.tries?.length ?? 0,
+      Boolean(task.finished),
+    ].join();
+    const reading = this.readings.get(task.taskId);
+    if (reading?.step !== step) {
+      this.read(state, task, record, step, decide);
+      return true;
+    }
+    if (!reading.over) return true;
+    if (!reading.decision && !task.finished && !task.nudged) return false;
+    return this.make(state, task, checkedMove(task, reading.decision, record, home), { turn, record, home });
+  }
+
+  /** Asks the Primary, or the job's own buddy without one, how the job goes on. Its answer starts another pass. */
+  private read(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    record: WorkRecord,
+    step: string,
+    decide: NonNullable<TaskReactorOptions["decide"]>,
+  ): void {
+    const reading: Reading = { step, over: false };
+    this.readings.set(task.taskId, reading);
+    const { signal } = this.closing;
+    const ask = async () => {
+      const primary = state.buddies?.find((buddy) => buddy.role === "primary" && !buddy.archived);
+      const reader = primary ?? findBuddy(state, task.buddyId);
+      if (!reader) return;
+      const text = stoppedJobBrief(state, reader, task, record);
+      for (const attempt of [1, 2]) {
+        // Each start of ZLI asks anew: the chat it asked in before may have ended without an answer.
+        const key = `job-read:${task.taskId}:${step}:${attempt}:${Date.now()}`;
+        const said = await decide(state, reader, { key, text }, signal);
+        if (said === "limit" || signal.aborted) return;
+        reading.decision = said ? parseDecision(said) : undefined;
+        if (reading.decision) return;
+      }
+    };
+    const stopped = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    const job = Promise.race([ask(), stopped])
+      .catch((error) => this.options.onError?.(error))
+      .finally(() => {
+        reading.over = true;
+        this.reads.delete(job);
+        if (!signal.aborted) this.schedule();
+      });
+    this.reads.add(job);
+  }
+
+  private async make(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    move: Move,
+    { turn, record, home }: { turn: string; record: WorkRecord; home: boolean },
+  ): Promise<true> {
+    this.readings.delete(task.taskId);
+    const key = `${task.revisions.length}:${task.questions.length}:${task.tries?.length ?? 0}:${turn}`;
+    if (move.kind === "next") {
+      // Noted after it is sent. A crash in between sends it again under the same id, which ZLI takes only once.
+      await this.followUp(state, task, continueText(move.text), `buddy:${task.taskId}:go:${key}`);
+      await this.dispatch(
+        { type: "task.continue", taskId: task.taskId, note: move.text.slice(0, 2_000) },
+        `task:${task.taskId}:go:${key}`,
+      );
+    } else if (move.kind === "ask")
+      await this.dispatch(
+        {
+          type: "task.question.ask",
+          taskId: task.taskId,
+          questionId: stableId(`task-ask:${task.taskId}:${key}`),
+          text: redactSecrets(move.text).text,
+          ...(move.options ? { options: move.options } : {}),
+        },
+        `task:${task.taskId}:ask:${key}`,
+      );
+    else if (move.kind === "stuck")
+      await this.setStatus(task, "needs_you", { kind: "stuck", text: move.text.slice(0, 300) });
+    else {
+      const summary = task.finished?.summary ?? move.text;
+      const screenshots = task.finished?.screenshots ?? [];
+      const proof = jobProof({ finished: { summary, screenshots } }, record, home);
+      await this.recordResult(state, task, summary, screenshots, { proof, checks: record.checks });
+    }
+    return true;
+  }
+
+  /** What ZLI recorded of the job's work, across the chats it ran in and their helpers. */
+  private async recordOf(state: RuntimeProjection, task: TaskProjection): Promise<WorkRecord> {
+    const own = new Set<string>(taskThreadIds(state, task));
+    for (const thread of state.threads) if (thread.startedBy && own.has(thread.startedBy)) own.add(thread.threadId);
+    const { activities } = await this.engine.threadSteps([...own]);
+    return workRecord(
+      activities,
+      (state.checkpoints ?? []).filter((checkpoint) => own.has(checkpoint.threadId)),
+    );
+  }
+
   /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */
   private async ranChecks(state: RuntimeProjection, task: TaskProjection) {
     // Asked for, not read from the state: it leaves out the steps of chats that went quiet, like a failed attempt's.
@@ -882,6 +1085,7 @@ export class TaskReactor {
     task: TaskProjection,
     summary: string,
     screenshots: readonly string[],
+    shown?: { proof: TaskProof; checks: WorkRecord["checks"] },
   ): Promise<void> {
     const checkpoints = (state.checkpoints ?? []).filter((checkpoint) => checkpoint.threadId === task.threadId);
     const paths = new Set<string>();
@@ -895,7 +1099,9 @@ export class TaskReactor {
     const cost = (state.usage ?? [])
       .filter((record) => record.threadId === task.threadId)
       .reduce((sum, record) => sum + (record.usage.costUsd ?? 0), 0);
-    const ran = await this.ranChecks(state, task);
+    const ran =
+      shown?.checks.map(({ command, passed }) => ({ command: shortCommand(command), passed })) ??
+      (await this.ranChecks(state, task));
     const overlaps: TaskResult["overlaps"] = [];
     for (const other of state.tasks ?? []) {
       if (other.taskId === task.taskId || other.projectId !== task.projectId || !isOpenTask(other) || !other.threadId)
@@ -931,6 +1137,7 @@ export class TaskReactor {
         taskId: task.taskId,
         result: {
           summary: summary.slice(0, 2_000) || "Finished.",
+          ...(shown ? { proof: shown.proof } : {}),
           ...(task.finished?.checks ? { checks: task.finished.checks } : {}),
           ...(task.finished?.remaining ? { remaining: task.finished.remaining } : {}),
           ...(ran.length > 0 ? { ran: ran.map(({ command, passed }) => ({ command, passed })) } : {}),
@@ -971,6 +1178,12 @@ export class TaskReactor {
     await this.fail(task, error ? firstSentence(error, 200) : "Its agent stopped with an error.");
   }
 
+  /** Whether a usage limit still has to reset, or did so just now, so its chat is about to go on. */
+  private resetsLater(until: string | undefined): boolean {
+    // While ZLI was closed nothing could go on, so the time counts from its start.
+    return until !== undefined && this.now().getTime() < Math.max(Date.parse(until), this.startedAt) + RESET_GRACE_MS;
+  }
+
   private async switchAway(state: RuntimeProjection, task: TaskProjection, why: string): Promise<void> {
     const buddy = findBuddy(state, task.buddyId);
     const from = task.pick?.provider;
@@ -992,6 +1205,16 @@ export class TaskReactor {
         }))
       )
         return;
+    }
+    const thread = state.threads.find((entry) => entry.threadId === task.threadId);
+    const until = thread?.usageLimit?.resetsAt;
+    if (thread && until && runsUntilDone(task) && thread.providerSessionId && this.resetsLater(until)) {
+      await this.dispatch(
+        { type: "thread.limit.resume", threadId: thread.threadId, autoResume: true },
+        `task:${task.taskId}:resume:${thread.threadId}:${until}`,
+      );
+      await this.dispatch({ type: "task.wait", taskId: task.taskId, until }, `task:${task.taskId}:wait:${until}`);
+      return;
     }
     await this.setStatus(task, "needs_you", { kind: "stuck", text: `${why}; no other agent can take over` });
   }
@@ -1054,14 +1277,16 @@ export class TaskReactor {
             `buddy:${task.taskId}:answer:${event.questionId}`,
           );
         // The person's own answer is kept, so the buddy does not ask the same thing on its next job.
-        if (question) await this.learn(task, lessonFromAnswer(task, question.text, event.answer), event.questionId);
+        // A yes to one step is no standing permission.
+        if (question && question.options?.[0] !== BIG_STEP_ANSWERS[0])
+          await this.learn(task, lessonFromAnswer(task, question.text, event.answer), event.questionId);
         return;
       }
       case "task.revised":
         if (task.threadId)
           await this.followUp(state, task, reviseText(event.note), `buddy:${task.taskId}:revise:${envelope.sequence}`);
         // A change the person asked for is kept at once. A reviewer's notes wait for the daily look-back.
-        if (!isReviewNote(event.note))
+        if (!isReviewNote(event.note) && event.note !== KEEP_GOING)
           await this.learn(task, lessonFromRevision(task, event.note), `revise:${envelope.sequence}`);
         return;
       case "task.result.recorded":
@@ -1341,6 +1566,15 @@ function isReviewNote(note: string): boolean {
 }
 
 /**
+ * Whether the buddy only plans this job and gives it to the team, from the project's checkout: the Primary, on work
+ * nobody asked for just now, such as a routine. What the person asks for, and a team's task, it does itself on a
+ * branch of its own, so it can be checked, kept going and merged like any other buddy's.
+ */
+function handsOut(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection | undefined): boolean {
+  return buddy?.role === "primary" && !runsUntilDone(task) && !teamOf(state, task);
+}
+
+/**
  * The folder a job shares with others of its kind, or undefined for a job with its own worktree: a buddy's home
  * for its web jobs, a project's checkout for the Primary's jobs there. A review reads its parent's worktree, so
  * when that is a shared folder the review holds it too: otherwise the buddy's next job could start there, change
@@ -1356,7 +1590,7 @@ function sharedPlace(state: RuntimeProjection, task: TaskProjection): string | u
   const project = state.projects.find((candidate) => candidate.projectId === task.projectId);
   if (!project) return undefined;
   if (isBuddyHome(project)) return `home:${task.buddyId}`;
-  if (findBuddy(state, task.buddyId)?.role !== "primary" || teamOf(state, task)) return undefined;
+  if (!handsOut(state, task, findBuddy(state, task.buddyId))) return undefined;
   // As in placement: the Primary works in the project's checkout only when there is a ready one.
   const checkout = state.worktrees.some(
     (worktree) => worktree.projectId === task.projectId && worktree.kind === "checkout" && worktree.status === "ready",
@@ -1367,6 +1601,21 @@ function sharedPlace(state: RuntimeProjection, task: TaskProjection): string | u
 /** One preparing attempt of a job: a new attempt (Try again) changes its updatedAt. */
 function attemptKey(task: TaskProjection): string {
   return `${task.taskId}:${task.updatedAt}`;
+}
+
+/** Whether the person wrote in the job's own chat since it began to wait for them. */
+function wroteSince(state: RuntimeProjection, task: TaskProjection): boolean {
+  return (state.messages ?? []).some(
+    ({ threadId, role, queueId, text, createdAt }) =>
+      threadId === task.threadId &&
+      role === "user" &&
+      !queueId?.startsWith("buddy:") &&
+      text !== CONTINUE_PROMPT &&
+      // A chat that goes on after a usage limit is free again, but that answers no question.
+      !(text === RESUME_TEXT && task.needs?.kind === "question") &&
+      createdAt !== undefined &&
+      Date.parse(createdAt) > Date.parse(task.updatedAt),
+  );
 }
 
 /** Whether an idle chat's last message never started a turn, as when Stop is pressed while it is being sent. */

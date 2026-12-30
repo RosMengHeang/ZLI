@@ -100,7 +100,7 @@ export function describeAppsCall(
 ): { apps: string; actions: string; details: string } {
   const name = tool.replace(/^mcp__.+?__/u, "").toUpperCase();
   const args = params ?? {};
-  const show = (value: unknown) => clip(typeof value === "string" ? value : JSON.stringify(value, null, 2));
+  const show = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
   if (name === "COMPOSIO_MULTI_EXECUTE_TOOL" && Array.isArray(args.tools)) {
     const tools = args.tools as { tool_slug?: unknown; arguments?: unknown }[];
     const slugs = tools.map((entry) => (typeof entry?.tool_slug === "string" ? entry.tool_slug : "?"));
@@ -270,8 +270,4 @@ function appOf(slug: string): string {
 function readable(slug: string): string {
   const [head = "", ...rest] = slug.split("_");
   return `${appOf(head)}: ${rest.join(" ").toLowerCase()}`;
-}
-
-function clip(text: string): string {
-  return text.length > 1_200 ? `${text.slice(0, 1_200)}…` : text;
 }

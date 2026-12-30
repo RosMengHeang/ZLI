@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 
 const HIDDEN_KEY = "zli.computerColumn.hidden";
 /** Below this tile width the column would squeeze the chat, so it opens over the chat instead, on request. */
@@ -20,7 +20,7 @@ function readHidden(): boolean {
  * closes it in every chat, remembered per browser profile. Storage can be missing or blocked, so it never throws.
  */
 export function useComputerColumnShown(): boolean {
-  return !useSyncExternalStore(subscribe, () => hidden);
+  return !useExternalStore(subscribe, () => hidden);
 }
 
 export function setComputerColumnShown(shown: boolean): void {

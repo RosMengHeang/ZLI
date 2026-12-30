@@ -28,6 +28,11 @@ export const PHONE_COMMANDS = [
   "secrets.save",
   // The runtime serves only files that one of the thread's own messages carries.
   "thread.attachment.read",
+  // Answers only with a page the agent already showed in that chat.
+  "thread.visual.read",
+  "thread.history",
+  // A message for an agent in another chat, from "@" in the message box.
+  "thread.a2a",
   "session.delete",
   "worktree.create",
   "worktree.import",
@@ -45,9 +50,14 @@ export const PHONE_COMMANDS = [
   "review.pr.create",
   "review.pr.comments",
   "review.pr.checkLog",
+  "review.pr.lookup",
+  // Names only, for "@" in the message box.
+  "files.list",
   "files.diff",
   "files.readData",
   "files.readImage",
+  // Video files only, from the worktree and the folders agents save recordings in.
+  "files.readVideo",
   "buddy.chat.send",
   "buddy.create",
   "buddy.update",
@@ -63,6 +73,15 @@ export const PHONE_COMMANDS = [
   "buddies.pause",
   "buddies.resume",
   "buddies.quality",
+  "buddies.jobs.set",
+  "buddies.watch.set",
+  "buddies.watch.offered",
+  "buddies.watch.mute",
+  "buddies.follow.remove",
+  "buddies.manage.set",
+  "buddies.manage.remove",
+  "buddies.manage.stop",
+  "buddy.report.pass",
   "buddies.about.add",
   "buddies.about.remove",
   "buddies.team",
@@ -71,8 +90,20 @@ export const PHONE_COMMANDS = [
   "task.cancel",
   "goal.stop",
   "task.retry",
+  "task.assign",
+  // What "$" and "#" in the message box list. Phones read skills and issues and never change them.
+  "skills.list",
+  "issues.sources",
+  "issues.list",
+  "issues.get",
   "limits.read",
+  // Names only: a saved key never leaves the runtime.
+  "accounts.list",
   "usage.read",
+  // The runtime finds the process itself from the chat's own recorded steps, and refuses any other program.
+  "devserver.agentServers",
+  "devserver.stopBackground",
+  "devserver.stopAgentServer",
 ] as const satisfies readonly RuntimeCommand["type"][];
 
 export type PhoneCommandType = (typeof PHONE_COMMANDS)[number];
@@ -153,6 +184,44 @@ export function checkPhoneMessage(
   }
 }
 
+/** What a phone may do in a chat on another machine: talk to it, stop it and answer it. */
+export const MACHINE_PHONE_COMMANDS = [
+  "thread.send",
+  "thread.queue",
+  "thread.queue.remove",
+  "thread.steer",
+  "thread.interrupt",
+  "thread.stop",
+  "thread.respond",
+  "thread.user-input",
+  "thread.attachment.read",
+  "thread.visual.read",
+] as const satisfies readonly PhoneCommandType[];
+
+const machinePhoneCommands = new Set<string>(MACHINE_PHONE_COMMANDS);
+
+/** `checkPhoneMessage` for a connection to another machine. `projection` is that machine's. */
+export function checkMachineMessage(
+  input: unknown,
+  projection: PolicyProjection,
+  options: PhonePolicyOptions = {},
+): PhoneMessageDecision {
+  const decision = checkPhoneMessage(input, projection, options);
+  if (decision.kind !== "forward") return decision;
+  const { message } = decision;
+  if (message.type === "terminal.attach") {
+    return { kind: "invalid", reason: "Phones do not open terminals on other computers." };
+  }
+  if (message.type === "command" && !machinePhoneCommands.has(message.request.command.type)) {
+    return {
+      kind: "reject",
+      commandId: message.request.commandId,
+      reason: "From the phone you can only message, stop and answer chats on other computers.",
+    };
+  }
+  return decision;
+}
+
 /** A phone on the relay could be anywhere, so it types into terminals only when the desktop allows it. */
 function routeRejection(request: RpcRequest, options: PhonePolicyOptions): string | undefined {
   if (options.route !== "relay" || options.remoteTerminalInput === true) return undefined;
@@ -216,7 +285,10 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
     case "review.pr.create":
     case "review.pr.comments":
     case "review.pr.checkLog":
+    case "review.pr.lookup":
     case "files.readImage":
+    case "files.readVideo":
+    case "files.list":
       return hasWorktree(projection, command.worktreeId) ? undefined : "That worktree does not exist.";
     case "files.readData":
       if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
@@ -238,6 +310,11 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
       return command.attachments?.some((attachment) => attachment.path !== undefined)
         ? "Phones send attachments as file contents, not desktop paths."
         : undefined;
+    case "task.assign":
+      // A job the person gives a buddy from a chat; reviews and the parts of a plan come from the desktop.
+      return command.task.kind === "job" && command.task.origin.kind === "chat"
+        ? undefined
+        : "Phones give buddies jobs from a chat only.";
     case "buddy.create":
       // A buddy made on a phone is a teammate; the Primary changes only through setPrimary.
       return command.buddy.role === "buddy" ? undefined : "Phones make buddies, not a new Primary.";

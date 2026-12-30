@@ -355,6 +355,10 @@ describe("TerminalDrawer", () => {
           }),
         );
       await history([chunk(1, "one ")]);
+      // Its size is not known before it shows, so the shell is told none.
+      const resized = () => dispatched.filter(({ command }) => command.type === "terminal.resize");
+      act(() => vi.advanceTimersByTime(200));
+      expect(new Set(resized().map(({ command }) => command.terminalId))).toEqual(new Set([secondId]));
       act(() => shows.get(host)?.(true));
       const webgl = () => view.addons.filter((addon) => addon instanceof xterm.FakeWebglAddon && !addon.disposed);
       expect(webgl()).toHaveLength(1);
@@ -384,6 +388,7 @@ describe("TerminalDrawer", () => {
       expect([again.cols, again.rows]).toEqual([120, 40]);
       const writes = () => dispatched.filter((request) => request.command.type === "terminal.write").length;
       again.type("\x1b[?1;2c");
+      again.type("\x1b[O");
       expect(writes()).toBe(0);
       again.drawn();
       again.type("\x1b[?1;2c");
@@ -398,6 +403,44 @@ describe("TerminalDrawer", () => {
       await history([chunk(1, "one "), chunk(2, "two"), chunk(3, " bye")]);
       const last = xterm.FakeTerminal.instances.at(-1) as InstanceType<typeof xterm.FakeTerminal>;
       expect(last.text()).toBe("one two bye\r\n\x1b[90m[process exited with code 1]\x1b[0m\r\n");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a hidden terminal whose first output the runtime may have dropped", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        disconnect() {}
+        observe() {
+          this.callback([{ isIntersecting: false }]);
+        }
+        constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      },
+    );
+    try {
+      const { bridge, emit } = makeBridge();
+      await render(bridge, [
+        { terminalId: firstId, worktreeId, title: "Terminal 1", status: "running", lastSequence: 0 },
+        { terminalId: secondId, worktreeId, title: "Terminal 2", status: "running", lastSequence: 0 },
+      ]);
+      const view = xterm.FakeTerminal.instances[0];
+      // A progress line redraws itself in place: thousands of chunks, one row on screen.
+      const progress = base64(new TextEncoder().encode("\r50%"));
+      const chunks = Array.from({ length: 5_000 }, (_, index) => ({
+        terminalId: firstId,
+        sequence: index + 1,
+        bytesBase64: progress,
+      }));
+      await act(async () =>
+        emit({ kind: "snapshot", snapshot: { terminalId: firstId, chunks, nextSequence: 5_000, truncated: false } }),
+      );
+      await act(async () => vi.advanceTimersByTime(6 * 60_000));
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(view?.disposed).toBe(false);
     } finally {
       vi.unstubAllGlobals();
       vi.useRealTimers();

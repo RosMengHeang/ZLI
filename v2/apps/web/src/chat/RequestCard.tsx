@@ -12,7 +12,7 @@ import { Button, cx } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuEntry } from "../ui/Menu.js";
 import { insertAtCaret, usePastedSecrets } from "./PastedSecrets.js";
-import { type RequestAsker, RequestBody, RequestHead, type RequestPosition } from "./RequestFrame.js";
+import { type AskingChat, type RequestAsker, RequestBody, RequestHead, type RequestPosition } from "./RequestFrame.js";
 import { SecretCard } from "./SecretCard.js";
 
 import "./requestCard.css";
@@ -26,6 +26,8 @@ export type PendingRequest = {
   projectId?: string | undefined;
   /** The buddy that asks. The card shows its name and face; without one it shows the provider's mark. */
   buddy?: RequestAsker["buddy"];
+  /** The chat that asks, when the card shows outside of it, and what the Primary would answer. */
+  chat?: AskingChat | undefined;
   /** Resolve with false when the answer did not land, or throw, and the card says so and offers the choices again. */
   onRespond(decision: unknown): Promise<unknown>;
   onAnswer(answers: Record<string, string>): Promise<unknown>;
@@ -250,7 +252,7 @@ function editClass(label: string): string | undefined {
 type WiderChoice = Exclude<MenuEntry, "separator">;
 const FULL_ACCESS = "zli:full-access";
 
-function ApprovalCard({ request, provider, displayName, buddy, position, onRespond, onFullAccess }: CardProps) {
+function ApprovalCard({ request, provider, displayName, buddy, chat, position, onRespond, onFullAccess }: CardProps) {
   const view = useMemo(() => describeApproval(provider, request.payload), [provider, request.payload]);
   const name = buddy?.name ?? displayName;
   const id = useId();
@@ -281,10 +283,9 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
       run: () => void answer.send(FULL_ACCESS, onFullAccess),
     });
 
-  // A tool's own "command" input is not a command ZLI knows will run, so it keeps its label.
-  const lead = view.fields.find(
-    ({ label }) => TARGETS.has(label) && !(label === "Command" && view.title.startsWith("Use ")),
-  );
+  // A tool's or an app's own "command" input is not a command ZLI knows will run, so it keeps its label.
+  const labelled = view.title.startsWith("Use ") || request.payload.kind === "app-action";
+  const lead = view.fields.find(({ label }) => TARGETS.has(label) && !(label === "Command" && labelled));
   const fields = view.fields.filter((field) => field !== lead);
   const command = lead?.label === "Command" ? lead.value : undefined;
   const { rest, heading } = approvalLine(name, view.title, command);
@@ -312,6 +313,7 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
       <RequestHead
         id={`${id}-title`}
         asker={{ provider, buddy }}
+        chat={chat}
         title={
           <>
             <strong>{name}</strong> <span className="chat-request-does">{rest}</span>
@@ -433,11 +435,13 @@ function Lines({ text }: { text: string }) {
  * Several questions are asked one at a time, the way a person would ask them, with a step for each so any can be
  * revisited. Picking a choice moves on by itself; a typed answer moves on with Next or Enter. Digits pick.
  */
-function QuestionCard({ request, provider, displayName, projectId, buddy, position, onAnswer }: CardProps) {
+function QuestionCard({ request, provider, displayName, projectId, buddy, chat, position, onAnswer }: CardProps) {
   const questions = useMemo(() => describeQuestions(request.payload), [request.payload]);
   const name = buddy?.name ?? displayName;
   const id = useId();
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  // Typed words can match a choice on the way to a longer answer, so they stay in the field until one is picked.
+  const [typed, setTyped] = useState<Record<string, boolean>>({});
   const [step, setStep] = useState(0);
   const answer = useAnswer(name);
   const cardRef = useRef<HTMLElement>(null);
@@ -449,8 +453,10 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, positi
   const answered = (key: string | undefined) => (key ? (answers[key] ?? "").trim().length > 0 : false);
   const open = questions.flatMap((question, index) => (answered(question.id) ? [] : [index + 1]));
   const complete = open.length === 0;
-  const set = (key: string, value: string) => {
-    if (!answer.locked) setAnswers((existing) => ({ ...existing, [key]: value }));
+  const set = (key: string, value: string, byTyping: boolean) => {
+    if (answer.locked) return;
+    setAnswers((existing) => ({ ...existing, [key]: value }));
+    setTyped((existing) => ({ ...existing, [key]: byTyping }));
   };
   const next = () => {
     if (!answered(current?.id)) return;
@@ -458,7 +464,7 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, positi
     else if (complete) void answer.send("answers", () => onAnswer(answers));
   };
   const pick = (key: string, value: string) => {
-    set(key, value);
+    set(key, value, false);
     // Arrow keys walk through the choices, so only a real pick moves on, after a beat to show the choice.
     if (at < last && !arrowed.current)
       window.setTimeout(() => setStep((shown) => (shown === at ? shown + 1 : shown)), 160);
@@ -518,6 +524,7 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, positi
       <RequestHead
         id={`${id}-title`}
         asker={{ provider, buddy }}
+        chat={chat}
         title={
           <>
             <strong>{name}</strong> has {several ? `${questions.length} questions` : "a question"}
@@ -596,7 +603,8 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, positi
             }
             stepped={several}
             value={answers[current.id] ?? ""}
-            onChange={set}
+            typed={typed[current.id] ?? false}
+            onType={(key, value) => set(key, value, true)}
             onPick={pick}
           />
         </RequestBody>
@@ -616,7 +624,8 @@ function Question({
   topic,
   stepped,
   value,
-  onChange,
+  typed,
+  onType,
   onPick,
 }: {
   question: InputQuestion;
@@ -625,21 +634,22 @@ function Question({
   /** The steps above already show the topic, so it is only read aloud. */
   stepped: boolean;
   value: string;
-  onChange(id: string, value: string): void;
-  /** A choice was picked, as opposed to typed. */
+  /** The value was typed, even when it reads the same as a choice. */
+  typed: boolean;
+  onType(id: string, value: string): void;
   onPick(id: string, value: string): void;
 }) {
-  const picked = question.options.some((option) => option.label === value);
+  const picked = typed ? undefined : question.options.find((option) => option.label === value)?.label;
   const group = useId();
   const box = useRef<HTMLInputElement>(null);
   // Read when the key is saved, which can be after more was typed.
-  const typed = useRef("");
-  typed.current = picked ? "" : value;
+  const own = useRef("");
+  own.current = picked === undefined ? value : "";
   const pastedSecrets = usePastedSecrets({
     projectId,
     masked: question.secret,
     box,
-    onText: (pasted) => onChange(question.id, insertAtCaret(box.current, typed.current, pasted)),
+    onText: (pasted) => onType(question.id, insertAtCaret(box.current, own.current, pasted)),
   });
   return (
     <fieldset className="chat-request-question">
@@ -650,12 +660,12 @@ function Question({
         <span className="chat-request-ask">{question.question}</span>
       </legend>
       {question.options.map((option, index) => (
-        <label key={option.label} className={cx("chat-request-option", value === option.label && "is-picked")}>
+        <label key={option.label} className={cx("chat-request-option", picked === option.label && "is-picked")}>
           <input
             className="sr-only"
             type="radio"
             name={group}
-            checked={value === option.label}
+            checked={picked === option.label}
             onChange={() => onPick(question.id, option.label)}
           />
           <span className="chat-request-digit" aria-hidden="true">
@@ -683,8 +693,8 @@ function Question({
             autoComplete="off"
             aria-label={question.options.length > 0 ? `${question.question}, other answer` : question.question}
             placeholder={question.options.length > 0 ? "Or type your own answer" : "Your answer"}
-            value={picked ? "" : value}
-            onChange={(event) => onChange(question.id, event.target.value)}
+            value={picked === undefined ? value : ""}
+            onChange={(event) => onType(question.id, event.target.value)}
           />
         </label>
       ) : null}

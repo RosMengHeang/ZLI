@@ -20,6 +20,8 @@ export interface RuntimeTransport {
   close(): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: () => void): () => void;
+  /** The other side answers `thread.steps`, so quiet chats' steps can be left out as with `parkedSteps`. */
+  readonly parkedSteps?: boolean;
 }
 
 export type TerminalClientMessage =
@@ -274,7 +276,8 @@ export class RuntimeClient {
       ClientWireMessage.parse({
         type: "subscribe",
         afterSequence: this.#store.current()?.lastSequence ?? 0,
-        ...(this.#parkedSteps ? { parkedSteps: true } : {}),
+        ...(this.#parkedSteps || transport.parkedSteps ? { parkedSteps: true } : {}),
+        ...(transport.parkedSteps ? { keepsSteps: true } : {}),
       }),
     );
     if (this.#terminalAttachments.size > 0) void this.#reattachTerminals(transport);

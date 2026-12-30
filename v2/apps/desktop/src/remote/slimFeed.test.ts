@@ -16,4 +16,15 @@ describe("the phone's light feed", () => {
     expect(messages?.[0]?.visual).toEqual({ ...visual, html: "-" });
     expect(messages?.[1]).toBe(projection.messages?.[1]);
   });
+
+  it("keeps only the latest context size of each chat", () => {
+    const usage = [
+      { usageId: "1", threadId: "a", usage: { contextTokens: 10 } },
+      { usageId: "2", threadId: "b", usage: { contextTokens: 5 } },
+      { usageId: "3", threadId: "a", usage: { contextTokens: 20 } },
+      { usageId: "4", threadId: "a", usage: { inputTokens: 1 } },
+    ];
+    const slim = slimProjection({ usage } as unknown as RuntimeProjection, new Set());
+    expect(slim.usage?.map((record) => (record as unknown as { usageId: string }).usageId).sort()).toEqual(["2", "3"]);
+  });
 });

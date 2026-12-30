@@ -6,6 +6,7 @@ import { crc32, deflateSync } from "node:zlib";
 
 import type { ProviderCapabilities, ThreadId } from "@zli-v2/contracts";
 
+import { ONE_MARKER } from "../buddies/manageBrief.js";
 import type {
   ProviderAccount,
   ProviderAdapter,
@@ -61,6 +62,15 @@ export class MockProviderAdapter implements ProviderAdapter {
     session.status = "working";
     setTimeout(() => {
       if (!this.sessions.has(input.threadId)) return;
+      // ZLI asks how a stopped job or chat goes on: the mock always says it is done.
+      if (input.text.includes(ONE_MARKER)) {
+        const text = "[[done]]The mock agent did it.[[/done]]";
+        this.emit({ type: "turn.started", threadId: input.threadId, turnId });
+        this.emit({ type: "assistant.delta", threadId: input.threadId, turnId, text });
+        this.emit({ type: "turn.completed", threadId: input.threadId, turnId, status: "completed" });
+        session.status = "idle";
+        return;
+      }
       if (input.text.includes("[hold]")) {
         this.emit({ type: "turn.started", threadId: input.threadId, turnId });
         return;

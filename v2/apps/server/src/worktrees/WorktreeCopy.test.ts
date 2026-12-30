@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { copyIntoWorktree } from "./WorktreeCopy.js";
+import { copyIntoWorktree, copyTree } from "./WorktreeCopy.js";
 import { readZliConfig, setupCommandsHash } from "./zliConfig.js";
 
 const roots: string[] = [];
@@ -139,5 +139,53 @@ describe("copyIntoWorktree", () => {
     expect(report.copied).toEqual(["secrets", "apps/web/.env"]);
     await expect(readFile(join(worktreePath, "secrets", "key.pem"), "utf8")).resolves.toBe("key\n");
     await expect(readFile(join(worktreePath, "secrets", "escape.txt"), "utf8")).rejects.toThrow();
+  });
+});
+
+describe("copyTree", () => {
+  const options = { recursive: true, errorOnExist: true, force: false } as const;
+
+  it("copies a large nested folder whole, empty folders and file modes included", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zli-copy-tree-"));
+    roots.push(root);
+    const source = join(root, "from");
+    for (let index = 0; index < 60; index += 1) {
+      await mkdir(join(source, `p${index % 7}`, "lib", `${index % 3}`), { recursive: true });
+      await writeFile(join(source, `p${index % 7}`, "lib", `${index % 3}`, `f${index}.js`), `file ${index}`);
+    }
+    await mkdir(join(source, "empty"));
+    await writeFile(join(source, "tool.sh"), "#!/bin/sh\n");
+    if (process.platform !== "win32") {
+      await chmod(join(source, "tool.sh"), 0o755);
+      await chmod(join(source, "p1"), 0o555);
+    }
+    await copyTree(source, join(root, "to"), options);
+    const listing = async (at: string) => {
+      const entries = await readdir(at, { recursive: true, withFileTypes: true });
+      const lines = entries.map(async (entry) => {
+        const path = join(entry.parentPath, entry.name);
+        const text = entry.isFile() ? await readFile(path, "utf8") : "folder";
+        return `${relative(at, path)} ${(await stat(path)).mode} ${text}`;
+      });
+      return (await Promise.all(lines)).sort();
+    };
+    expect(await listing(join(root, "to"))).toEqual(await listing(source));
+    if (process.platform !== "win32") for (const at of ["from", "to"]) await chmod(join(root, at, "p1"), 0o755);
+  });
+
+  it("stops at the first failure, and has nothing still copying when it reports it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zli-copy-fail-"));
+    roots.push(root);
+    const source = join(root, "from");
+    await mkdir(source);
+    for (let index = 0; index < 200; index += 1) await writeFile(join(source, `f${index}`), "x");
+    await symlink(source, join(source, "link"), "junction");
+    const target = join(root, "to");
+    const refuse = { ...options, filter: () => Promise.reject(new Error("refused")) };
+    await expect(copyTree(source, target, refuse)).rejects.toThrow("refused");
+    const left = (await readdir(target)).length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await readdir(target)).length).toBe(left);
+    await expect(copyTree(source, target, options)).rejects.toThrow(/EEXIST/u);
   });
 });

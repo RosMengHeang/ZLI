@@ -1,16 +1,8 @@
 import type { BuddyLook } from "@zli-v2/contracts";
-import {
-  type CSSProperties,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useExternalStore } from "../runtime/useExternalStore.js";
 import { useAppSettings } from "../settings/appSettings.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
-
 import { type Buddy, buddyHex } from "./buddies.js";
 import type { BuddyActivity } from "./buddyMotion.js";
 import { canPlay, joinStage, type StageCast, type StagePart } from "./buddyStage.js";
@@ -134,7 +126,7 @@ export function BuddyAvatar({
   attentive?: boolean | undefined;
 }) {
   const { animateTeammates } = useAppSettings();
-  const reduced = useSyncExternalStore(onReducedMotion, reducedMotion, () => true);
+  const reduced = useExternalStore(onReducedMotion, reducedMotion, () => true);
   const host = useRef<HTMLSpanElement>(null);
   useBuddyMotion(
     host,

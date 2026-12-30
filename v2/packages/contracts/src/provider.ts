@@ -188,6 +188,11 @@ export const ThreadProjection = z.object({
   capabilities: ProviderCapabilities,
   errorMessage: z.string().min(1).optional(),
   /**
+   * When it failed, or its agent died in the middle of a turn. Gone once it runs again. Unlike updatedAt, a rename
+   * does not move it.
+   */
+  failedAt: z.string().datetime({ offset: true }).optional(),
+  /**
    * Set while the agent is stopped at the plan's usage limit. With autoResume, ZLI tells it to carry on
    * once the limit resets.
    */
@@ -203,6 +208,11 @@ export const ThreadProjection = z.object({
    * person a question or to approve a plan; it says what it needs in its reply instead.
    */
   unattended: z.literal(true).optional(),
+  /** The buddy whose own conversation with the person this is. It shows on that buddy's page, never among the chats. */
+  buddyChat: z.string().min(1).max(200).optional(),
+  /** A one-off chat in which the Primary looks at what a watched chat did. It has no tools: see `canJudge`.
+   * "manage": it decides the next step of a chat it was given. Those count toward a daily limit of their own. */
+  judging: z.union([z.literal(true), z.literal("manage")]).optional(),
   model: z.string().min(1).max(200).optional(),
   /**
    * The model the agent runs instead of `model`, when it switched on its own, as Droid does to a Droid Core
@@ -318,6 +328,17 @@ export const ThreadAttachmentData = z.object({
   dataBase64: z.string(),
 });
 export type ThreadAttachmentData = z.infer<typeof ThreadAttachmentData>;
+
+/** The HTML of a page the agent showed, for a client whose copy of the message came without it. */
+export const ThreadVisualReadCommand = z.object({
+  type: z.literal("thread.visual.read"),
+  threadId: ThreadId,
+  messageId: z.string().min(1).max(200),
+});
+export type ThreadVisualReadCommand = z.infer<typeof ThreadVisualReadCommand>;
+
+export const ThreadVisualData = z.object({ html: z.string() });
+export type ThreadVisualData = z.infer<typeof ThreadVisualData>;
 
 /** The most HTML one show_html call can put in the chat. */
 export const MAX_VISUAL_HTML_CHARS = 512 * 1024;

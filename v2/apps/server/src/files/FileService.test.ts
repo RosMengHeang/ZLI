@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
-import { MAX_EDITABLE_FILE_BYTES, MAX_PREVIEW_FILE_BYTES, WorktreeId } from "@zli-v2/contracts";
+import { MAX_EDITABLE_FILE_BYTES, MAX_PREVIEW_FILE_BYTES, VIDEO_CHUNK_BYTES, WorktreeId } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GitProcess } from "../git/GitProcess.js";
@@ -125,6 +125,35 @@ describe("FileService.list", () => {
     const result = await new FileService().list(directory);
 
     expect(result.files).toEqual([{ path: "first.ts", status: "untracked" }]);
+  });
+});
+
+describe("FileService.listSince", () => {
+  it("leaves out a list the asker already holds, and sends it again once anything shown in it changes", async () => {
+    const root = await repository();
+    const service = new FileService();
+    const first = await service.listSince(root);
+    expect(first).toEqual({ ...(await service.list(root)), version: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+    expect(await service.listSince(root, first.version)).toEqual({
+      files: [],
+      truncated: false,
+      version: first.version,
+      unchanged: true,
+    });
+
+    await writeFile(join(root, "src", "app.ts"), "one\n");
+    const edited = await service.listSince(root, first.version);
+    expect(edited.unchanged).toBeUndefined();
+    expect(edited.files).toContainEqual(expect.objectContaining({ path: "src/app.ts", additions: 1 }));
+
+    // The same files with the same state, but another line count.
+    await writeFile(join(root, "src", "app.ts"), "one\ntwo\nthree\n");
+    const again = await service.listSince(root, edited.version);
+    expect(again.files).toContainEqual(expect.objectContaining({ path: "src/app.ts", additions: 3 }));
+
+    await writeFile(join(root, "new.ts"), "x");
+    expect((await service.listSince(root, again.version)).files.map((file) => file.path)).toContain("new.ts");
+    expect((await service.listSince(root, "something else")).files.length).toBeGreaterThan(0);
   });
 });
 
@@ -332,6 +361,51 @@ describe("FileService.readImage", () => {
     await writeFile(shot, png);
     const service = new FileService({ droidHomes: { userHome, accountsDir: join(userHome, "missing") } });
     expect(await service.readImage(root, shot, temp)).toMatchObject({ path: shot });
+  });
+});
+
+describe("FileService.readVideo", () => {
+  async function folder(prefix: string): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), prefix));
+    directories.push(directory);
+    return directory;
+  }
+
+  it("reads a video in parts that join into the file, by relative and absolute path", async () => {
+    const root = await repository();
+    const temp = await folder("zli-temp-");
+    const bytes = Buffer.alloc(VIDEO_CHUNK_BYTES + 1_000, 7);
+    bytes.writeUInt32BE(0xdeadbeef, VIDEO_CHUNK_BYTES + 10);
+    await writeFile(join(root, "demo.MP4"), bytes);
+    await writeFile(join(temp, "demo.webm"), bytes);
+    const service = new FileService();
+    for (const [path, mimeType] of [
+      ["demo.MP4", "video/mp4"],
+      [join(temp, "demo.webm"), "video/webm"],
+    ] as const) {
+      const first = await service.readVideo(root, path, 0, temp);
+      const second = await service.readVideo(root, path, VIDEO_CHUNK_BYTES, temp);
+      expect(first).toMatchObject({ mimeType, size: bytes.length, offset: 0, version: second.version });
+      const joined = [first, second].map((part) => Buffer.from(part.dataBase64, "base64"));
+      expect(Buffer.concat(joined).equals(bytes)).toBe(true);
+      expect((await service.readVideo(root, path, bytes.length, temp)).dataBase64).toBe("");
+    }
+  });
+
+  it("refuses other folders and files that are not videos", async () => {
+    const root = await repository();
+    const temp = await folder("zli-temp-");
+    const elsewhere = await folder("zli-elsewhere-");
+    await writeFile(join(elsewhere, "private.mp4"), "x");
+    await writeFile(join(temp, "notes.txt"), "secret");
+    const service = new FileService();
+    const outside = "ZLI plays videos from the worktree";
+    await expect(service.readVideo(root, join(elsewhere, "private.mp4"), 0, temp)).rejects.toThrow(outside);
+    await expect(service.readVideo(root, relative(root, join(elsewhere, "private.mp4")), 0, temp)).rejects.toThrow(
+      outside,
+    );
+    await expect(service.readVideo(root, join(temp, "notes.txt"), 0, temp)).rejects.toThrow("plays video files only");
+    await expect(service.readVideo(root, "gone.mp4", 0, temp)).rejects.toThrow("File not found");
   });
 });
 

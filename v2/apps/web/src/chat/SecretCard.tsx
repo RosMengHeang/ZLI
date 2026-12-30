@@ -11,13 +11,15 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button, cx, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
-import { type RequestAsker, RequestBody, RequestHead, type RequestPosition } from "./RequestFrame.js";
+import { type AskingChat, type RequestAsker, RequestBody, RequestHead, type RequestPosition } from "./RequestFrame.js";
 
 type SecretCardProps = {
   request: ThreadRequestProjection;
   provider: string;
   displayName: string;
   buddy?: RequestAsker["buddy"];
+  /** The chat that asks, when the card shows outside of it. */
+  chat?: AskingChat | undefined;
   position?: RequestPosition | undefined;
 };
 
@@ -34,6 +36,7 @@ function SecretForm({
   provider,
   displayName,
   buddy,
+  chat,
   position,
 }: SecretCardProps & { secret: SecretRequestPayload["secret"] }) {
   const { bridge, dispatch } = useRuntime();
@@ -79,6 +82,7 @@ function SecretForm({
       <RequestHead
         id={`${id}-title`}
         asker={{ provider, buddy }}
+        chat={chat}
         title={
           <>
             <strong>{buddy?.name ?? displayName}</strong> needs a secret

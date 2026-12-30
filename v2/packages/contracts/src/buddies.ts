@@ -4,6 +4,7 @@ import { keepNotes } from "./memoryGuard.js";
 import { PermissionMode, ProviderKind, ThreadAttachmentUpload, type ThreadProjection } from "./provider.js";
 import { hideSecretCodes } from "./secrets.js";
 import { jobSpend } from "./teamWork.js";
+import { DEFAULT_WATCH, Follow, Managed, Report, Watch } from "./watch.js";
 
 /**
  * Buddies are named helpers that take jobs. Each job runs as its own chat in its own worktree; the
@@ -59,25 +60,39 @@ export function isBuddyHome(project: { path: string } | undefined): boolean {
   return folder.toLowerCase() === BUDDY_HOMES_FOLDER;
 }
 
-type MaybeBuddyThread = Pick<ThreadProjection, "threadId" | "name" | "sessionId" | "unattended">;
-type ChatOwners = readonly Pick<BuddyProjection, "name" | "chatThreadId">[] | undefined;
+type MaybeBuddyThread = Pick<
+  ThreadProjection,
+  "threadId" | "worktreeId" | "name" | "sessionId" | "unattended" | "buddyChat"
+>;
+type ChatOwners =
+  | {
+      buddies?: readonly Pick<BuddyProjection, "name" | "chatThreadId" | "home">[] | undefined;
+      tasks?: readonly Pick<TaskProjection, "threadId">[] | undefined;
+    }
+  | undefined;
 
 /**
  * Tells a buddy's own conversation with the person, which lives on the Buddies page, from every other chat. A buddy
- * keeps only its newest thread's id. The ones it had before carry the "<name> chat" name ZLI gave them, and no session:
- * a chat of the same name that a person or an agent started always has one.
+ * keeps only its newest thread's id, and marks each thread it opens. Threads from before the mark are known by where
+ * they ran: unattended in a buddy's home, and not one of its web jobs, which work there too. Those from before homes
+ * carry the "<name> chat" name ZLI gave them, and no session, which a chat a person or an agent started always has.
  */
-export function buddyChatRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
-  const threads = new Set((buddies ?? []).map((buddy) => buddy.chatThreadId));
-  const names = new Set((buddies ?? []).map((buddy) => `${buddy.name} chat`));
+export function buddyChatRule(state: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const buddies = state?.buddies ?? [];
+  const threads = new Set(buddies.map((buddy) => buddy.chatThreadId));
+  const names = new Set(buddies.map((buddy) => `${buddy.name} chat`));
+  const homes = new Set<string>(buddies.flatMap((buddy) => (buddy.home ? [buddy.home.worktreeId] : [])));
+  const jobs = new Set((state?.tasks ?? []).map((task) => task.threadId));
   return (thread) =>
+    thread.buddyChat !== undefined ||
     threads.has(thread.threadId) ||
+    (thread.unattended === true && homes.has(thread.worktreeId) && !jobs.has(thread.threadId)) ||
     (thread.name !== undefined && thread.sessionId === undefined && names.has(thread.name));
 }
 
 /** Tells a buddy's chat or job, which run unattended, from the chats a person or their agents started. */
-export function buddyWorkRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
-  const isBuddyChat = buddyChatRule(buddies);
+export function buddyWorkRule(state: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const isBuddyChat = buddyChatRule(state);
   return (thread) => thread.unattended === true || isBuddyChat(thread);
 }
 
@@ -101,6 +116,10 @@ export const MAX_PENDING_NOTES = 10;
 /** Playbooks a buddy keeps, across all its projects. */
 export const MAX_PLAYBOOKS = 24;
 export const MAX_PLAYBOOK_STEPS = 12;
+/** How many tries a job gets, its first included, before the person has their say. */
+export const MAX_TRIES = 8;
+/** What the button on a job that stopped for the person sends it. */
+export const KEEP_GOING = "Keep going";
 export const MAX_TASKS_KEPT = 500;
 export const MAX_GOAL = 4_000;
 export const ROUTINE_FAILURES_BEFORE_PAUSE = 3;
@@ -331,10 +350,24 @@ export const BuddyMessage = z.object({
   team: Id.optional(),
   /** On a "you" message sent in a group: the group it was sent in. */
   group: Id.optional(),
+  /** The group this helps: a member asked a teammate there, whose own chat keeps the question and its answer. */
+  helps: Id.optional(),
   /** On a "buddy" message: it asks what the buddy should focus on, so the chat offers focus answers under it. */
   asks: z.literal("focus").optional(),
+  /** On an unanswered "buddy" message: the agent that needs a new sign-in, so the chat offers to open its settings. */
+  signIn: z.string().min(1).max(60).optional(),
+  /** On a "buddy" message: ZLI's report on the person's chats. It answers nothing the person asked. */
+  report: Report.optional(),
 });
 export type BuddyMessage = z.infer<typeof BuddyMessage>;
+
+/**
+ * Whether a message belongs to the buddy's own chat with the person. What was said in a group stays out of it, also
+ * after the group is deleted, and so does help a teammate gave to one.
+ */
+export function inOwnChat({ team, helps }: Pick<BuddyMessage, "team" | "helps">): boolean {
+  return team === undefined && helps === undefined;
+}
 
 /** web: work done in the buddy's home with its browser, not in a project. plan: a lead's turn on a goal. */
 export const JobKind = z.enum([
@@ -428,7 +461,12 @@ const TaskEvidence = z.object({
   remaining: z.string().trim().max(1000).optional(),
 });
 
+/** What stands behind a result: a check that passed, something to look at, or only the job's word. */
+export const TaskProof = z.enum(["checked", "shown", "unchecked"]);
+export type TaskProof = z.infer<typeof TaskProof>;
+
 export const TaskResult = z.object({
+  proof: TaskProof.optional(),
   ...TaskEvidence.shape,
   commit: z
     .string()
@@ -496,6 +534,13 @@ export const TaskProjection = z.object({
   result: TaskResult.optional(),
   /** The job ended idle without task_done once and got a nudge. */
   nudged: z.literal(true).optional(),
+  /** Each time ZLI sent the job on since the person last had their say, oldest first. */
+  tries: z
+    .array(z.object({ note: z.string().min(1).max(2_000), at: Time }))
+    .max(20)
+    .optional(),
+  /** Its agent hit a usage limit, and it goes on by itself then. */
+  waitsUntil: Time.optional(),
   /** No notification when ready, for routine runs that found nothing. */
   quiet: z.literal(true).optional(),
   /** The person undid the job: its branch and worktree are gone. */
@@ -818,6 +863,20 @@ export const AboutNote = z.object({
 });
 export type AboutNote = z.infer<typeof AboutNote>;
 
+/** How single jobs run. */
+export const JobSettings = z.object({
+  /** What one job may cost before it stops and asks. Left out: no limit. */
+  budgetUsd: z.number().positive().max(MAX_TASK_BUDGET).optional(),
+  /** Whether the computer stays awake while a job runs. Left out: it does. */
+  keepAwake: z.boolean().optional(),
+});
+export type JobSettings = z.infer<typeof JobSettings>;
+/** A budget of 0 takes the limit away. */
+const JobSettingsChange = {
+  budgetUsd: z.number().nonnegative().max(MAX_TASK_BUDGET).optional(),
+  keepAwake: z.boolean().optional(),
+};
+
 export const BuddySettings = z.object({
   /** Pause all: no job starts and no routine fires. Running jobs keep going. */
   paused: z.boolean(),
@@ -825,8 +884,11 @@ export const BuddySettings = z.object({
   quality: BuddyQuality,
   /** About the person: what every buddy knows about them. */
   aboutMe: z.array(AboutNote).max(MAX_ABOUT_NOTES).optional(),
+  jobs: JobSettings.optional(),
   /** How new teams run. Left out: DEFAULT_TEAM_DEFAULTS. */
   team: TeamDefaults.optional(),
+  /** The Primary's watch over the person's chats. Left out: DEFAULT_WATCH. */
+  watch: Watch.optional(),
 });
 export type BuddySettings = z.infer<typeof BuddySettings>;
 export const DEFAULT_BUDDY_SETTINGS: BuddySettings = { paused: false, quality: "balanced" };
@@ -910,6 +972,8 @@ export const RoutineChanges = z
   .object({ goal: z.string().trim().min(1).max(MAX_GOAL), trigger: RoutineTrigger, buddyId: Id, projectId: Id })
   .partial();
 
+const ManageStep = { chat: Id, step: Id, waiting: Managed.shape.waiting };
+
 export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buddy.create"), buddy: NewBuddy }),
   z.object({ type: z.literal("buddy.update"), buddyId: Id, changes: BuddyChanges }),
@@ -939,6 +1003,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     text: z.string().trim().min(1, "Say something.").max(MAX_GOAL),
     /** Set when another buddy sends it. */
     from: Id.optional(),
+    /** Set when that buddy asks for a group. */
+    helps: Id.optional(),
     /** Internal: it belongs to this team chat message, so the answer shows there, as when the lead sums up @all. */
     team: Id.optional(),
     /**
@@ -975,13 +1041,44 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     progress: z.literal(true).optional(),
     /** The team chat message this answers, so the reply shows there. */
     team: Id.optional(),
+    /** The group whose member asked for this answer. */
+    helps: Id.optional(),
     /** It asks what the buddy should focus on. */
     asks: z.literal("focus").optional(),
+    /** The agent that needs a new sign-in before the buddy can answer. */
+    signIn: z.string().min(1).max(60).optional(),
   }),
   z.object({ type: z.literal("buddy.chat.thread"), buddyId: Id, threadId: Id }),
   z.object({ type: z.literal("buddies.pause") }),
   z.object({ type: z.literal("buddies.resume") }),
   z.object({ type: z.literal("buddies.quality"), quality: BuddyQuality }),
+  z.object({ type: z.literal("buddies.jobs.set"), ...JobSettingsChange }),
+  z.object({ type: z.literal("buddies.watch.set"), on: z.boolean() }),
+  z.object({ type: z.literal("buddies.watch.offered") }),
+  z.object({ type: z.literal("buddies.watch.mute"), threadId: Id, muted: z.boolean() }),
+  z.object({ type: z.literal("buddies.follow.set"), follow: Follow.omit({ at: true }) }),
+  z.object({ type: z.literal("buddies.follow.remove"), followId: Id }),
+  z.object({ type: z.literal("buddies.manage.set"), threadId: Id, goal: Managed.shape.goal }),
+  z.object({ type: z.literal("buddies.manage.remove"), threadId: Id }),
+  /** Stops every chat the Primary was given and takes them all back. */
+  z.object({ type: z.literal("buddies.manage.stop") }),
+  /** Internal: the Primary saw to a step of a chat. */
+  z.object({ type: z.literal("buddies.manage.step"), ...ManageStep }),
+  z.object({
+    type: z.literal("buddy.report.post"),
+    buddyId: Id,
+    messageId: Id,
+    text: z.string().min(1).max(MAX_CHAT_TEXT),
+    report: Report,
+  }),
+  z.object({
+    type: z.literal("buddy.report.settle"),
+    messageId: Id,
+    itemId: Id,
+    settled: z.string().min(1).max(300),
+  }),
+  /** The person's yes or no to a message that waits in a report. */
+  z.object({ type: z.literal("buddy.report.pass"), messageId: Id, itemId: Id, send: z.boolean() }),
   z.object({ type: z.literal("buddies.about.add"), note: AboutNote.omit({ at: true }) }),
   z.object({ type: z.literal("buddies.about.remove"), noteId: Id }),
   z.object({ type: z.literal("task.assign"), task: NewTask }),
@@ -1003,6 +1100,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     status: TaskStatus,
     needs: TaskProjection.shape.needs,
     nudged: z.literal(true).optional(),
+    /** The person went on with it in its own chat, so its tries start again. */
+    fresh: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("task.question.ask"),
@@ -1028,6 +1127,14 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.result"), taskId: Id, result: TaskResult }),
   z.object({ type: z.literal("task.review.attach"), taskId: Id, review: TaskReview }),
   z.object({ type: z.literal("task.revise"), taskId: Id, note: z.string().trim().min(1).max(2_000) }),
+  /** Internal: the job stopped before it was done and is sent on. */
+  z.object({
+    type: z.literal("task.continue"),
+    taskId: Id,
+    note: z.string().trim().min(1).max(2_000),
+  }),
+  /** Internal: the job waits for a usage limit to reset. Without a time it no longer waits. */
+  z.object({ type: z.literal("task.wait"), taskId: Id, until: Time.optional() }),
   z.object({ type: z.literal("task.ship"), taskId: Id, prUrl: z.string().url().max(2_000).optional() }),
   z.object({ type: z.literal("task.cancel"), taskId: Id }),
   /** Closes a finished job. undo also drops its branch. */
@@ -1148,6 +1255,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
     from: Id.optional(),
     team: Id.optional(),
     group: Id.optional(),
+    helps: Id.optional(),
   }),
   z.object({
     type: z.literal("buddy.chat.replied"),
@@ -1159,12 +1267,37 @@ export const BuddyEvent = z.discriminatedUnion("type", [
     unanswered: z.literal(true).optional(),
     progress: z.literal(true).optional(),
     team: Id.optional(),
+    helps: Id.optional(),
     asks: z.literal("focus").optional(),
+    /** The agent that needs a new sign-in before the buddy can answer. */
+    signIn: z.string().min(1).max(60).optional(),
   }),
   z.object({ type: z.literal("buddy.chat.thread.set"), buddyId: Id, threadId: Id }),
   z.object({ type: z.literal("buddies.paused") }),
   z.object({ type: z.literal("buddies.resumed") }),
   z.object({ type: z.literal("buddies.quality.changed"), quality: BuddyQuality }),
+  z.object({ type: z.literal("buddies.jobs.changed"), ...JobSettingsChange }),
+  z.object({ type: z.literal("buddies.watch.changed"), on: z.boolean() }),
+  z.object({ type: z.literal("buddies.watch.offer.made") }),
+  z.object({ type: z.literal("buddies.watch.muted"), threadId: Id, muted: z.boolean() }),
+  z.object({ type: z.literal("buddies.follow.added"), follow: Follow.omit({ at: true }) }),
+  z.object({ type: z.literal("buddies.follow.removed"), followId: Id }),
+  z.object({ type: z.literal("buddies.manage.added"), managed: Managed.pick({ chat: true, goal: true }) }),
+  z.object({ type: z.literal("buddies.manage.removed"), chat: Id }),
+  z.object({ type: z.literal("buddies.manage.stepped"), ...ManageStep }),
+  z.object({
+    type: z.literal("buddy.report.posted"),
+    buddyId: Id,
+    messageId: Id,
+    text: z.string().min(1).max(MAX_CHAT_TEXT),
+    report: Report,
+  }),
+  z.object({
+    type: z.literal("buddy.report.settled"),
+    messageId: Id,
+    itemId: Id,
+    settled: z.string().min(1).max(300),
+  }),
   z.object({ type: z.literal("buddies.about.added"), note: AboutNote.omit({ at: true }) }),
   z.object({ type: z.literal("buddies.about.removed"), noteId: Id }),
   z.object({
@@ -1188,6 +1321,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
     status: TaskStatus,
     needs: TaskProjection.shape.needs,
     nudged: z.literal(true).optional(),
+    fresh: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("task.question.asked"),
@@ -1210,6 +1344,12 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.result.recorded"), taskId: Id, result: TaskResult }),
   z.object({ type: z.literal("task.review.attached"), taskId: Id, review: TaskReview }),
   z.object({ type: z.literal("task.revised"), taskId: Id, note: z.string().min(1).max(2_000) }),
+  z.object({
+    type: z.literal("task.continued"),
+    taskId: Id,
+    note: z.string().min(1).max(2_000),
+  }),
+  z.object({ type: z.literal("task.waiting"), taskId: Id, until: Time.optional() }),
   z.object({ type: z.literal("task.shipped"), taskId: Id, prUrl: z.string().url().max(2_000).optional() }),
   z.object({ type: z.literal("task.cancelled"), taskId: Id }),
   z.object({ type: z.literal("task.closed"), taskId: Id, undone: z.boolean().optional() }),
@@ -1299,11 +1439,24 @@ export type BuddyState = {
   buddyMessages?: BuddyMessage[] | undefined;
   goals?: GoalProjection[] | undefined;
   buddyGroups?: BuddyGroup[] | undefined;
+  follows?: Follow[] | undefined;
+  managed?: Managed[] | undefined;
 };
 
 /** The jobs that belong to a goal: the lead's planning turns and every job it gave out. */
 export function goalTasks(state: Pick<BuddyState, "tasks">, goalId: string): TaskProjection[] {
   return (state.tasks ?? []).filter((task) => task.origin.goalId === goalId);
+}
+
+const UNTIL_DONE: ReadonlySet<string> = new Set(["chat", "buddy", "primary", "palette", "agent"]);
+/** Which try a job is on: its first, and one more for each time ZLI sent it on. */
+export function tryNumber(task: Pick<TaskProjection, "tries">): number {
+  return (task.tries?.length ?? 0) + 1;
+}
+
+/** Whether ZLI keeps the job going until its work is proven. Reviews, routines, hand-offs and goals have their own rules. */
+export function runsUntilDone(task: Pick<TaskProjection, "kind" | "origin">): boolean {
+  return task.kind === "job" && !task.origin.goalId && UNTIL_DONE.has(task.origin.kind);
 }
 
 /** Jobs still to run or running. A finished job waiting for the person to ship it no longer holds the goal up. */
@@ -1602,42 +1755,21 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
   let buddyMessages = state.buddyMessages ?? [];
   let goals = state.goals ?? [];
   let buddyGroups = state.buddyGroups ?? [];
+  let follows = state.follows ?? [];
+  let managed = state.managed ?? [];
+  const updateWatch = (change: (watch: Watch) => Watch) => {
+    buddySettings = { ...buddySettings, watch: change(buddySettings.watch ?? DEFAULT_WATCH) };
+  };
   const updateGoal = (goalId: string, change: (goal: GoalProjection) => GoalProjection) => {
     goals = goals.map((goal) => (goal.goalId === goalId ? { ...change(goal), updatedAt: at } : goal));
   };
   const updateTeam = (goalId: string, change: (team: TeamState) => TeamState) =>
     updateGoal(goalId, (goal) => (goal.team ? { ...goal, team: change(goal.team) } : goal));
-  const say = (
-    buddyId: string,
-    messageId: string,
-    role: BuddyMessage["role"],
-    text: string,
-    from?: string,
-    to?: string,
-    unanswered?: boolean,
-    progress?: boolean,
-    team?: string,
-    asks?: "focus",
-    group?: string,
-  ) => {
-    if (buddyMessages.some((message) => message.messageId === messageId)) return;
-    const next = [
-      ...buddyMessages,
-      {
-        messageId,
-        buddyId,
-        role,
-        text,
-        at,
-        ...(from ? { from } : {}),
-        ...(to ? { to } : {}),
-        ...(unanswered ? { unanswered: true as const } : {}),
-        ...(progress ? { progress: true as const } : {}),
-        ...(team ? { team } : {}),
-        ...(asks ? { asks } : {}),
-        ...(group ? { group } : {}),
-      },
-    ];
+  const saidIn = <T extends { type: string }>({ type: _type, ...message }: T) => message;
+  const say = (message: Omit<BuddyMessage, "at">) => {
+    if (buddyMessages.some((entry) => entry.messageId === message.messageId)) return;
+    const { buddyId } = message;
+    const next = [...buddyMessages, { ...message, at }];
     const own = next.filter((message) => message.buddyId === buddyId);
     const drop = new Set(own.slice(0, Math.max(0, own.length - MAX_CHAT_KEPT)).map((message) => message.messageId));
     buddyMessages = drop.size > 0 ? next.filter((message) => !drop.has(message.messageId)) : next;
@@ -1650,6 +1782,8 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
     tasks = tasks.map((task) => {
       if (task.taskId !== taskId) return task;
       changed = { ...change(task), updatedAt: at };
+      // Only a running job waits for a usage limit.
+      if (changed.status !== "working") delete changed.waitsUntil;
       return changed;
     });
     if (changed && line) buddies = withLine(buddies, changed, at);
@@ -1796,8 +1930,65 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
     case "buddies.resumed":
       buddySettings = { ...buddySettings, paused: false };
       break;
+    case "buddies.jobs.changed": {
+      const jobs: JobSettings = { ...buddySettings.jobs };
+      if (event.budgetUsd) jobs.budgetUsd = event.budgetUsd;
+      else if (event.budgetUsd === 0) delete jobs.budgetUsd;
+      if (event.keepAwake !== undefined) jobs.keepAwake = event.keepAwake;
+      buddySettings = { ...buddySettings, jobs };
+      break;
+    }
     case "buddies.quality.changed":
       buddySettings = { ...buddySettings, quality: event.quality };
+      break;
+    case "buddies.watch.changed":
+      updateWatch(({ since: _since, ...watch }) => ({ ...watch, on: event.on, ...(event.on ? { since: at } : {}) }));
+      break;
+    case "buddies.watch.offer.made":
+      updateWatch((watch) => ({ ...watch, offered: true }));
+      break;
+    case "buddies.watch.muted":
+      updateWatch((watch) => {
+        const others = watch.muted.filter((threadId) => threadId !== event.threadId);
+        return { ...watch, muted: event.muted ? [...others, event.threadId] : others };
+      });
+      break;
+    case "buddies.follow.added":
+      follows = [...follows.filter((follow) => follow.followId !== event.follow.followId), { ...event.follow, at }];
+      break;
+    case "buddies.follow.removed":
+      follows = follows.filter((follow) => follow.followId !== event.followId);
+      break;
+    case "buddies.manage.added":
+      managed = [...managed.filter(({ chat }) => chat !== event.managed.chat), { ...event.managed, at }];
+      break;
+    case "buddies.manage.removed":
+      managed = managed.filter(({ chat }) => chat !== event.chat);
+      break;
+    case "buddies.manage.stepped":
+      managed = managed.map(({ waiting: _waiting, ...entry }) =>
+        entry.chat === event.chat
+          ? { ...entry, step: event.step, ...(event.waiting ? { waiting: event.waiting } : {}) }
+          : { ...entry, ...(_waiting ? { waiting: _waiting } : {}) },
+      );
+      break;
+    case "buddy.report.posted":
+      say({ ...saidIn(event), role: "buddy" });
+      break;
+    case "buddy.report.settled":
+      buddyMessages = buddyMessages.map((message) =>
+        message.messageId === event.messageId && message.report
+          ? {
+              ...message,
+              report: {
+                ...message.report,
+                items: message.report.items.map((item) =>
+                  item.itemId === event.itemId ? { ...item, settled: event.settled } : item,
+                ),
+              },
+            }
+          : message,
+      );
       break;
     case "buddies.about.added": {
       const kept = (buddySettings.aboutMe ?? []).filter((note) => note.noteId !== event.note.noteId);
@@ -1850,6 +2041,12 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
         if (event.needs) next.needs = event.needs;
         else delete next.needs;
         if (event.nudged) next.nudged = true;
+        if (event.fresh) {
+          delete next.finished;
+          delete next.nudged;
+          delete next.tries;
+          next.questions = task.questions.map((question) => ({ answer: "Answered in its chat.", ...question }));
+        }
         if (ended(event.status)) next.endedAt = at;
         return next;
       });
@@ -1868,6 +2065,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
           question.questionId === event.questionId ? { ...question, answer: event.answer } : question,
         );
         const next: TaskProjection = { ...task, questions };
+        delete next.tries;
         if (task.needs?.kind === "question" && !openQuestion(next)) {
           delete next.needs;
           next.status = "working";
@@ -1913,6 +2111,30 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
         delete next.finished;
         delete next.nudged;
         delete next.needs;
+        delete next.tries;
+        delete next.waitsUntil;
+        return next;
+      });
+      break;
+    case "task.continued":
+      updateTask(event.taskId, (task) => {
+        const next: TaskProjection = {
+          ...task,
+          status: "working",
+          tries: [...(task.tries ?? []), { note: event.note, at }].slice(-20),
+        };
+        delete next.finished;
+        delete next.nudged;
+        delete next.needs;
+        delete next.waitsUntil;
+        return next;
+      });
+      break;
+    case "task.waiting":
+      updateTask(event.taskId, (task) => {
+        const next: TaskProjection = { ...task };
+        if (event.until) next.waitsUntil = event.until;
+        else delete next.waitsUntil;
         return next;
       });
       break;
@@ -1945,6 +2167,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
           "finished",
           "result",
           "nudged",
+          "tries",
           "endedAt",
         ] as const)
           delete next[key];
@@ -1980,36 +2203,13 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       }));
       break;
     case "buddy.chat.sent":
-      say(
-        event.buddyId,
-        event.messageId,
-        "you",
-        event.text,
-        event.from,
-        undefined,
-        undefined,
-        undefined,
-        event.team,
-        undefined,
-        event.group,
-      );
+      say({ ...saidIn(event), role: "you" });
       break;
     case "buddy.chat.replied":
-      say(
-        event.buddyId,
-        event.messageId,
-        "buddy",
-        event.text,
-        event.from,
-        event.to,
-        event.unanswered,
-        event.progress,
-        event.team,
-        event.asks,
-      );
+      say({ ...saidIn(event), role: "buddy" });
       // The list's line is what the buddy itself said in its own chat, not a teammate's answer, a note it passed on,
       // or what it said in a group.
-      if (!event.from && !event.to && !event.team)
+      if (!event.from && !event.to && inOwnChat(event))
         updateBuddy(event.buddyId, (buddy) => ({ ...buddy, lastLine: { text: firstSentence(event.text, 100), at } }));
       break;
     case "buddy.chat.thread.set":
@@ -2226,7 +2426,7 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       });
     }
   }
-  return { buddies, tasks, routines, buddySettings, buddyMessages, goals, buddyGroups };
+  return { buddies, tasks, routines, buddySettings, buddyMessages, goals, buddyGroups, follows, managed };
 }
 
 /* ---------- Which project a message is about ---------- */

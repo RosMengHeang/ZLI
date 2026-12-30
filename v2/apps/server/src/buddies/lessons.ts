@@ -1,4 +1,4 @@
-import { type BuddyProjection, firstSentence, type TaskProjection } from "@zli-v2/contracts";
+import { type BuddyProjection, firstSentence, KEEP_GOING, type TaskProjection } from "@zli-v2/contracts";
 
 export type Lesson = { text: string; taskId?: string | undefined; projectId?: string | undefined };
 
@@ -47,7 +47,9 @@ export function lookback(buddy: BuddyProjection, tasks: readonly TaskProjection[
           taskId: task.taskId,
           projectId: task.projectId,
         });
-  for (const task of recent) for (const revision of task.revisions) add(lessonFromRevision(task, revision.note));
+  for (const task of recent)
+    for (const revision of task.revisions)
+      if (revision.note !== KEEP_GOING) add(lessonFromRevision(task, revision.note));
   const failedKinds = new Map<string, number>();
   for (const task of recent)
     if (task.status === "failed" && task.profile)

@@ -214,4 +214,61 @@ describe("FileIndexProvider", () => {
     expect(context?.indexes.size).toBeLessThanOrEqual(5);
     await act(async () => root.unmount());
   });
+
+  it("asks only for a changed list, and keeps the one it has when nothing changed", async () => {
+    const asked: (string | undefined)[] = [];
+    const replies: Record<string, unknown>[] = [
+      { files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }], truncated: false, version: "v1" },
+      { files: [], truncated: false, version: "v1", unchanged: true },
+      { files: [{ path: "a.ts", status: "modified", additions: 2, deletions: 0 }], truncated: false, version: "v2" },
+      // A host from before versions sends the whole list every time.
+      { files: [{ path: "a.ts" }], truncated: false },
+      { files: [{ path: "a.ts" }], truncated: false },
+    ];
+    const bridge = {
+      runtime: {
+        getProjection: async () => projection,
+        onProjection: () => () => undefined,
+        dispatch: async (request: { command: { known?: string } }) => {
+          asked.push(request.command.known);
+          return {
+            commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
+            accepted: true,
+            result: replies.shift(),
+          };
+        },
+      },
+    } as unknown as ZliBridge;
+    let context: ReturnType<typeof useFileIndexContext>;
+    function Probe() {
+      context = useFileIndexContext();
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root.render(
+        <RuntimeProvider bridge={bridge}>
+          <FileIndexProvider onOpenFile={() => undefined}>
+            <Probe />
+          </FileIndexProvider>
+        </RuntimeProvider>,
+      );
+    });
+    await vi.waitFor(() => expect(context?.rootsKey).toContain(worktreeId));
+    const load = async () => {
+      await act(async () => {
+        await context?.refresh(worktreeId, 0);
+      });
+      return context?.indexes.get(worktreeId);
+    };
+    const first = await load();
+    expect(await load()).toBe(first);
+    expect(first?.paths.has("a.ts")).toBe(true);
+    expect((await load())?.entries[0]?.additions).toBe(2);
+    const plain = await load();
+    expect(plain?.entries).toEqual([{ path: "a.ts" }]);
+    expect(await load()).toBe(plain);
+    expect(asked).toEqual([undefined, "v1", "v1", "v2", undefined]);
+    await act(async () => root.unmount());
+  });
 });
