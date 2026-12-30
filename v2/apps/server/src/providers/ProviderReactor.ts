@@ -1,6 +1,6 @@
-import { authoredText } from "@zli-v2/client-runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { freemem, totalmem } from "node:os";
+import { authoredText } from "@zli-v2/client-runtime";
 
 import {
   type Account,
@@ -12,6 +12,7 @@ import {
   followUpsIn,
   isAppDraft,
   isAskCard,
+  isCompactCommand,
   isZliCard,
   type ListedProviderKind,
   MAX_REASONING_TEXT,
@@ -29,6 +30,7 @@ import {
   type ThreadProjection,
   type ThreadRequestProjection,
   type ThreadSuggestion,
+  type TurnCutShort,
   TurnId,
   waitingMessages,
 } from "@zli-v2/contracts";
@@ -67,12 +69,19 @@ type SessionInput = ProviderSessionStart & { provider: ProviderKind };
 type ActivityEvent = Extract<ProviderEvent, { type: "activity" }>;
 type UsageEvent = Extract<ProviderEvent, { type: "usage" }>;
 type ThreadStatus = "starting" | "idle" | "working" | "waiting" | "stopped" | "failed";
+/** Whether a turn the agent reported over was stopped or failed. Each agent has its own words for it. */
+function turnCutShort(event: { status: string; errorMessage?: string }): TurnCutShort | undefined {
+  if (/^(?:interrupted|cancell?ed|aborted|stopped)$/iu.test(event.status)) return "stopped";
+  return event.errorMessage || /fail|error/iu.test(event.status) ? "failed" : undefined;
+}
+
 type StatusDetail = {
   turnId?: string;
   capabilities?: ReturnType<ProviderService["getCapabilities"]>;
   errorMessage?: string;
   crashed?: boolean;
   usageLimit?: { resetsAt?: string };
+  cutShort?: TurnCutShort;
 };
 type PendingDelta = { threadId: string; turnId: string; text: string; timer: ReturnType<typeof setTimeout> };
 type ReasoningEvent = Extract<ProviderEvent, { type: "reasoning.delta" | "reasoning.completed" }>;
@@ -994,6 +1003,13 @@ ${prompt}`
       await this.message(threadId, "system", "You pressed Stop before this message reached the agent.");
       return;
     }
+    // The conversation could not be reopened, so this session is new. What was said before goes with the person's
+    // next message; in front of "/compact" the agent would read both as an ordinary message.
+    if (this.lostConversation.has(threadId) && isCompactCommand(text)) {
+      await this.message(threadId, "assistant", "Nothing to compact.");
+      await this.status(threadId, "idle");
+      return;
+    }
     if (intent.context && !this.takeovers.has(threadId)) this.takeovers.set(threadId, { intent });
     try {
       const opening = await this.sessionOpening(threadId, text);
@@ -1053,7 +1069,7 @@ ${prompt}`
         this.endTurn(threadId, active);
         this.recordCheckpoint(threadId, active);
       }
-      await this.status(threadId, "idle", active ? { turnId: active } : {});
+      await this.status(threadId, "idle", active ? { turnId: active, cutShort: "stopped" } : {});
     } catch (error) {
       await this.fail(threadId, error, "Provider interruption failed.");
     }
@@ -1067,7 +1083,7 @@ ${prompt}`
       this.closeTurnReasoning(threadId, turnId);
       this.endTurn(threadId, turnId);
       this.recordCheckpoint(threadId, turnId);
-      await this.status(threadId, "idle", { turnId });
+      await this.status(threadId, "idle", { turnId, cutShort: "stopped" });
     } catch (error) {
       await this.fail(threadId, error, "Provider interruption failed.");
     }
@@ -1182,8 +1198,10 @@ ${prompt}`
       const capabilities = this.liveCapabilities(event.threadId);
       // Codex ends a failed turn like any other and says so only here.
       const failed = event.status === "failed";
+      const cutShort = failed ? undefined : turnCutShort(event);
       const idle = this.status(event.threadId, failed ? "failed" : "idle", {
         turnId: event.turnId,
+        ...(cutShort ? { cutShort } : {}),
         ...(capabilities ? { capabilities } : {}),
         ...(failed ? { errorMessage: event.errorMessage ?? "The turn failed." } : {}),
       });
@@ -1593,6 +1611,7 @@ ${prompt}`
           ...(detail.errorMessage?.trim() ? { errorMessage: detail.errorMessage.trim().slice(0, 2_000) } : {}),
           ...(detail.crashed ? { crashed: true as const } : {}),
           ...(detail.usageLimit ? { usageLimit: detail.usageLimit } : {}),
+          ...(detail.cutShort ? { cutShort: detail.cutShort } : {}),
         },
       })
       .then(() => undefined);

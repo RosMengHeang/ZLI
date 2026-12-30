@@ -9,6 +9,7 @@ export * from "./buddyConversations.js";
 export * from "./bugReport.js";
 export * from "./chatSwitch.js";
 export * from "./checkpoints.js";
+export * from "./compaction.js";
 export * from "./connectedAppsCatalog.js";
 export * from "./contextCarry.js";
 export * from "./devServers.js";

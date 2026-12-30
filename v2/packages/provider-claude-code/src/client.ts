@@ -127,8 +127,6 @@ export type ClaudeCodeClientOptions = {
   now?: () => number;
   /** The session's display name, passed as --name. */
   name?: string;
-  /** Passed as --autocompact. */
-  autoCompactTokens?: number;
   /** Passed as --append-system-prompt-file. */
   appendSystemPromptFile?: string;
   /** ZLI's data folder, whose own files an unattended agent's file tools may not touch. */
@@ -907,7 +905,6 @@ function spawnClaudePeer(options: ClaudeCodeClientOptions, command: string, sess
         : { sessionId }),
     ...(options.mcpConfig ? { mcpConfig: options.mcpConfig } : {}),
     ...(options.name ? { name: options.name } : {}),
-    ...(options.autoCompactTokens !== undefined ? { autoCompactTokens: options.autoCompactTokens } : {}),
     ...(options.appendSystemPromptFile ? { appendSystemPromptFile: options.appendSystemPromptFile } : {}),
     ...(options.privateDir ? { privateDir: options.privateDir } : {}),
   });

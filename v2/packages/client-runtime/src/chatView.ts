@@ -1,4 +1,4 @@
-import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
+import type { ThreadActivityProjection } from "@zli-v2/contracts";
 
 /**
  * What a working agent is doing now, in one place: the line under the chat, the member rows in a room,
@@ -38,19 +38,9 @@ export function liveStepLabel(step: ThreadActivityProjection | undefined): strin
   return step.title || "Working";
 }
 
-/** The first line of ZLI's summary request. It marks the request so the chat shows a divider instead. */
-export const SUMMARY_REQUEST_HEAD = "Compact this conversation:";
-
-export const COMPACT_PATTERN = /^\/compact(?:\s+([\s\S]*))?$/iu;
-
-/** "/compact", alone or with focus text after it. */
-export function isCompactCommand(text: string): boolean {
-  return COMPACT_PATTERN.test(text.trim());
-}
-
-export function isCompactionRequest(message: ThreadMessageProjection): boolean {
-  return (
-    message.role === "user" &&
-    (isCompactCommand(message.text) || message.text.trimStart().startsWith(SUMMARY_REQUEST_HEAD))
-  );
-}
+export {
+  COMPACT_PATTERN,
+  isCompactCommand,
+  isCompactionRequest,
+  SUMMARY_REQUEST_HEAD,
+} from "@zli-v2/contracts";

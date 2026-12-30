@@ -1,5 +1,6 @@
 import {
   buddyTurns,
+  compactedChats,
   type MobileProposal,
   messageGroups,
   type ProviderDiscovery,
@@ -223,10 +224,16 @@ export function agentAlerts(previous: RuntimeProjection | undefined, next: Runti
     const thread = next.threads.find((candidate) => candidate.threadId === request.threadId);
     if (thread) alerts.push(requestAlert(next, thread, request));
   }
+  const changed = next.threads.some(
+    (thread) => previous.threads.find((entry) => entry.threadId === thread.threadId)?.status !== thread.status,
+  );
+  // Compacting is housekeeping, often while the person is away, so its end is not news. An agent that failed is.
+  const compacted = changed ? compactedChats(next.messages) : undefined;
   for (const thread of next.threads) {
     const before = previous.threads.find((candidate) => candidate.threadId === thread.threadId);
     const alert = before ? statusAlert(next, before, thread) : undefined;
-    if (alert) alerts.push(alert);
+    if (!alert || (alert.kind === "finished" && compacted?.has(thread.threadId))) continue;
+    alerts.push(alert);
   }
   return [...alerts, ...followAlerts(previous, next)];
 }

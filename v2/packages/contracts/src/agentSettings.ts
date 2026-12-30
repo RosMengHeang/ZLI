@@ -1,8 +1,6 @@
 import * as z from "zod";
 
-/** Claude Code accepts an auto-compact window from 100k to 1M tokens. */
-export const CLAUDE_AUTO_COMPACT_MIN = 100_000;
-export const CLAUDE_AUTO_COMPACT_MAX = 1_000_000;
+import { ThreadId } from "./ids.js";
 
 /** The one shorter history a person can pick: a month of the change log. */
 export const HISTORY_RETENTION_DAYS = 30;
@@ -13,11 +11,6 @@ export const HISTORY_RETENTION_DAYS = 30;
  */
 export const AgentSettings = z.object({
   /**
-   * Tokens at which Claude summarizes older context. Lower keeps each message cheaper but forgets
-   * detail sooner. Missing keeps Claude Code's own setting.
-   */
-  claudeAutoCompactTokens: z.number().int().min(CLAUDE_AUTO_COMPACT_MIN).max(CLAUDE_AUTO_COMPACT_MAX).optional(),
-  /**
    * Days of the runtime's change log to keep. Older entries are deleted once the saved state covers them;
    * chats and their messages are kept either way. Missing keeps the whole log.
    */
@@ -27,11 +20,28 @@ export const AgentSettings = z.object({
 });
 export type AgentSettings = z.infer<typeof AgentSettings>;
 
+/**
+ * Whether the runtime compacts long chats the person stepped away from, just before their prompt cache expires.
+ * `skip` lists chats the person is done with, as of `skipAt` (epoch milliseconds): one they wrote in later is in use
+ * again. The app says so each time it connects, so nothing is kept on disk.
+ */
+export const IdleCompactPlan = z.object({
+  enabled: z.boolean(),
+  skip: z.array(ThreadId).max(20_000),
+  skipAt: z.number().optional(),
+});
+export type IdleCompactPlan = z.infer<typeof IdleCompactPlan>;
+
 /** Handled directly by the runtime server; never stored in the event log. */
 export const AgentSettingsCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("agentSettings.read") }),
   /** Replaces every setting. Replies with the saved settings. */
   z.object({ type: z.literal("agentSettings.save"), settings: AgentSettings }),
+  z.object({ type: z.literal("agentSettings.idleCompact"), plan: IdleCompactPlan }),
 ]);
 export type AgentSettingsCommand = z.infer<typeof AgentSettingsCommand>;
-export const AGENT_SETTINGS_COMMAND_TYPES = ["agentSettings.read", "agentSettings.save"] as const;
+export const AGENT_SETTINGS_COMMAND_TYPES = [
+  "agentSettings.read",
+  "agentSettings.save",
+  "agentSettings.idleCompact",
+] as const;

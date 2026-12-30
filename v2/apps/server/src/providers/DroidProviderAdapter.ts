@@ -14,7 +14,7 @@ import type {
 import { toolActivity } from "./toolActivity.js";
 
 type DroidSessionClient = Pick<DroidClient, "sendTurn" | "interruptTurn" | "transcript" | "subscribe" | "close"> &
-  Partial<Pick<DroidClient, "respondToApproval" | "respondToUserInput" | "processId">>;
+  Partial<Pick<DroidClient, "compactSession" | "respondToApproval" | "respondToUserInput" | "processId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
   "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
@@ -29,6 +29,9 @@ export class DroidProviderAdapter implements ProviderAdapter {
     conversationRollback: false,
     modelSwitch: "in-session",
     permissionSwitch: "in-session",
+    // "/compact" goes to the CLI's droid.compact_session instead of a turn.
+    compaction: "native",
+    compactionInstructions: true,
   };
 
   private readonly sessions = new Map<
@@ -63,6 +66,15 @@ export class DroidProviderAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
     const context = this.context(input.threadId);
+    const compact = /^\/compact(?:\s+([\s\S]*))?$/iu.exec(input.text.trim());
+    if (compact && context.client.compactSession) {
+      const { providerTurnId } = await context.client.compactSession({
+        ...(compact[1] ? { instructions: compact[1] } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+      });
+      return { turnId: providerTurnId };
+    }
     const result = await context.client.sendTurn({
       text: input.text,
       ...(input.model ? { model: input.model } : {}),
