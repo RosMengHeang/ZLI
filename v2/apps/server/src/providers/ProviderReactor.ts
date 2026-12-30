@@ -1,7 +1,9 @@
+import { authoredText } from "@zli-v2/client-runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { freemem, totalmem } from "node:os";
 
 import {
+  type Account,
   APP_DRAFT_PREFIX,
   APP_DRAFT_TTL_MS,
   buddyAnswerQueueId,
@@ -15,6 +17,8 @@ import {
   MAX_REASONING_TEXT,
   messageGroups,
   ProviderKind,
+  pickedModels,
+  pickedModelsNote,
   projectNotesContext,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
@@ -85,6 +89,8 @@ type OpenReasoning = {
 
 /** Streaming fragments are coalesced so one reply is one durable event per flush, not one per token. */
 const DELTA_FLUSH_MS = 120;
+/** An "@" that can open a model's name, unlike the one in an email address. */
+const MENTION = /(?<![^\s([{"'])@[\p{L}\p{N}]/u;
 const LIVE_STATUSES = new Set<ThreadStatus>(["starting", "idle", "working", "waiting"]);
 const MAX_ACTIVITY_TITLE = 500;
 const MAX_ACTIVITY_DETAIL = 4_000;
@@ -228,6 +234,8 @@ export class ProviderReactor {
     private readonly checkpoints?: Pick<TurnCheckpoints, "capture" | "record">,
     private readonly options: {
       resolveAccount?: ThreadAccountResolver;
+      /** The saved accounts, to read which one a message picks for a model. */
+      accounts?: () => Promise<readonly Account[] | undefined>;
       /** Runs an app call the person sent from its card, with the saved key. */
       runApps?: (tool: string, params: Record<string, unknown> | undefined) => Promise<AppsRunResult>;
       /** The clock app cards expire by; tests set it. */
@@ -885,8 +893,10 @@ export class ProviderReactor {
     if (turnId && !this.parked.has(threadId) && !this.sending.has(threadId) && !this.resuming.has(threadId)) {
       // What the agent wrote before reading the message stays above it in the chat.
       this.flushThreadDeltas(threadId);
-      const prompt = promptWithAttachments(text, attachments);
+      const note = await this.pickNote(intent);
+      const prompt = [promptWithAttachments(text, attachments), note].filter(Boolean).join("\n\n");
       try {
+        if (this.activeTurns.get(threadId) !== turnId) throw new Error("The turn ended before the message was ready.");
         await this.service.steerTurn({
           threadId: ThreadId.parse(threadId),
           turnId,
@@ -951,6 +961,23 @@ ${prompt}`
     return [notes, recap].filter((part): part is string => !!part);
   }
 
+  /** Tells the agent how to start the models the person's message names. */
+  private async pickNote({ text, fromThreadId }: SendIntent): Promise<string | undefined> {
+    // A quote or a log the person attached can hold names nobody picked.
+    const said = authoredText(text);
+    if (fromThreadId || !MENTION.test(said)) return undefined;
+    try {
+      const [providers, accounts] = await Promise.all([
+        this.service.knownProviders().catch(() => undefined),
+        this.options.accounts?.().catch(() => undefined),
+      ]);
+      return pickedModelsNote(pickedModels(said, providers, accounts));
+    } catch {
+      // The message matters more than the note.
+      return undefined;
+    }
+  }
+
   private async sendTurn(
     intent: SendIntent,
     attachments: readonly ThreadAttachment[],
@@ -958,7 +985,8 @@ ${prompt}`
   ): Promise<void> {
     const { threadId, text, model, reasoningEffort, fast, permissionMode } = intent;
     // Taken before the provider sees the message, so none of the turn's edits can land first.
-    const start = await this.checkpoints?.capture(threadId);
+    // Finding agents for the note can take seconds, so it comes before the check for Stop.
+    const [start, note] = await Promise.all([this.checkpoints?.capture(threadId), this.pickNote(intent)]);
     if (this.stoppedSends.has(sendToken)) {
       // Stop already set the chat to idle, so a resumed conversation must not send this message again either.
       const resuming = this.resuming.get(threadId);
@@ -971,7 +999,7 @@ ${prompt}`
       const opening = await this.sessionOpening(threadId, text);
       const result = await this.service.sendTurn({
         threadId: ThreadId.parse(threadId),
-        text: [...opening, intent.context, promptWithAttachments(text, attachments)].filter(Boolean).join("\n\n"),
+        text: [...opening, intent.context, promptWithAttachments(text, attachments), note].filter(Boolean).join("\n\n"),
         ...(model ? { model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(fast ? { fast } : {}),

@@ -11,9 +11,9 @@ import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import { ChatImage, isImagePath } from "./ChatImage.js";
 import { FileBadge } from "./FileBadge.js";
-import { linkedText } from "./LinkedText.js";
 import { liveness } from "./liveStatus.js";
 import { Markdown } from "./Markdown.js";
+import { MessageText } from "./modelMentions.js";
 import { CitationContext, citationsFor, type Source, SourcesRow } from "./Sources.js";
 import { elapsedLabel } from "./WorkLog.js";
 
@@ -225,7 +225,11 @@ export const UserMessage = memo(function UserMessage({
           })}
         </ul>
       ) : null}
-      {said ? <p className={long && !expanded ? "is-clamped" : undefined}>{linkedText(said)}</p> : null}
+      {said ? (
+        <p className={long && !expanded ? "is-clamped" : undefined}>
+          <MessageText text={said} />
+        </p>
+      ) : null}
       {long ? (
         <button
           type="button"

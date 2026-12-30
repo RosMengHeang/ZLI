@@ -305,6 +305,12 @@ export class ProviderService {
     return this.reasoningMemory.apply(this.runProblems.apply(await this.discoveryInFlight));
   }
 
+  /** The agents as last found, however long ago. Looking again takes seconds, which a message should not wait for. */
+  async knownProviders(): Promise<readonly ProviderDiscovery[]> {
+    const known = this.discoveryCache?.value;
+    return known?.some((entry) => entry.status === "found") ? known : this.discoverProviders(true);
+  }
+
   /**
    * What the thread's session says about reasoning now, remembered for later chats on the same agent. Undefined
    * for agents that do not report it this way.

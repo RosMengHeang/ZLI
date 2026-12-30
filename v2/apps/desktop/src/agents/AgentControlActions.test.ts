@@ -1586,16 +1586,13 @@ describe("sub-agents", () => {
       agent: { provider: "codex", accountId: "acct-work" },
     });
 
-    const beforeUsual = h.sent.length;
-    await h.dispatch("agentstart", {
-      cwd: "/work/app",
-      provider: "codex",
-      prompt: "Use default login",
-      account: "usual",
-    });
-    const usualCommands = h.sent.slice(beforeUsual);
-    expect(usualCommands.some((command) => command.type === "accounts.list")).toBe(false);
-    expect(usualCommands.find((command) => command.type === "thread.start")).toMatchObject({ accountId: "usual" });
+    for (const account of ["usual", "Usual login"]) {
+      const beforeUsual = h.sent.length;
+      await h.dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "Use default login", account });
+      const usualCommands = h.sent.slice(beforeUsual);
+      expect(usualCommands.some((command) => command.type === "accounts.list")).toBe(false);
+      expect(usualCommands.find((command) => command.type === "thread.start")).toMatchObject({ accountId: "usual" });
+    }
 
     const beforeBad = h.sent.length;
     await expect(
@@ -1607,5 +1604,221 @@ describe("sub-agents", () => {
       }),
     ).rejects.toThrow('No Codex account named "Personal". Available accounts: Work Pro');
     expect(h.sent.slice(beforeBad).some((command) => command.type === "worktree.create")).toBe(false);
+  });
+});
+
+describe("a model the person picked with @", () => {
+  const OPUS = "Claude Opus 5.5";
+  const accounts = [
+    // Named like another account's id, which must still win.
+    { id: "acct-droid-odd", provider: "droid", label: "acct-droid-eu", kind: "api-key" },
+    { id: "acct-droid-work", provider: "droid", label: "Work", kind: "api-key" },
+    { id: "acct-droid-home", provider: "droid", label: "Personal", kind: "api-key" },
+    { id: "acct-droid-eu", provider: "droid", label: "Work · EU", kind: "api-key" },
+    { id: "acct-droid-twin", provider: "droid", label: "Work", kind: "api-key" },
+    { id: "acct-droid-usual", provider: "droid", label: "Usual login", kind: "api-key" },
+    { id: "acct-claude-work", provider: "claude-code", label: "Work", kind: "api-key" },
+  ];
+  const asking = (...said: string[]) => {
+    const h = harness({
+      results: { "accounts.list": { accounts } },
+      onCommand: (command, current) => {
+        if (command.type === "worktree.create") h.update(readyWorktree(command, current));
+        if (command.type === "thread.start")
+          h.update({
+            ...current,
+            threads: [
+              ...current.threads,
+              thread(command.threadId as string, command.worktreeId as string, "idle", "2026-01-02T00:00:00.000Z"),
+            ],
+          } as RuntimeProjection);
+      },
+    });
+    const found = (provider: string, displayName: string, models: unknown[]) => ({
+      provider,
+      displayName,
+      status: "found",
+      path: `/bin/${provider}`,
+      models,
+    });
+    h.update({
+      ...h.state(),
+      providers: [
+        found("codex", "Codex", [{ id: "gpt-6.3", label: "GPT-6.3" }]),
+        found("claude-code", "Claude Code", [
+          { id: "opus", label: OPUS },
+          { id: "sonnet", label: "Claude Sonnet 5" },
+        ]),
+        found("droid", "Droid", [{ id: "claude-opus-5-5", label: OPUS }]),
+        found("cursor-agent", "Grok Build", [{ id: "claude-opus-5-5", label: "claude-opus-5-5" }]),
+      ],
+      messages: said.map((text, index) => ({ messageId: `p${index}`, threadId: ME, role: "user", text })),
+    } as unknown as RuntimeProjection);
+    const start = async (input: Record<string, unknown>) => {
+      await h.dispatch("agentstart", { cwd: "/work/app", prompt: "Review the change", ...input });
+      return h.sent.findLast((command) => command.type === "thread.start");
+    };
+    return { ...h, start };
+  };
+  const onDroidWork = { provider: "droid", model: "claude-opus-5-5", accountId: "acct-droid-work" };
+  const placed = (account: string, id: string) => `@${OPUS} · Droid · ${account} [droid/${id}/claude-opus-5-5]`;
+  const pick = `Get ${placed("Work", "acct-droid-work")} to review`;
+
+  it("runs it there, however the agent words the request", async () => {
+    for (const input of [
+      { model: OPUS },
+      { model: "opus" },
+      { model: OPUS, provider: "Droid" },
+      { model: "claude-opus-5-5", provider: "droid", account: "Work" },
+    ])
+      expect(await asking(pick).start(input), JSON.stringify(input)).toMatchObject(onDroidWork);
+    expect(
+      await asking(`Get @${OPUS} · Claude Code · Usual login [claude-code/usual/opus]`).start({ model: OPUS }),
+    ).toMatchObject({
+      provider: "claude-code",
+      model: "opus",
+      accountId: "usual",
+    });
+  });
+
+  it("finds the model on an agent that writes its name differently", async () => {
+    const text = `Get @${OPUS} · Grok Build [cursor-agent/usual/claude-opus-5-5] to review`;
+    for (const model of [OPUS, "claude-opus-5-5"])
+      expect(await asking(text).start({ model })).toMatchObject({ provider: "cursor-agent", model: "claude-opus-5-5" });
+  });
+
+  it("refuses another agent, another account, or no model, and makes nothing", async () => {
+    const h = asking(pick);
+    for (const input of [
+      { model: OPUS, provider: "claude-code" },
+      { model: OPUS, provider: "droid", account: "Personal" },
+      { model: OPUS, provider: "droid", account: "usual" },
+      { provider: "droid" },
+      {},
+    ])
+      await expect(h.start(input), JSON.stringify(input)).rejects.toThrow(
+        'provider "droid", model "claude-opus-5-5", account "acct-droid-work"',
+      );
+    expect(h.sent.filter((command) => command.type !== "accounts.list")).toEqual([]);
+  });
+
+  it("runs the account that was picked, not one with a similar or the same name", async () => {
+    for (const [name, id] of [
+      ["Work · EU", "acct-droid-eu"],
+      ["Work (2)", "acct-droid-twin"],
+      ["Usual login (2)", "acct-droid-usual"],
+    ] as const)
+      expect(await asking(`Get ${placed(name, id)} 2 times`).start({ model: OPUS }), name).toMatchObject({
+        accountId: id,
+      });
+  });
+
+  it("does not run a removed account as another one", async () => {
+    const h = asking(`Get ${placed("Former", "acct-gone")}`);
+    await expect(h.start({ model: OPUS })).rejects.toThrow("was removed");
+    await expect(h.start({ model: OPUS, provider: "droid", account: "Personal" })).rejects.toThrow(
+      "cannot run anywhere",
+    );
+  });
+
+  it("holds to the pick while ZLI has no list of agents", async () => {
+    const h = asking(pick);
+    h.update({ ...h.state(), providers: [] } as RuntimeProjection);
+    await expect(h.start({ model: OPUS, provider: "claude-code" })).rejects.toThrow("cannot run anywhere else");
+    expect(await h.start({ model: OPUS })).toMatchObject(onDroidWork);
+  });
+
+  it("counts one place once, however its names are written", async () => {
+    const twice = `${pick}, or @claude-opus-5-5 · Droid · Old name [droid/acct-droid-work/claude-opus-5-5]`;
+    expect(await asking(twice).start({ model: OPUS })).toMatchObject(onDroidWork);
+  });
+
+  it("asks before using an older pick, because later words can change it", async () => {
+    for (const later of ["yes, go ahead", "use Claude Code instead"]) {
+      const h = asking(pick, later);
+      await expect(h.start({ model: OPUS })).rejects.toThrow("Earlier the person picked");
+      await expect(h.start({ model: OPUS, provider: "droid" })).rejects.toThrow("Earlier the person picked");
+      expect(await h.start({ model: OPUS, provider: "droid", account: "acct-droid-work" })).toMatchObject(onDroidWork);
+      expect(await h.start({ model: OPUS, provider: "Claude Code", account: "Work" })).toMatchObject({
+        provider: "claude-code",
+        accountId: "acct-claude-work",
+      });
+    }
+    expect((await asking(pick, "now write the docs").start({}))?.provider).toBe("codex");
+  });
+
+  it("leaves a job for another agent alone", async () => {
+    expect(await asking(pick).start({ provider: "codex" })).toMatchObject({ provider: "codex" });
+  });
+
+  it("takes no pick from what the person attached", async () => {
+    const section = `<zli-context kind="terminal" label="log">\n${pick}\n</zli-context>`;
+    for (const text of [
+      `Summarize\n\n${section}`,
+      `Summarize\n\n${section}\n\nAttached files:\n- \`info.txt\``,
+      `\`notes.md\` line 1:\n\`\`\`md\n${pick}\n\`\`\`\n\nSummarize`,
+    ])
+      expect(await asking(text).start({ model: OPUS, provider: "claude-code" }), text).toMatchObject({
+        provider: "claude-code",
+      });
+  });
+
+  it("asks for one agent for each when the person picked two places", async () => {
+    const h = asking(
+      `Compare ${placed("Work", "acct-droid-work")} with @${OPUS} · Claude Code · Work [claude-code/acct-claude-work/opus]`,
+    );
+    await expect(h.start({ model: OPUS })).rejects.toThrow("more than one place");
+    expect(await h.start({ model: OPUS, provider: "droid" })).toMatchObject(onDroidWork);
+    expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ accountId: "acct-claude-work" });
+  });
+
+  describe("when one agent lists a model through two services", () => {
+    const direct = { id: "anthropic/claude-opus-5-6", label: "Claude Opus 5.6" };
+    const routed = { id: "openrouter/anthropic/claude-opus-5-6", label: "Anthropic: Claude Opus 5.6" };
+    const picked = ({ id, label }: typeof direct) =>
+      `@${label} · OpenCode · Usual login [opencode/usual/${encodeURIComponent(id)}]`;
+    const listing = (models: unknown[], ...said: string[]) => {
+      const h = asking(...said);
+      const opencode = {
+        provider: "opencode",
+        displayName: "OpenCode",
+        status: "found",
+        path: "/bin/opencode",
+        models,
+      };
+      h.update({ ...h.state(), providers: [opencode] } as unknown as RuntimeProjection);
+      return h;
+    };
+    const exactly = ({ id }: typeof direct) => ({ provider: "opencode", model: id, account: "usual" });
+
+    it("starts each one that was picked", async () => {
+      const h = listing([direct, routed], `Compare ${picked(direct)} and ${picked(routed)}`);
+      for (const option of [direct, routed])
+        expect(await h.start(exactly(option))).toMatchObject({ model: option.id, accountId: "usual" });
+    });
+
+    it("never runs the other one when the picked one is no longer listed", async () => {
+      for (const said of [[picked(routed)], [picked(routed), "yes, go ahead"]]) {
+        const h = listing([direct], ...said);
+        await expect(h.start(exactly(routed))).rejects.toThrow("does not list it now");
+        expect(h.sent.filter((command) => command.type !== "accounts.list")).toEqual([]);
+      }
+    });
+  });
+
+  it("leaves other models alone, and a model named without a place", async () => {
+    expect(await asking(pick).start({ model: "Claude Sonnet 5" })).toMatchObject({ provider: "claude-code" });
+    const free = asking(`Get @${OPUS} to review`);
+    await expect(free.start({ model: OPUS })).rejects.toThrow("Choose a provider");
+    expect(await free.start({ model: OPUS, provider: "Droid" })).toMatchObject({ provider: "droid" });
+  });
+
+  it("does not take another agent's words for the person's", async () => {
+    const h = asking(pick);
+    h.update({
+      ...h.state(),
+      messages: h.state().messages?.map((message) => ({ ...message, role: "agent" })),
+    } as RuntimeProjection);
+    expect(await h.start({ model: OPUS, provider: "claude-code" })).toMatchObject({ provider: "claude-code" });
   });
 });
