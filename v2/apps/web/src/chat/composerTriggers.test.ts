@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Buddy } from "../teammates/buddies.js";
 import { leadingMentions } from "../teammates/teammates.js";
+import { splitAttachedContext } from "./attachedContext.js";
 import type { MentionOption } from "./composerTriggers.js";
 import {
   addChip,
@@ -216,10 +217,10 @@ describe("matchContext", () => {
 
 describe("chips on send", () => {
   const owl: MentionOption = { name: "Owl", buddy: "sky" as Buddy, provider: "", detail: "Reviewer", kind: "buddy" };
+  const skill = { kind: "skill", name: "review" } as const;
   const chips: ComposerChip[] = [
     { kind: "person", key: "person:owl", label: "Owl", option: owl },
     { kind: "file", key: "file:src/a b.ts", label: "a b.ts", path: "src/a b.ts" },
-    { kind: "skill", key: "skill:review", label: "review", name: "review" },
     {
       kind: "context",
       key: "context:diff",
@@ -230,21 +231,30 @@ describe("chips on send", () => {
 
   it("puts files, then skill requests, then the # blocks after the text", () => {
     expect(
-      withChips("check this", chips, { knownSkills: new Set(), provider: "claude-code", blocks: ["### Context: x"] }),
+      withChips("check this", [...chips, skill], {
+        knownSkills: new Set(),
+        provider: "claude-code",
+        blocks: ["### Context: x"],
+      }),
     ).toBe(
       'check this\n\n<zli-context kind="mentions">\n@"src/a b.ts"\n\nUse the review skill.\n</zli-context>\n\n### Context: x',
     );
   });
 
   it("gives Codex a picked skill as $name", () => {
-    expect(withChips("go", chips.slice(2, 3), { knownSkills: new Set(), provider: "codex", blocks: [] })).toBe(
+    expect(withChips("go", [skill], { knownSkills: new Set(), provider: "codex", blocks: [] })).toBe(
       'go\n\n<zli-context kind="mentions">\n$review\n</zli-context>',
     );
   });
 
+  it("marks a skill typed for Codex, so the chat can tell it from a word such as $HOME", () => {
+    const sent = withChips("$review $HOME", [], { knownSkills: new Set(["review"]), provider: "codex", blocks: [] });
+    expect(splitAttachedContext(sent)).toMatchObject({ body: "$review $HOME", skills: ["review"] });
+  });
+
   it("asks once for a skill that is both typed and picked", () => {
     expect(
-      withChips("$review it", chips.slice(2, 3), {
+      withChips("$review it", [skill], {
         knownSkills: new Set(["review"]),
         provider: "claude-code",
         blocks: [],
