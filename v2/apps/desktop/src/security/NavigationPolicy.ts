@@ -121,6 +121,16 @@ export function isPermissionAllowed(permission: string): boolean {
   return SAFE_BROWSER_PERMISSIONS.has(permission);
 }
 
+/** What the app window's session allows. Only the app's own pages may fill the screen, for videos in chats and Files. */
+export function isAppPermissionAllowed(permission: string, requestingUrl: string | undefined, appUrl: string): boolean {
+  if (isPermissionAllowed(permission)) return true;
+  if (permission !== "fullscreen" || !requestingUrl) return false;
+  const url = parse(requestingUrl);
+  const app = parse(appUrl);
+  // Custom scheme origins read as "null", so the host is compared itself.
+  return url !== undefined && app !== undefined && url.protocol === app.protocol && url.host === app.host;
+}
+
 function parse(candidate: string): URL | undefined {
   try {
     const url = new URL(candidate);

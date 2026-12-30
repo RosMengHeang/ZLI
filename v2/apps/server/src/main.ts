@@ -31,10 +31,13 @@ import { BuddyChatReactor } from "./buddies/BuddyChatReactor.js";
 import { GoalReactor } from "./buddies/GoalReactor.js";
 import { GroupReactor } from "./buddies/GroupReactor.js";
 import { BuddyHomes } from "./buddies/homes.js";
+import { ManageReactor } from "./buddies/ManageReactor.js";
 import { RoutineReactor } from "./buddies/RoutineReactor.js";
 import { TaskReactor } from "./buddies/TaskReactor.js";
 import { TeamReactor } from "./buddies/TeamReactor.js";
 import { TeamGit } from "./buddies/teamGit.js";
+import { WatchJudge } from "./buddies/WatchJudge.js";
+import { WatchReactor } from "./buddies/WatchReactor.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
 import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
@@ -453,6 +456,10 @@ export async function startRuntime(options: {
   const checkpoints = new TurnCheckpoints(engine, new GitProcess({ maxOutputBytes: 4 * 1024 * 1024 }));
   const providerReactor = new ProviderReactor(engine, providerService, checkpoints, {
     resolveAccount,
+    accounts: async () => {
+      const { accounts: saved, problem } = await accounts.list();
+      return problem ? undefined : saved;
+    },
     // What the person sends from an app card, ZLI runs itself with the saved key.
     runApps: (tool, params) => appsProxy.run(tool, params),
     ...idleStopOption(process.env.ZLI_AGENT_IDLE_STOP_MS),
@@ -571,7 +578,13 @@ export async function startRuntime(options: {
     }
     return used;
   };
+  const watchJudge = new WatchJudge(engine, {
+    homes: buddyHomes,
+    providers: () => providerService.discoverProviders(),
+    usage: providerUsage,
+  });
   const taskReactor = new TaskReactor(engine, {
+    decide: (state, reader, ask, signal) => watchJudge.decide(state, reader, ask, signal),
     changes: providerReactor,
     git: new TeamGit(new GitProcess()),
     homes: buddyHomes,
@@ -606,6 +619,17 @@ export async function startRuntime(options: {
   const routineReactor = new RoutineReactor(engine, {
     onError: (error) =>
       log("warn", "buddies.routine", { message: error instanceof Error ? error.message : String(error) }),
+  });
+  const watchReactor = new WatchReactor(engine, {
+    judge: (state, primary, items, signal) => watchJudge.judge(state, primary, items, signal),
+    onError: (error) =>
+      log("warn", "buddies.watch", { message: error instanceof Error ? error.message : String(error) }),
+  });
+  const manageReactor = new ManageReactor(engine, {
+    decide: (state, primary, ask, signal) => watchJudge.decide(state, primary, ask, signal),
+    saving: (threadId) => providerReactor.savingChanges(threadId),
+    onError: (error) =>
+      log("warn", "buddies.manage", { message: error instanceof Error ? error.message : String(error) }),
   });
   const groupReactor = new GroupReactor(engine, {
     onError: (error) =>
@@ -786,12 +810,16 @@ export async function startRuntime(options: {
       await diagnosticsReactor.waitForIdle();
       await legacyImportReactor.waitForIdle();
       routineReactor.stop();
+      watchReactor.stop();
+      manageReactor.stop();
       groupReactor.stop();
       goalReactor.stop();
       teamReactor.stop();
       taskReactor.stop();
       buddyChatReactor.stop();
       await routineReactor.waitForIdle();
+      await watchReactor.waitForIdle();
+      await manageReactor.waitForIdle();
       await groupReactor.waitForIdle();
       await goalReactor.waitForIdle();
       await teamReactor.waitForIdle();

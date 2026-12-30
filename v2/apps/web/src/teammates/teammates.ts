@@ -174,9 +174,14 @@ export function freeAgentName(wanted: string, taken: Iterable<string | undefined
 
 /**
  * The names a message opens with, such as "@Owl @Reviewer check this". Names can hold spaces, so the
- * longest name that fits wins. Returns the names found and the message after them.
+ * longest name that fits wins. A longer model name wins too: with a teammate called Claude, "@Claude Opus 5"
+ * still names the model. Returns the names found and the message after them.
  */
-export function leadingMentions(text: string, names: readonly string[]): { names: string[]; rest: string } {
+export function leadingMentions(
+  text: string,
+  names: readonly string[],
+  models: readonly string[] = [],
+): { names: string[]; rest: string } {
   const sorted = [...names].sort((left, right) => right.length - left.length);
   const found: string[] = [];
   let rest = text.trimStart();
@@ -190,6 +195,7 @@ export function leadingMentions(text: string, names: readonly string[]): { names
       return next === "" || /[\s,:;!?]/u.test(next);
     });
     if (!match) break;
+    if (models.some((model) => model.length > match.length && after.startsWith(model))) break;
     if (!found.some((name) => agentNameKey(name) === agentNameKey(match))) found.push(match);
     rest = after
       .slice(match.length)

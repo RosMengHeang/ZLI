@@ -179,6 +179,7 @@ export function ChatRowLines({
   part,
   state,
   machine,
+  tag,
 }: {
   lines: Lines<ChatPart>;
   title: ReactNode;
@@ -188,6 +189,8 @@ export function ChatRowLines({
   state(withTime: boolean): ReactNode;
   /** Set for a chat on another machine. With no second line, only its logo shows, after the title. */
   machine?: MachineSummary | undefined;
+  /** Ends the second line, or the first when there is no other. */
+  tag?: ReactNode;
 }) {
   const { before, after } = besideTitle(lines);
   const marked = before[0] === "agent";
@@ -203,10 +206,11 @@ export function ChatRowLines({
           {keyed(marked ? before.slice(1) : before, part)}
           {title}
           {machine && lines.length < 2 ? <MachineTag machine={machine} named={false} /> : null}
+          {lines.length < 2 ? tag : null}
           {keyed(after, (detail) => (detail === "time" ? state(true) : part(detail)))}
           {after.includes("time") ? null : state(false)}
         </span>
-        <ChatMeta lines={lines.slice(1)} part={part} tag={machine ? <MachineTag machine={machine} /> : undefined} />
+        <ChatMeta lines={lines.slice(1)} part={part} tag={machine ? <MachineTag machine={machine} /> : tag} />
       </span>
     </>
   );

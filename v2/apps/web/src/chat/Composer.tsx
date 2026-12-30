@@ -72,6 +72,15 @@ import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
 import { ComposerLinks } from "./LinkedText.js";
 import {
+  copyWithRoutes,
+  draftInBox,
+  hideRoutes,
+  MentionLayer,
+  selectNameBeforeCaret,
+  useModelSpans,
+  useOfferedModels,
+} from "./modelMentions.js";
+import {
   attachmentOnlyMessage,
   isLongPaste,
   lineCount,
@@ -267,7 +276,6 @@ export function Composer({
   active = false,
   draftKey,
   peopleItems,
-  issueRequest,
   clearRequest,
   worktreeId,
   commands = NO_COMMANDS,
@@ -373,8 +381,6 @@ export function Composer({
   active?: boolean | undefined;
   /** Keeps the unsent text for this chat when its message box is replaced. */
   draftKey?: string | undefined;
-  /** Changes to a new number to open the issue picker, as the new-chat screen's "Start from an issue" does. */
-  issueRequest?: number | undefined;
   /** Changes to a new number to empty the text, as when it went on with the chat to another machine. */
   clearRequest?: number | undefined;
   /**
@@ -884,11 +890,6 @@ export function Composer({
       projectId,
       onPick: (issue) => addPastedText(issuePrompt(issue), `${issue.reference}.md`),
     });
-  const issueNonce = issueRequest;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new nonce is the request; pickIssue changes every render.
-  useEffect(() => {
-    if (issueNonce) pickIssue();
-  }, [issueNonce]);
 
   const effortShown = reasoningLevels.length > 0 && onReasoningEffortChange !== undefined;
   // One "+" holds what the footer used to spread out: files, a picture of an open window, an issue, the other
@@ -977,11 +978,16 @@ export function Composer({
     ...builtInCommands.map((command) => ({ ...command, source: "zli" as const })),
     ...commands.filter((command) => command.source === "agent"),
   ];
+  const namedModels = useModelSpans(draft);
+  const shownDraft = hideRoutes(draft, namedModels);
+  const offeredModels = useOfferedModels(provider);
   const menu = useComposerMenu({
     draft,
     setDraft,
     textareaRef,
     mentions,
+    models: offeredModels,
+    namedModels,
     worktreeId,
     projectId,
     provider,
@@ -1392,13 +1398,15 @@ export function Composer({
           <div className="composer-input">
             <textarea
               ref={textareaRef}
-              value={draft}
+              value={shownDraft}
               onChange={(event) => {
-                setDraft(event.target.value);
+                setDraft(draftInBox(event.target));
                 menu.trackCaret(event);
               }}
               onSelect={menu.trackCaret}
               onPaste={onPaste}
+              onCopy={copyWithRoutes}
+              onCut={copyWithRoutes}
               {...menu.inputProps}
               onKeyDown={(event) => {
                 if (menu.onKeyDown(event)) return;
@@ -1432,6 +1440,7 @@ export function Composer({
                   setPicks((current) => current.slice(0, -1));
                   return;
                 }
+                selectNameBeforeCaret(event, namedModels);
                 if (
                   bestOf &&
                   event.key === "Enter" &&
@@ -1458,6 +1467,9 @@ export function Composer({
               aria-label={`Message ${displayName}`}
               rows={2}
             />
+            {namedModels.length > 0 ? (
+              <MentionLayer text={shownDraft} spans={namedModels} textareaRef={textareaRef} />
+            ) : null}
             {offered ? (
               // Drawn over the box, because a placeholder cannot hold a button. The placeholder stays for screen readers.
               <div className="composer-suggestion">

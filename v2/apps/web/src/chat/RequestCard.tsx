@@ -34,6 +34,8 @@ export type PendingRequest = {
   displayName: string;
   /** The buddy that asks. The card shows its name and face; without one it shows the provider's mark. */
   buddy?: Pick<BuddyProjection, "buddyId" | "name" | "color" | "look" | "image"> | undefined;
+  /** The chat that asks, when the card shows outside of it, and what the Primary would answer. */
+  chat?: { title: string; onOpen(): void; advice?: string } | undefined;
   /** Resolve with false when the answer did not land, or throw, and the card says so and offers the choices again. */
   onRespond(decision: unknown): Promise<unknown>;
   onAnswer(answers: Record<string, string>): Promise<unknown>;
@@ -232,14 +234,16 @@ function RequestHead({
   asker,
   title,
   position,
+  chat,
 }: {
+  chat: PendingRequest["chat"];
   id: string;
   asker: Pick<PendingRequest, "provider" | "buddy">;
   title: ReactNode;
   position: RequestPosition | undefined;
 }) {
   const { buddy, provider } = asker;
-  return (
+  const head = (
     <header className="chat-request-head">
       <span className="chat-request-mark" aria-hidden="true">
         {buddy ? (
@@ -249,6 +253,11 @@ function RequestHead({
         )}
       </span>
       <p id={id} className="chat-request-title">
+        {chat ? (
+          <button type="button" className="chat-request-chat" title="Open chat" onClick={chat.onOpen}>
+            {chat.title}
+          </button>
+        ) : null}
         {title}
       </p>
       {position ? (
@@ -275,6 +284,13 @@ function RequestHead({
         </span>
       ) : null}
     </header>
+  );
+  if (!chat?.advice) return head;
+  return (
+    <>
+      {head}
+      <p className="chat-request-note is-advice">{chat.advice}</p>
+    </>
   );
 }
 
@@ -440,7 +456,7 @@ function editClass(label: string): string | undefined {
 type WiderChoice = Exclude<MenuEntry, "separator">;
 const FULL_ACCESS = "zli:full-access";
 
-function ApprovalCard({ request, provider, displayName, buddy, position, onRespond, onFullAccess }: CardProps) {
+function ApprovalCard({ request, provider, displayName, buddy, chat, position, onRespond, onFullAccess }: CardProps) {
   const view = useMemo(() => describeApproval(provider, request.payload), [provider, request.payload]);
   const name = buddy?.name ?? displayName;
   const id = useId();
@@ -501,6 +517,7 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
       <RequestHead
         id={`${id}-title`}
         asker={{ provider, buddy }}
+        chat={chat}
         title={
           <>
             <strong>{name}</strong> <span className="chat-request-does">{rest}</span>
@@ -622,7 +639,7 @@ function Lines({ text }: { text: string }) {
  * Several questions are asked one at a time, the way a person would ask them, with a step for each so any can be
  * revisited. Picking a choice moves on by itself; a typed answer moves on with Next or Enter. Digits pick.
  */
-function QuestionCard({ request, provider, displayName, buddy, position, onAnswer }: CardProps) {
+function QuestionCard({ request, provider, displayName, buddy, chat, position, onAnswer }: CardProps) {
   const questions = useMemo(() => describeQuestions(request.payload), [request.payload]);
   const name = buddy?.name ?? displayName;
   const id = useId();
@@ -711,6 +728,7 @@ function QuestionCard({ request, provider, displayName, buddy, position, onAnswe
       <RequestHead
         id={`${id}-title`}
         asker={{ provider, buddy }}
+        chat={chat}
         title={
           <>
             <strong>{name}</strong> has {several ? `${questions.length} questions` : "a question"}

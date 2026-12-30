@@ -13,6 +13,16 @@ describe("teammates", () => {
     expect(leadingMentions("hi @Owl", names).names).toEqual([]);
   });
 
+  it("does not take a model's name for a teammate who shares its first word", () => {
+    const models = ["Claude Opus 5.6"];
+    expect(leadingMentions("@Claude Opus 5.6 should review", ["Claude"], models).names).toEqual([]);
+    expect(leadingMentions("@Claude review this", ["Claude"], models).names).toEqual(["Claude"]);
+    expect(leadingMentions("@Owl @Claude Opus 5.6 is slow", ["Owl", "Claude"], models)).toEqual({
+      names: ["Owl"],
+      rest: "@Claude Opus 5.6 is slow",
+    });
+  });
+
   it("numbers a name the project already uses", () => {
     expect(freeAgentName("Owl", ["owl", "Owl 2", undefined])).toBe("Owl 3");
     expect(freeAgentName("Fox", ["Owl"])).toBe("Fox");

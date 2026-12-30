@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -389,10 +389,10 @@ describe("moving a chat", () => {
     });
     await transfer(here, there, MOVE, info);
     const path = join(there.moves, MOVE, "chat.zlimove");
-    // The last byte differs on every run, so it is changed from what it was, never set to a fixed one.
-    const last = (await readFile(path)).at(-1) ?? 0;
-    await truncate(path, info.bytes - 1);
-    await writeFile(path, Buffer.from([last ^ 0xff]), { flag: "a" });
+    // The last byte flipped, so it is another one whatever it was.
+    const bytes = await readFile(path);
+    bytes[bytes.length - 1] = (bytes.at(-1) ?? 0) ^ 0xff;
+    await writeFile(path, bytes);
     await expect(there.call({ type: "machine.move.prepare", moveId: MOVE })).rejects.toThrow("damaged");
     expect((await there.projection()).projects).toEqual([]);
   });

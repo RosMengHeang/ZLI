@@ -41,6 +41,8 @@ export type AlertState = {
   threads: ReadonlyMap<string, ThreadProjection["status"]>;
   agentTerminals: ReadonlyMap<string, TerminalProjection["status"]>;
   requests: ReadonlySet<string>;
+  /** Report lines the person asked for with "tell me when". */
+  follows: ReadonlySet<string>;
 };
 
 const MAX_BODY = 180;
@@ -56,7 +58,15 @@ export function alertState(projection: AlertProjection): AlertState {
     threads,
     agentTerminals,
     requests: new Set(openRequests(projection).map((request) => request.requestId)),
+    follows: new Set(followLines(projection).map(({ item }) => item.itemId)),
   };
+}
+
+/** What the person asked to be told about. Every other report line is quiet, since the chats alert for themselves. */
+function followLines(projection: AlertProjection) {
+  return (projection.buddyMessages ?? []).flatMap(({ buddyId, report }) =>
+    (report?.items ?? []).filter((item) => item.kind === "follow").map((item) => ({ buddyId, item })),
+  );
 }
 
 /**
@@ -136,6 +146,16 @@ export function detectAgentAlerts(previous: AlertState, projection: AlertProject
       sessionId: place?.sessionId ?? thread.sessionId ?? thread.threadId,
       title: request.kind === "approval" ? `${name} needs approval` : `${name} needs input`,
       body: context(requestSummary(request.payload), place ? place.group : branchOf(projection, thread.worktreeId)),
+    });
+  }
+  for (const { buddyId, item } of followLines(projection)) {
+    if (previous.follows.has(item.itemId)) continue;
+    alerts.push({
+      key: `follow:${item.itemId}`,
+      kind: "finished",
+      sessionId: buddyPageSession(conversationPage(buddyId, undefined)),
+      title: projection.buddies?.find((buddy) => buddy.buddyId === buddyId)?.name ?? "Buddy",
+      body: clip(`${item.title} ${item.text}`),
     });
   }
   for (const terminal of projection.terminals) {

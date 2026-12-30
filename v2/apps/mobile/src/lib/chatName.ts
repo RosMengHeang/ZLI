@@ -1,5 +1,10 @@
 import { conversationThreads } from "@zli-v2/client-runtime";
-import type { RuntimeProjection, ThreadMessageProjection, ThreadProjection } from "@zli-v2/contracts";
+import {
+  type RuntimeProjection,
+  type ThreadMessageProjection,
+  type ThreadProjection,
+  withoutRoutes,
+} from "@zli-v2/contracts";
 
 import { splitAttachedContext } from "./attachedContext.js";
 import { splitAttachedFiles } from "./attachedFiles.js";
@@ -14,7 +19,7 @@ const firstLine = oncePer((message: ThreadMessageProjection): string => {
   const { body, attachments } = splitAttachedContext(splitAttachedFiles(message.text).text);
   const lines = (body.trim() || attachments[0]?.label || "").split(/\r?\n/u).filter((line) => line.trim());
   const heading = lines.length > 1 && /^(?:Task from |Huddle ")/u.test(lines[0] ?? "");
-  const line = previewText(lines[heading ? 1 : 0] ?? "");
+  const line = previewText(withoutRoutes(lines[heading ? 1 : 0] ?? ""));
   return line.length > MAX_LENGTH ? `${line.slice(0, MAX_LENGTH - 1)}…` : line;
 });
 

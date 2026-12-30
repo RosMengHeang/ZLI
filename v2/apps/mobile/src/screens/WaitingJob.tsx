@@ -1,4 +1,5 @@
-import type { TaskProjection } from "@zli-v2/contracts";
+import { jobCard } from "@zli-v2/client-runtime";
+import { firstSentence, KEEP_GOING, type TaskProjection } from "@zli-v2/contracts";
 import { StyleSheet, Text, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
@@ -44,6 +45,14 @@ export function WaitingJob({
     if (!outcome.ok) onError(outcome.error);
     return outcome.ok;
   };
+  const keepGoing = async () => {
+    const outcome = await sendCommand(
+      link,
+      { type: "task.revise", taskId: task.taskId, note: KEEP_GOING },
+      "That did not reach the desktop.",
+    );
+    if (!outcome.ok) onError(outcome.error);
+  };
   return (
     <View style={[local.card, { backgroundColor: palette.attention, borderColor: palette.border }]}>
       <Text style={[type.meta, { color: palette.tones.amber.ink, fontWeight: "600" }]}>
@@ -73,6 +82,15 @@ export function WaitingJob({
                 if (!arrived) onDraftBack(typed);
               });
             }}
+          />
+        ) : null}
+        {threadId && jobCard(task, new Date()).canContinue ? (
+          <Button
+            label={KEEP_GOING}
+            accessibilityLabel={`${KEEP_GOING}: ${firstSentence(task.goal, 100)}`}
+            variant="primary"
+            disabled={!online}
+            onPress={() => void keepGoing()}
           />
         ) : null}
         {threadId ? (

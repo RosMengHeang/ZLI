@@ -10,6 +10,7 @@ import {
   type ListedProviderKind,
   type RpcResponse,
   USUAL_LOGIN_ACCOUNT_ID,
+  USUAL_LOGIN_LABEL,
 } from "@zli-v2/contracts";
 import { useCallback, useEffect } from "react";
 
@@ -19,7 +20,7 @@ import { useExternalStore } from "../runtime/useExternalStore.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
-export const USUAL_LOGIN_LABEL = "Usual login";
+export { USUAL_LOGIN_LABEL };
 
 export const accountKindLabel: Record<AccountKind, string> = {
   "sign-in": "Sign in",

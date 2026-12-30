@@ -1,7 +1,9 @@
+import { authoredText } from "@zli-v2/client-runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { freemem, totalmem } from "node:os";
 
 import {
+  type Account,
   APP_DRAFT_PREFIX,
   APP_DRAFT_TTL_MS,
   buddyAnswerQueueId,
@@ -15,6 +17,8 @@ import {
   MAX_REASONING_TEXT,
   messageGroups,
   ProviderKind,
+  pickedModels,
+  pickedModelsNote,
   projectNotesContext,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
@@ -67,6 +71,7 @@ type StatusDetail = {
   turnId?: string;
   capabilities?: ReturnType<ProviderService["getCapabilities"]>;
   errorMessage?: string;
+  crashed?: boolean;
   usageLimit?: { resetsAt?: string };
 };
 type PendingDelta = { threadId: string; turnId: string; text: string; timer: ReturnType<typeof setTimeout> };
@@ -84,6 +89,8 @@ type OpenReasoning = {
 
 /** Streaming fragments are coalesced so one reply is one durable event per flush, not one per token. */
 const DELTA_FLUSH_MS = 120;
+/** An "@" that can open a model's name, unlike the one in an email address. */
+const MENTION = /(?<![^\s([{"'])@[\p{L}\p{N}]/u;
 const LIVE_STATUSES = new Set<ThreadStatus>(["starting", "idle", "working", "waiting"]);
 const MAX_ACTIVITY_TITLE = 500;
 const MAX_ACTIVITY_DETAIL = 4_000;
@@ -227,6 +234,8 @@ export class ProviderReactor {
     private readonly checkpoints?: Pick<TurnCheckpoints, "capture" | "record">,
     private readonly options: {
       resolveAccount?: ThreadAccountResolver;
+      /** The saved accounts, to read which one a message picks for a model. */
+      accounts?: () => Promise<readonly Account[] | undefined>;
       /** Runs an app call the person sent from its card, with the saved key. */
       runApps?: (tool: string, params: Record<string, unknown> | undefined) => Promise<AppsRunResult>;
       /** The clock app cards expire by; tests set it. */
@@ -340,6 +349,8 @@ export class ProviderReactor {
       !thread.providerSessionId ||
       thread.stopRequested === true ||
       thread.usageLimit !== undefined ||
+      // Nobody waits for that answer any more: what it was about is reported without it.
+      thread.judging !== undefined ||
       // The buddy's message goes to a new chat; carrying on here too would put two agents on it in one folder.
       projection.buddies?.some((buddy) => buddy.chatThreadId === threadId) ||
       projection.activities?.some(
@@ -437,6 +448,7 @@ export class ProviderReactor {
       worktreeId: thread.worktreeId,
       ...(thread.permissionMode ? { permissionMode: thread.permissionMode } : {}),
       ...(thread.unattended ? { unattended: true } : {}),
+      ...(thread.judging ? { judging: true } : {}),
       ...(thread.model ? { model: thread.model } : {}),
       ...(account ? { account } : {}),
       ...(trustedProjectPath ? { trustedProjectPath } : {}),
@@ -881,8 +893,10 @@ export class ProviderReactor {
     if (turnId && !this.parked.has(threadId) && !this.sending.has(threadId) && !this.resuming.has(threadId)) {
       // What the agent wrote before reading the message stays above it in the chat.
       this.flushThreadDeltas(threadId);
-      const prompt = promptWithAttachments(text, attachments);
+      const note = await this.pickNote(intent);
+      const prompt = [promptWithAttachments(text, attachments), note].filter(Boolean).join("\n\n");
       try {
+        if (this.activeTurns.get(threadId) !== turnId) throw new Error("The turn ended before the message was ready.");
         await this.service.steerTurn({
           threadId: ThreadId.parse(threadId),
           turnId,
@@ -947,6 +961,23 @@ ${prompt}`
     return [notes, recap].filter((part): part is string => !!part);
   }
 
+  /** Tells the agent how to start the models the person's message names. */
+  private async pickNote({ text, fromThreadId }: SendIntent): Promise<string | undefined> {
+    // A quote or a log the person attached can hold names nobody picked.
+    const said = authoredText(text);
+    if (fromThreadId || !MENTION.test(said)) return undefined;
+    try {
+      const [providers, accounts] = await Promise.all([
+        this.service.knownProviders().catch(() => undefined),
+        this.options.accounts?.().catch(() => undefined),
+      ]);
+      return pickedModelsNote(pickedModels(said, providers, accounts));
+    } catch {
+      // The message matters more than the note.
+      return undefined;
+    }
+  }
+
   private async sendTurn(
     intent: SendIntent,
     attachments: readonly ThreadAttachment[],
@@ -954,7 +985,8 @@ ${prompt}`
   ): Promise<void> {
     const { threadId, text, model, reasoningEffort, fast, permissionMode } = intent;
     // Taken before the provider sees the message, so none of the turn's edits can land first.
-    const start = await this.checkpoints?.capture(threadId);
+    // Finding agents for the note can take seconds, so it comes before the check for Stop.
+    const [start, note] = await Promise.all([this.checkpoints?.capture(threadId), this.pickNote(intent)]);
     if (this.stoppedSends.has(sendToken)) {
       // Stop already set the chat to idle, so a resumed conversation must not send this message again either.
       const resuming = this.resuming.get(threadId);
@@ -967,7 +999,7 @@ ${prompt}`
       const opening = await this.sessionOpening(threadId, text);
       const result = await this.service.sendTurn({
         threadId: ThreadId.parse(threadId),
-        text: [...opening, intent.context, promptWithAttachments(text, attachments)].filter(Boolean).join("\n\n"),
+        text: [...opening, intent.context, promptWithAttachments(text, attachments), note].filter(Boolean).join("\n\n"),
         ...(model ? { model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(fast ? { fast } : {}),
@@ -1148,9 +1180,12 @@ ${prompt}`
       }
       if (this.takeovers.get(event.threadId)?.turnId === event.turnId) this.takeovers.delete(event.threadId);
       const capabilities = this.liveCapabilities(event.threadId);
-      const idle = this.status(event.threadId, "idle", {
+      // Codex ends a failed turn like any other and says so only here.
+      const failed = event.status === "failed";
+      const idle = this.status(event.threadId, failed ? "failed" : "idle", {
         turnId: event.turnId,
         ...(capabilities ? { capabilities } : {}),
+        ...(failed ? { errorMessage: event.errorMessage ?? "The turn failed." } : {}),
       });
       this.track(
         event.status === "completed" && !event.errorMessage
@@ -1195,10 +1230,11 @@ ${prompt}`
       const active = this.activeTurns.get(event.threadId);
       if (active) this.endTurn(event.threadId, active);
       const threadId = event.threadId;
+      const crashed = Boolean(active) && !event.intentional;
       // Only a process that died in the middle of a turn is started again; an idle one waits for the next message.
       this.track(
-        this.status(threadId, "stopped", { errorMessage: event.reason }).then(() =>
-          active && !event.intentional ? this.autoContinue(threadId, "crash") : undefined,
+        this.status(threadId, "stopped", { errorMessage: event.reason, crashed }).then(() =>
+          crashed ? this.autoContinue(threadId, "crash") : undefined,
         ),
       );
       return;
@@ -1555,6 +1591,7 @@ ${prompt}`
             : {}),
           ...(detail.capabilities ? { capabilities: detail.capabilities } : {}),
           ...(detail.errorMessage?.trim() ? { errorMessage: detail.errorMessage.trim().slice(0, 2_000) } : {}),
+          ...(detail.crashed ? { crashed: true as const } : {}),
           ...(detail.usageLimit ? { usageLimit: detail.usageLimit } : {}),
         },
       })
@@ -1578,7 +1615,8 @@ ${prompt}`
     // Droid can run another server under one of ZLI's names, from a project's or the person's own config file.
     const server = thread?.provider === "droid" ? undefined : requestServer(payload);
     let decision: { approved: boolean; scope?: "session" } | undefined;
-    if (thread?.unattended) {
+    if (thread?.judging) decision = { approved: false };
+    else if (thread?.unattended) {
       // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
       // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
       if (server === CONNECTED_APPS_SERVER) decision = { approved: true };
@@ -1613,7 +1651,10 @@ ${prompt}`
   async askAppAction(call: AppsCall): Promise<AppsVerdict> {
     const projection = await this.engine.projection();
     const thread = projection.threads
-      .filter((candidate) => candidate.worktreeId === call.worktreeId && !this.deleted.has(candidate.threadId))
+      .filter(
+        (candidate) =>
+          candidate.worktreeId === call.worktreeId && !candidate.judging && !this.deleted.has(candidate.threadId),
+      )
       .filter((candidate) => ["working", "starting", "waiting"].includes(candidate.status))
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
     if (!thread) return { allowed: false, reason: APP_ACTION_NO_CHAT };

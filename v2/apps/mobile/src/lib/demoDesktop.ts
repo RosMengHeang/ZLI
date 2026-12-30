@@ -1,8 +1,10 @@
 import { ChatSwitches, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
+  applyBuddyEvent,
   type BuddyGroup,
   type BuddyProjection,
   type GitBranchesResult,
+  mutedAs,
   PhoneRunAction,
   type ReviewProjection,
   RuntimeProjection,
@@ -1175,6 +1177,32 @@ export function demoProjection(): RuntimeProjection {
         text: "Not yet. Adding it now:\n\n- Enter sends one request\n- Shift+Enter sends one request",
         at: "2026-12-01T08:26:00.000Z",
       },
+      {
+        messageId: "8b000000-0000-4000-8000-000000000005",
+        buddyId: buddyIds.nova,
+        role: "buddy",
+        text: "- **Update the README** finished.\n- **Clean the build output** waits for your approval.",
+        at: "2026-12-01T08:30:00.000Z",
+        report: {
+          items: [
+            {
+              itemId: "8b100000-0000-4000-8000-000000000001",
+              threadId: ids.stopped,
+              title: "Update the README",
+              kind: "finished",
+              text: "finished. The install steps match the new script.",
+            },
+            {
+              itemId: "8b100000-0000-4000-8000-000000000002",
+              threadId: ids.waiting,
+              title: "Clean the build output",
+              kind: "approval",
+              text: "waits for your approval.",
+              requestId: "r1",
+            },
+          ],
+        },
+      },
     ],
     messages: [
       {
@@ -1797,6 +1825,29 @@ function applyBuddyCommand(projection: RuntimeProjection, command: Command): Run
           team: raw.team as NonNullable<NonNullable<RuntimeProjection["buddySettings"]>["team"]>,
         },
       };
+    case "buddies.watch.set":
+      return {
+        ...projection,
+        ...applyBuddyEvent(projection, { type: "buddies.watch.changed", on: raw.on === true }, at),
+      };
+    case "buddies.manage.set": {
+      const thread = projection.threads.find((entry) => entry.threadId === raw.threadId);
+      if (!thread) return projection;
+      const managed = { chat: mutedAs(thread), ...(typeof raw.goal === "string" ? { goal: raw.goal } : {}) };
+      return { ...projection, ...applyBuddyEvent(projection, { type: "buddies.manage.added", managed }, at) };
+    }
+    case "buddies.manage.remove": {
+      const thread = projection.threads.find((entry) => entry.threadId === raw.threadId);
+      if (!thread) return projection;
+      return {
+        ...projection,
+        ...applyBuddyEvent(projection, { type: "buddies.manage.removed", chat: mutedAs(thread) }, at),
+      };
+    }
+    case "buddies.manage.stop":
+      return { ...projection, managed: [] };
+    case "buddies.watch.offered":
+      return { ...projection, ...applyBuddyEvent(projection, { type: "buddies.watch.offer.made" }, at) };
     case "buddies.quality":
       return {
         ...projection,
