@@ -11,6 +11,7 @@ import { waitingJobs } from "../lib/buddyTeam.js";
 import { FILES_ONLY, PHOTOS_ONLY, saidText } from "../lib/composerChips.js";
 import { addToDraft, returnDraft, takeDraft, useDraft } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
+import { offersWatch } from "../lib/reports.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
@@ -21,7 +22,11 @@ import { AboveKeyboard, EmptyState, Header, IconButton, Notice, ShimmerText, Tap
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { BuddyRequests } from "./BuddyRequests.js";
+import { ChatRequests } from "./ChatRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { JobRows } from "./JobRows.js";
+import { ReportCard, WatchOffer } from "./ReportCard.js";
+import { useBoardLine } from "./useChatBoard.js";
 import { WaitingJob } from "./WaitingJob.js";
 
 /**
@@ -98,6 +103,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
     }
   };
 
+  const offer = offersWatch(snapshot.projection, buddy) && !buddyIsAnswering(messages);
   const waitingTask = waitingJobs(snapshot.projection, { buddyId })[0];
 
   const topPad = Math.max(topHeight, insets.top + 56) + space.sm;
@@ -122,7 +128,10 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
               : "Ask me anything, or have me do it: code in your projects, or anything on the web."}
           </Text>
           <View style={local.emptyRequests}>
+            {offer ? <WatchOffer /> : null}
+            <JobRows projection={snapshot.projection} where={{ buddyId }} />
             <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+            {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
           </View>
         </ScrollView>
       ) : (
@@ -135,7 +144,10 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             <>
+              {offer ? <WatchOffer /> : null}
+              <JobRows projection={snapshot.projection} where={{ buddyId }} />
               <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+              {buddy.role === "primary" ? <ChatRequests projection={snapshot.projection} /> : null}
               {buddyIsAnswering(messages) ? (
                 <View style={local.typing}>
                   <BuddyFace buddy={buddy} size={18} mood="working" />
@@ -215,6 +227,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
             <Icon name="info" size={20} color={palette.text} />
           </Tappable>
         </View>
+        {buddy.role === "primary" ? <BoardLink /> : null}
         <ConnectionBanner />
       </View>
 
@@ -288,6 +301,37 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
   );
 }
 
+/** Opens the board of all chats, and says in a line how they stand. */
+function BoardLink() {
+  const navigation = useNavigation();
+  const palette = usePalette();
+  const line = useBoardLine(useLinkSnapshot().projection);
+  return (
+    <View pointerEvents="box-none" style={local.board}>
+      <Tappable
+        accessibilityRole="button"
+        accessibilityLabel={line ? `Chats, ${line}` : "Chats"}
+        accessibilityHint="Shows where every chat stands"
+        onPress={() => navigation.push({ name: "chatBoard" })}
+        focusRadius={radius.round}
+        hitSlop={6}
+        style={({ pressed }) => [
+          local.boardPill,
+          { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
+        ]}
+      >
+        <Text style={[local.boardText, { color: palette.text }]}>Chats</Text>
+        {line ? (
+          <Text style={[local.boardLine, { color: palette.muted }]} numberOfLines={1}>
+            {line}
+          </Text>
+        ) : null}
+        <Icon name="chevronRight" size={13} color={palette.dim} />
+      </Tappable>
+    </View>
+  );
+}
+
 /** Messages further apart than this get their time above them, as the desktop's buddy chat shows. */
 const TIME_GAP = 15 * 60_000;
 
@@ -355,6 +399,7 @@ function YouMessage({ text }: { text: string }) {
 function BuddySay({ message }: { message: BuddyMessage; buddy: BuddyProjection }) {
   const palette = usePalette();
   const chatText = useChatText();
+  if (message.report) return <ReportCard message={message} />;
   if (message.progress || message.unanswered) {
     return (
       <Text selectable style={[local.quiet, { color: palette.muted }]}>
@@ -417,6 +462,19 @@ const local = StyleSheet.create({
   },
   pillName: { ...type.body, fontWeight: "600", flexShrink: 1 },
   pillDot: { width: 7, height: 7, borderRadius: 4 },
+  board: { alignItems: "center", paddingHorizontal: space.md, paddingBottom: space.xs },
+  boardPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: 34,
+    maxWidth: "100%",
+    paddingHorizontal: space.md,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  boardText: { ...type.footnote, fontWeight: "600" },
+  boardLine: { ...type.footnote, flexShrink: 1 },
   transcript: { paddingHorizontal: space.lg + 2, gap: space.md, flexGrow: 1 },
   entry: { gap: space.sm },
   turn: { marginTop: space.sm },

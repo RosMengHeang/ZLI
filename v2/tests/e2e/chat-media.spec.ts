@@ -100,6 +100,13 @@ test("plays a linked video in the chat and the Files panel, and shows links as l
     expect(reached).toBe(15);
     await page.screenshot({ path: test.info().outputPath("chat.png") });
 
+    const fullscreen = () => page.evaluate(() => document.fullscreenElement?.tagName);
+    await video.evaluate((element: HTMLVideoElement) => element.requestFullscreen());
+    await expect.poll(fullscreen).toBe("VIDEO");
+    await page.screenshot({ path: test.info().outputPath("fullscreen.png") });
+    await page.evaluate(() => document.exitFullscreen());
+    await expect.poll(fullscreen).toBeUndefined();
+
     await page.getByRole("button", { name: "the video", exact: true }).click();
     const panel = page.locator(".file-image-stage video");
     await expect.poll(() => panel.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBe(160);

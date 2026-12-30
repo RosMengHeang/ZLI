@@ -1,3 +1,4 @@
+import { chatsWaiting } from "@zli-v2/client-runtime";
 import { needsYou, type RuntimeProjection } from "@zli-v2/contracts";
 
 import { BuddyGlyph } from "../ui/BuddyGlyph.js";
@@ -30,7 +31,7 @@ export function SidebarBuddies({
 }) {
   // Buddies are listed before any project is added: Primary can be talked to from the first launch.
   if (!projection) return null;
-  const waiting = needsYou(projection).length;
+  const waiting = needsYou(projection).length + chatsWaiting(projection);
   return (
     <button
       type="button"

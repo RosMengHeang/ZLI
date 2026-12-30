@@ -7,6 +7,7 @@ import {
   checkRuns,
   dependentsOf,
   taskSpend,
+  taskThreadIds,
   teamBlocks,
   teamOverlaps,
   teamSpend,
@@ -190,5 +191,19 @@ describe("team blocks and overlaps", () => {
       ],
     } as unknown as Parameters<typeof teamOverlaps>[0];
     expect(teamOverlaps(state, goal)).toEqual([{ planTaskIds: ["a", "b"], paths: ["src/types.ts"] }]);
+  });
+});
+
+describe("taskThreadIds", () => {
+  it("leaves the buddy's own chat out of a web job, though both are in its home folder", () => {
+    const thread = (threadId: string, extra: object = {}) => ({
+      threadId,
+      worktreeId: "home",
+      unattended: true as const,
+      ...extra,
+    });
+    const task = { taskId: "web", threadId: "now", worktreeId: "home" };
+    const threads = [thread("before"), thread("now"), thread("chat", { buddyChat: "b1" })] as never[];
+    expect(taskThreadIds({ threads, tasks: [] }, task)).toEqual(["now", "before"]);
   });
 });

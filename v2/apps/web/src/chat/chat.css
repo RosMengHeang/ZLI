@@ -565,10 +565,12 @@ span.room-person-chip { color: var(--zli-muted); }
   border-radius: var(--zli-radius-sm); color: var(--zli-dim); font-size: var(--zli-text-xs); font-weight: 400;
 }
 
-/* The first chat before any project. It is the same chat as any other; the folder tab is the way in. */
+/* The first chat before any project. It is the same chat as any other, with the ways in under the question. */
 .no-project-start { gap: var(--zli-space-3); animation: no-project-rise 420ms var(--zli-ease) both; }
 .no-project-start .chat-start-title { margin-top: var(--zli-space-1); }
 .no-project-hint { margin: 0; color: var(--zli-dim); font-size: var(--zli-text-sm); text-align: center; }
+.no-project-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--zli-space-2); margin: var(--zli-space-2) 0 var(--zli-space-5); }
+.no-project-actions .btn { border-radius: var(--zli-radius-pill); }
 .no-project-hint-folder { color: var(--zli-text); font-weight: 500; }
 .composer-workspace-item.is-unset { color: var(--zli-text); }
 .composer-workspace-item.is-unset > svg:first-child { color: var(--zli-accent); }
@@ -976,10 +978,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .cite-card-host { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 @media (prefers-reduced-motion: reduce) { .cite-card { animation: none; } .thought-chevron, .sources-chevron, .site-icon, .source-chip, .md-cite { transition: none; } }
 
-/* The new chat's quiet way in from an issue, under "What should we work on?". */
-.chat-start-issue { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-sm); transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
-.chat-start-issue:hover { background: var(--zli-hover); color: var(--zli-text); }
-.chat-start-issue:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 
 
 
@@ -1138,13 +1136,16 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .composer-below .composer-workspace-item.is-branch .composer-workspace-label { max-width: 180px; font-size: var(--zli-text-xs); }
 .composer-below > :not(.composer-workspace, .picker-trigger, .composer-badge, .room-bar, .pr-chip) { flex: 0 1 auto; min-width: 0; }
 .composer-below > .picker-trigger { margin-left: auto; }
-/* The folder and the branch are the parts that shrink, the folder much faster, so the branch stays readable.
-   Each keeps room for its padding and icons; only the name inside gives way. */
-.composer-below .composer-workspace-item.is-folder { flex: 0 4 auto; min-width: 25px; }
-.composer-below .composer-workspace-item.is-branch { flex: 0 1 auto; min-width: 43px; }
+/* The folder and the branch are the parts that shrink, the branch faster, since its name is the longer one.
+   Each keeps room for its padding, icons, and chevron, so neighbours never overlap; only the name inside gives way. */
+.composer-below .composer-workspace-item.is-folder { flex: 0 1 auto; min-width: 25px; }
+.composer-below .composer-workspace-item.is-folder.is-button { min-width: 45px; }
+.composer-below .composer-workspace-item.is-branch { flex: 0 3 auto; min-width: 43px; }
 .composer-below .composer-workspace-item.is-branch.is-button { min-width: 58px; }
 .composer-below .composer-workspace-item.is-local { min-width: 25px; }
-.composer-below .composer-workspace-item.is-machine { min-width: 25px; }
+.composer-below .composer-workspace-item.is-machine { min-width: 45px; }
+/* Past those limits a part is cut at its own edge, never drawn over the one beside it. */
+.composer-below > .composer-workspace, .composer-below .composer-workspace-item { overflow: hidden; }
 /* Words go in this order as the tile narrows: Local or Worktree (the icon says it), the permission name,
    then the folder name. Their tooltips still carry them. */
 @container composer (max-width: 560px) {
@@ -1158,9 +1159,11 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
   .composer-below .composer-permission .picker-trigger-label, .composer-below .composer-badge-label { display: none; }
 }
 @container composer (max-width: 440px) {
-  .composer-below .composer-workspace-item.is-folder .composer-workspace-label { display: none; }
+  .composer-isolate > span:last-child, .composer-below .composer-workspace-item.is-folder .composer-workspace-label { display: none; }
 }
 @container composer (max-width: 320px) {
+  .composer-below .composer-workspace-item:is(.is-machine, .is-folder) .picker-chevron { display: none; }
+  .composer-below .composer-workspace-item:is(.is-machine, .is-folder).is-button { min-width: 25px; }
   .composer-below .composer-context { display: none; }
 }
 

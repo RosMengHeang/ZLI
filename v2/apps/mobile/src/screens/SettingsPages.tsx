@@ -935,7 +935,7 @@ function UpdateSection() {
   );
 }
 
-function ToggleRow({
+export function ToggleRow({
   title,
   subtitle,
   value,

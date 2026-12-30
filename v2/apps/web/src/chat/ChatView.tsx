@@ -3378,14 +3378,11 @@ export function ChatStart({
   provider,
   folder: folderName,
   projectId,
-  onStartFromIssue,
 }: {
   provider: string;
   folder: string | undefined;
   /** The folder's project. A chat without a project asks the question without naming the scratch folder. */
   projectId?: string | undefined;
-  /** Offers a quiet "Start from an issue" under the question. */
-  onStartFromIssue?: (() => void) | undefined;
 }) {
   const scratch = useContext(ScratchPlaceContext);
   const folder = projectId !== undefined && projectId === scratch?.projectId ? undefined : folderName;
@@ -3402,12 +3399,6 @@ export function ChatStart({
         ) : null}
         ?
       </h2>
-      {onStartFromIssue ? (
-        <button type="button" className="chat-start-issue" onClick={onStartFromIssue}>
-          <Icon name="issue" size={13} />
-          Start from an issue
-        </button>
-      ) : null}
     </div>
   );
 }

@@ -21,6 +21,8 @@ export type Route =
   | { name: "settings" }
   | { name: "settingsPage"; page: SettingsPage }
   | { name: "buddies" }
+  /** Where every chat stands, opened from the Primary's chat. */
+  | { name: "chatBoard" }
   | { name: "buddy"; buddyId: string }
   | { name: "buddyProfile"; buddyId: string }
   | { name: "buddyNew" }

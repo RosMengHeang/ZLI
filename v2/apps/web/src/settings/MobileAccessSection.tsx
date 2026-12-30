@@ -195,7 +195,6 @@ export function MobileAccessSection() {
   const listening = value.state === "listening";
   const addresses = value.port ? value.hosts.map((host) => `${host}:${value.port}`) : [];
   const devices = [...value.devices].reverse();
-  const connected = value.devices.filter((device) => device.connected).length;
   const relay = value.relay;
   const relayStatus = relayLine(value);
   const request = value.pairingRequest;
@@ -364,14 +363,9 @@ export function MobileAccessSection() {
             <PairingCode code={value.pairing.code} />
             <div className="mobile-pairing-copy">
               <h5 className="mobile-pairing-title">Scan with ZLI Remote</h5>
-              <ol className="mobile-steps">
-                <li>Open ZLI Remote on the phone.</li>
-                <li>Choose Scan pairing code and point the camera here.</li>
-                <li>Check the desktop name on the phone, then choose Pair.</li>
-              </ol>
+              <p className="settings-footnote">Choose Scan pairing code in the app, or paste the code.</p>
               <p className="settings-footnote" aria-live="polite">
-                Works for one phone. Expires in{" "}
-                <span className="mobile-countdown">{countdown(value.pairing.expiresAt, now)}</span>.
+                Expires in <span className="mobile-countdown">{countdown(value.pairing.expiresAt, now)}</span>.
               </p>
               <div className="mobile-pairing-actions">
                 <Button size="sm" icon="copy" onClick={() => copy(value.pairing?.code ?? "")}>
@@ -389,7 +383,6 @@ export function MobileAccessSection() {
                   Cancel
                 </Button>
               </div>
-              <p className="settings-footnote">No camera? Copy the code and paste it into the app.</p>
             </div>
           </section>
         ) : (
@@ -415,7 +408,7 @@ export function MobileAccessSection() {
               description={
                 value.hosts.length === 0
                   ? "This computer has no network connection, so a phone cannot reach it."
-                  : "Shows a one-time code for the ZLI Remote app. It works for 5 minutes."
+                  : "One-time code, valid for 5 minutes."
               }
             >
               <Button
@@ -436,16 +429,7 @@ export function MobileAccessSection() {
         )}
       </SettingsGroup>
 
-      <SettingsGroup
-        title="Paired phones"
-        actions={
-          value.devices.length > 0 ? (
-            <span className="mobile-paired-count">
-              {connected > 0 ? `${connected} of ${value.devices.length} connected` : `${value.devices.length} paired`}
-            </span>
-          ) : null
-        }
-      >
+      <SettingsGroup title="Paired phones">
         {devices.length === 0 ? (
           <p className="setting-placeholder">
             {value.enabled ? "No phones are paired yet." : "No phones are paired. Turn on phone access to pair one."}
@@ -460,14 +444,11 @@ export function MobileAccessSection() {
                 <span className="mobile-device-copy">
                   <span className="mobile-device-name">{device.name}</span>
                   <span
-                    className="mobile-device-meta"
+                    className="mobile-device-meta is-prose"
                     title={device.lastSeenAt ? new Date(device.lastSeenAt).toLocaleString() : undefined}
                   >
                     {deviceDetail(device, now)}
                   </span>
-                  {device.push ? (
-                    <span className="mobile-device-meta">Gets alerts while ZLI Remote is closed</span>
-                  ) : null}
                 </span>
                 {device.connected ? (
                   <Badge tone="success" dot>
@@ -498,6 +479,7 @@ export function MobileAccessSection() {
                     <Button
                       variant="ghost"
                       size="xs"
+                      className="is-danger"
                       disabled={access.busy}
                       aria-label={`Revoke ${device.name}`}
                       onClick={() => setConfirmRemove(device.deviceId)}
@@ -515,8 +497,7 @@ export function MobileAccessSection() {
       <p className="settings-footnote mobile-security">
         <Icon name="lock" size={13} />
         <span>
-          Messages between a paired phone and this computer are encrypted with keys made when they paired. Revoke any
-          phone you no longer use. Revoking disconnects it right away.
+          Messages between a paired phone and this computer are encrypted. Revoking a phone disconnects it right away.
         </span>
       </p>
     </>

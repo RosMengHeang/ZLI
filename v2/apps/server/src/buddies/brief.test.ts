@@ -114,6 +114,20 @@ describe("briefs keep each buddy's notes to itself", () => {
   });
 });
 
+describe("jobBrief", () => {
+  it("tells a buddy whose instructions say to hand everything out that this job is its own", async () => {
+    const { state, projectId, buddy } = await twoBuddies();
+    const project = state.projects.find((entry) => entry.projectId === projectId) as ProjectProjection;
+    const task = state.tasks?.find((entry) => entry.taskId === "t1") as TaskProjection;
+    const lead = { ...buddy("b1"), role: "primary" as const, instructions: "You don't edit files yourself." };
+    const own = jobBrief({ buddy: lead, task, project, branch: "zli/t1" });
+    expect(own).toContain("This job is yours to do, not to hand out: edit the files yourself, even if");
+    expect(own.indexOf("yours to do")).toBeGreaterThan(own.indexOf("You don't edit files yourself."));
+    expect(jobBrief({ buddy: lead, task, project, branch: "zli/t1", primary: true })).not.toContain("yours to do");
+    expect(jobBrief({ buddy: buddy("b2"), task, project, branch: "zli/t1" })).not.toContain("yours to do");
+  });
+});
+
 describe("chatBrief history", () => {
   it(`carries at most the newest ${MAX_HISTORY} messages of a long chat`, async () => {
     const { state, buddy } = await twoBuddies();
