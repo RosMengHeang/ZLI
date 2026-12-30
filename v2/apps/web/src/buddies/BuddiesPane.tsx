@@ -1,10 +1,12 @@
-import { conversationRequests, jobGroup } from "@zli-v2/client-runtime";
+import { chatsWaiting, conversationRequests, jobCard, jobGroup, proofLine } from "@zli-v2/client-runtime";
 import {
   type BuddyProjection,
   type BuddyQuality,
   buddiesInOrder,
   FULL_ACCESS_WARNING,
+  firstSentence,
   isOpenTask,
+  KEEP_GOING,
   needsYou,
   openQuestion,
   type ProviderKind,
@@ -38,6 +40,7 @@ import { BuddyLookEditor } from "./BuddyLookEditor.js";
 import { BuddyModelPicker, QUALITY_LEVELS } from "./BuddyModelPicker.js";
 import { LibraryTab, SettingsTab } from "./BuddyTabs.js";
 import { startTeam } from "./buddyStartup.js";
+import { ChatBoard } from "./ChatBoard.js";
 import { isWebTask } from "./Goals.js";
 import { GroupDialog, GroupPage, groupFromPageId, groupPageId } from "./Groups.js";
 import { TeamView, teamFromPageId } from "./TeamView.js";
@@ -79,6 +82,7 @@ export function buddyStatus(buddy: BuddyProjection, projection: RuntimeProjectio
   const asks = needsYou(projection).filter((task) => task.buddyId === buddy.buddyId);
   if (asks.length > 0 || conversationRequests(projection, { buddyId: buddy.buddyId }).length > 0)
     return { label: needsYouLabel(projection, buddy, asks), tone: "is-warn" };
+  if (buddy.role === "primary" && chatsWaiting(projection) > 0) return { label: "Needs you", tone: "is-warn" };
   const mood = buddyMood(buddy, tasks);
   const chatting = projection.threads.some(
     (thread) => thread.threadId === buddy.chatThreadId && (thread.status === "working" || thread.status === "starting"),
@@ -534,13 +538,15 @@ function ImportBuddy({ run, projection }: { run: Run; projection: RuntimeProject
 
 /* ---------- One buddy ---------- */
 
-type InfoTab = "activity" | "library" | "settings";
+type InfoTab = "chats" | "activity" | "library" | "settings";
 
 const INFO_TABS: readonly { value: InfoTab; label: string }[] = [
   { value: "activity", label: "Activity" },
   { value: "library", label: "Library" },
   { value: "settings", label: "Settings" },
 ];
+
+const PRIMARY_TABS: typeof INFO_TABS = [{ value: "chats", label: "Chats" }, ...INFO_TABS];
 
 function BuddyPage({
   projection,
@@ -571,7 +577,9 @@ function BuddyPage({
     observer.observe(view);
     return () => observer.disconnect();
   }, []);
-  const [tab, setTab] = useState<InfoTab>("activity");
+  const primary = buddy.role === "primary";
+  const [picked, setTab] = useState<InfoTab>();
+  const tab = picked && (primary || picked !== "chats") ? picked : primary ? "chats" : "activity";
   const status = buddyStatus(buddy, projection);
   const faceMood = statusMood(status);
   // Only a title of its own goes under the name; "Primary buddy" under "Primary" says nothing new.
@@ -646,10 +654,12 @@ function BuddyPage({
             className="buddy-tabs"
             label="Details"
             value={tab}
-            options={INFO_TABS}
+            options={primary ? PRIMARY_TABS : INFO_TABS}
             onChange={setTab}
           />
-          {tab === "activity" ? (
+          {tab === "chats" ? (
+            <ChatBoard primary={buddy} projection={projection} run={run} onOpenChat={onOpenThread} />
+          ) : tab === "activity" ? (
             <ActivityTab buddy={buddy} projection={projection} run={run} />
           ) : tab === "library" ? (
             <LibraryTab buddy={buddy} projection={projection} run={run} />
@@ -710,6 +720,7 @@ export function JobCard({
     (entry) => entry.status === "found",
   );
   const result = task.result;
+  const proof = result && proofLine(result);
   const tone =
     task.status === "needs_you"
       ? "is-waiting"
@@ -775,7 +786,11 @@ export function JobCard({
               {task.round ? ` · round ${task.round}` : ""}
             </p>
           ) : null}
-          {task.status !== "ready" && task.status !== "queued" && !question ? (
+          {/* In a group the status and the job are already there, and the line would only repeat them. */}
+          {task.status !== "ready" &&
+          task.status !== "queued" &&
+          !question &&
+          !(showBuddy && (task.status === "working" || task.status === "closed")) ? (
             <p className="job-card-meta">{taskLine(task)}</p>
           ) : null}
         </>
@@ -859,6 +874,7 @@ export function JobCard({
       {result ? (
         <div className="job-card-result">
           {inline ? null : <p>{result.summary}</p>}
+          {proof ? <p className={`job-card-proof is-${result.proof}`}>{proof}</p> : null}
           <p className="job-card-meta job-card-diff">
             <span>
               {result.files} file{result.files === 1 ? "" : "s"}
@@ -982,6 +998,16 @@ export function JobCard({
               </Button>
             ) : null}
           </>
+        ) : null}
+        {task.threadId && jobCard(task, new Date()).canContinue ? (
+          <Button
+            size="sm"
+            variant="primary"
+            aria-label={`${KEEP_GOING}: ${firstSentence(task.goal, 100)}`}
+            onClick={() => void run({ type: "task.revise", taskId: task.taskId, note: KEEP_GOING })}
+          >
+            {KEEP_GOING}
+          </Button>
         ) : null}
         {(task.status === "working" || task.status === "needs_you") && task.threadId ? (
           <Button size="sm" variant="ghost" icon="pencil" onClick={() => setRevising((value) => !value)}>

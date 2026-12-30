@@ -153,9 +153,9 @@ function parentOf(thread: ThreadProjection): string | undefined {
 
 /** Finds the chat a thread works in, itself when none. What a buddy starts from its own chat is on its own. */
 export function chatRoots(
-  projection: Pick<RuntimeProjection, "threads" | "buddies">,
+  projection: Pick<RuntimeProjection, "threads" | "buddies" | "tasks">,
 ): (thread: ThreadProjection) => ThreadProjection {
-  const isBuddyChat = buddyChatRule(projection.buddies);
+  const isBuddyChat = buddyChatRule(projection);
   const byId = new Map<string, ThreadProjection>(
     projection.threads.filter((thread) => !isBuddyChat(thread)).map((thread) => [thread.threadId, thread]),
   );
@@ -183,7 +183,7 @@ function askingThreads(
 export function buddySide(
   projection: Pick<RuntimeProjection, "threads" | "buddies" | "tasks" | "requests">,
 ): (thread: ThreadProjection) => boolean {
-  const isBuddyWork = buddyWorkRule(projection.buddies);
+  const isBuddyWork = buddyWorkRule(projection);
   const rootOf = chatRoots(projection);
   const asking = askingThreads(projection);
   const present = (projection.buddies ?? []).filter((buddy) => !buddy.archived);

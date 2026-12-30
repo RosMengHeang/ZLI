@@ -1,0 +1,24 @@
+/* Where every chat stands, in the Primary's details. */
+.chat-board { display: flex; flex-direction: column; gap: var(--zli-space-4); }
+.chat-board ul { margin: 0; padding: 0; list-style: none; }
+.chat-board-row { position: relative; border-radius: 8px; }
+.chat-board-row:hover { background: var(--zli-hover); }
+/* Over the short last line, so names keep the full width. */
+.chat-board-row > .btn { position: absolute; right: 4px; bottom: 3px; opacity: 0; }
+.chat-board-row:hover > .btn, .chat-board-row:focus-within > .btn { opacity: 1; }
+@media (hover: none) { .chat-board-row > .btn { opacity: 1; } }
+.chat-board-open { display: flex; width: 100%; min-width: 0; flex-direction: column; gap: 1px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; }
+.chat-board-open:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.chat-board-title { overflow: hidden; color: var(--zli-text); font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.chat-board-line { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--zli-muted); font-size: 12px; line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
+.chat-board-row.is-needs .chat-board-line { color: var(--zli-amber-ink); }
+.chat-board-facts { max-width: calc(100% - 96px); overflow: hidden; color: var(--zli-dim); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.chat-board-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--zli-space-3); padding-top: var(--zli-space-3); border-top: 1px solid var(--zli-border); }
+.chat-board-foot > .btn { flex: 0 0 auto; }
+
+/* The board in one line, under the Primary's name in the list. */
+.buddy-primary-line { max-width: 100%; overflow: hidden; color: var(--zli-muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* What the chats ask, above the message box. Long ones scroll, so the box stays in reach. */
+.buddy-chat-requests { width: min(712px, calc(100% - 2 * var(--zli-space-4))); margin: 0 auto var(--zli-space-2); }
+.buddy-chat-requests .chat-request { max-height: min(46vh, 420px); overflow-y: auto; }

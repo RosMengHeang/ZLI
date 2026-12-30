@@ -1109,6 +1109,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .draft-card-meta { min-width: 0; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .draft-card-text { overflow: hidden; color: var(--zli-text); font-size: var(--zli-text-sm); line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 .draft-entry > .row-more { top: 14px; }
+/* A chat the Primary runs. */
+.session-with { flex: 0 0 auto; color: var(--zli-dim); font-size: var(--zli-text-2xs); line-height: 16px; }
 /* An existing chat with unsent text in its message box or side question. */
 .session-draft-tag {
   flex: 0 0 auto; padding: 0 6px; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft);

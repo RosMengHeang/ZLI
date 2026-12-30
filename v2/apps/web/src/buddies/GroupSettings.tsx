@@ -2,6 +2,7 @@ import {
   type BuddyGroup,
   type GroupChanges,
   groupHold,
+  groupMembers,
   groupSpentThisWeek,
   isOpenTask,
   MAX_GROUP_NOTES,
@@ -9,12 +10,14 @@ import {
   taskGroup,
   teamDefaults,
 } from "@zli-v2/contracts";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { Button } from "../ui/Button.js";
+import { Icon } from "../ui/Icon.js";
 import type { PickerOption } from "../ui/Picker.js";
-import { SettingRow, ValuePicker, WriteDialog } from "./BuddyTabs.js";
+import { Switch } from "../ui/Switch.js";
+import { ValuePicker, WriteDialog } from "./BuddyTabs.js";
 import { money } from "./team.js";
 import type { Run } from "./useRun.js";
 
@@ -47,10 +50,14 @@ export function GroupSettings({
   projection,
   group,
   run,
+  onEdit,
+  onDelete,
 }: {
   projection: RuntimeProjection;
   group: BuddyGroup;
   run: Run;
+  onEdit(): void;
+  onDelete(): void;
 }) {
   const [writingNotes, setWritingNotes] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -71,6 +78,10 @@ export function GroupSettings({
   const openJobs = (projection.tasks ?? []).filter(
     (task) => isOpenTask(task) && !task.origin.goalId && taskGroup(projection, task)?.groupId === group.groupId,
   );
+  const members = groupMembers(projection, group).length;
+  const project = projection.projects.find((entry) => entry.projectId === group.projectId);
+  const about = [`${members} ${members === 1 ? "buddy" : "buddies"}`, project?.name].filter(Boolean).join(" · ");
+  const notes = group.notes?.trim().split("\n")[0];
   const stopAll = async () => {
     setBusy(true);
     for (const goal of liveGoals) await run({ type: "goal.stop", goalId: goal.goalId });
@@ -79,87 +90,78 @@ export function GroupSettings({
     setStopping(false);
   };
   return (
-    <div className="bset">
-      <button type="button" className="bset-here" onClick={() => setWritingNotes(true)}>
-        <span className="bset-label">
-          Notes <span className="bset-edit">Edit</span>
-        </span>
-        <span className={`bset-here-text${group.notes?.trim() ? "" : " is-empty"}`}>
-          {group.notes?.trim() || "Rules and facts every member follows here, such as: use pnpm, never push to main."}
-        </span>
-      </button>
-
-      <div className="bset-list">
-        <SettingRow label="Reviews">
-          <ValuePicker<string>
-            label="Reviews"
-            value={String(reviews)}
-            options={REVIEWS}
-            onChange={(value) => void update({ reviewRounds: Number(value) })}
-          />
-        </SettingRow>
-        <SettingRow label="Standup">
-          <ValuePicker<string>
-            label="Standup"
-            value={standup}
-            options={standupOptions}
-            onChange={(value) =>
-              void update({
-                standup:
-                  value === OFF
-                    ? {
-                        cron: group.standup?.cron ?? "0 9 * * 1-5",
-                        on: false,
-                        since: group.standup?.since ?? now.toISOString(),
-                      }
-                    : { cron: value, on: true, since: now.toISOString() },
-              })
-            }
-          />
-        </SettingRow>
-        <SettingRow label="Weekly budget">
-          <ValuePicker<string>
-            label="Weekly budget"
-            value={String(budget)}
-            options={[
-              ...BUDGETS.map((amount) => ({
-                value: String(amount),
-                label: amount === 0 ? "No limit" : `${money(amount)} a week`,
-              })),
-              ...((BUDGETS as readonly number[]).includes(budget)
-                ? []
-                : [{ value: String(budget), label: `${money(budget)} a week` }]),
-            ]}
-            onChange={(value) => void update({ budgetUsd: Number(value) })}
-          />
-        </SettingRow>
-      </div>
-      {budget > 0 ? (
-        <p className={held === "budget" ? "bset-warning" : "buddies-hint"} role="status">
-          {held === "budget"
-            ? `Limit reached: new work waits. ${money(spent)} spent in the last 7 days.`
-            : `${money(spent)} of ${money(budget)} spent in the last 7 days.`}
-        </p>
-      ) : null}
-
-      <div className="bset-actions">
-        <Button
-          size="sm"
-          icon={group.paused ? "play" : "pause"}
-          tooltip={group.paused ? "Take messages and start its work again" : "Hold messages and new work"}
-          onClick={() => void update({ paused: !group.paused })}
-        >
-          {group.paused ? "Resume" : "Pause"}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          icon="stop"
-          disabled={liveGoals.length === 0 && openJobs.length === 0}
-          tooltip="Stop everything the group is working on"
-          onClick={() => setStopping(true)}
-        >
-          Stop all work
+    <div className="gset">
+      <GroupRow label="Group" value={about} onOpen={onEdit} />
+      <GroupRow
+        label="Notes"
+        value={notes || "None"}
+        hint="Every member follows these"
+        onOpen={() => setWritingNotes(true)}
+      />
+      <GroupRow label="Reviews" hint="Another member checks finished work">
+        <ValuePicker<string>
+          label="Reviews"
+          value={String(reviews)}
+          options={REVIEWS}
+          onChange={(value) => void update({ reviewRounds: Number(value) })}
+        />
+      </GroupRow>
+      <GroupRow label="Standup" hint="The group says where its work stands">
+        <ValuePicker<string>
+          label="Standup"
+          value={standup}
+          options={standupOptions}
+          onChange={(value) =>
+            void update({
+              standup:
+                value === OFF
+                  ? {
+                      cron: group.standup?.cron ?? "0 9 * * 1-5",
+                      on: false,
+                      since: group.standup?.since ?? now.toISOString(),
+                    }
+                  : { cron: value, on: true, since: now.toISOString() },
+            })
+          }
+        />
+      </GroupRow>
+      <GroupRow
+        label="Weekly budget"
+        hint={
+          held === "budget"
+            ? `Reached: new work waits. ${money(spent)} spent`
+            : budget > 0
+              ? `${money(spent)} spent in the last 7 days`
+              : "New work waits once it is reached"
+        }
+        warn={held === "budget"}
+      >
+        <ValuePicker<string>
+          label="Weekly budget"
+          value={String(budget)}
+          options={[
+            ...BUDGETS.map((amount) => ({
+              value: String(amount),
+              label: amount === 0 ? "No limit" : `${money(amount)} a week`,
+            })),
+            ...((BUDGETS as readonly number[]).includes(budget)
+              ? []
+              : [{ value: String(budget), label: `${money(budget)} a week` }]),
+          ]}
+          onChange={(value) => void update({ budgetUsd: Number(value) })}
+        />
+      </GroupRow>
+      <GroupRow label="Pause" hint="Holds messages and new work">
+        <Switch compact label="Pause" checked={group.paused === true} onChange={(paused) => void update({ paused })} />
+      </GroupRow>
+      <div className="gset-end">
+        {liveGoals.length + openJobs.length > 0 ? (
+          <Button size="sm" variant="ghost" onClick={() => setStopping(true)}>
+            Stop all work
+          </Button>
+        ) : null}
+        <Button size="sm" variant="ghost" className="gset-delete" onClick={onDelete}>
+          Delete group
         </Button>
       </div>
 
@@ -189,5 +191,46 @@ export function GroupSettings({
         />
       ) : null}
     </div>
+  );
+}
+
+/** One setting: what it is and does on the left, its value on the right. With `onOpen` the whole row is a button. */
+function GroupRow({
+  label,
+  hint,
+  warn = false,
+  value,
+  onOpen,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  warn?: boolean;
+  value?: string;
+  onOpen?(): void;
+  children?: ReactNode;
+}) {
+  const inner = (
+    <>
+      <span className="gset-text">
+        <span className="gset-label">{label}</span>
+        {hint ? <span className={`gset-hint${warn ? " is-warn" : ""}`}>{hint}</span> : null}
+      </span>
+      {onOpen ? (
+        <>
+          <span className="gset-value">{value}</span>
+          <Icon name="chevronRight" size={14} className="gset-go" />
+        </>
+      ) : (
+        <span className="bset-value">{children}</span>
+      )}
+    </>
+  );
+  return onOpen ? (
+    <button type="button" className="gset-row" aria-label={`${label}, ${value}`} onClick={onOpen}>
+      {inner}
+    </button>
+  ) : (
+    <div className="gset-row">{inner}</div>
   );
 }

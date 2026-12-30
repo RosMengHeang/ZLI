@@ -4,6 +4,7 @@ import {
   isAllowedBrowserNavigation,
   isAllowedMainNavigation,
   isAllowedSubframeNavigation,
+  isAppPermissionAllowed,
   isPermissionAllowed,
   RENDERER_CONTENT_SECURITY_POLICY,
   shouldOpenExternal,
@@ -38,6 +39,18 @@ describe("NavigationPolicy", () => {
     expect(isPermissionAllowed("camera")).toBe(false);
     expect(isPermissionAllowed("microphone")).toBe(false);
     expect(isPermissionAllowed("midi")).toBe(false);
+  });
+
+  it("lets only the app's own pages fill the screen", () => {
+    const app = "zli-v2://app/index.html";
+    expect(isAppPermissionAllowed("fullscreen", app, app)).toBe(true);
+    expect(isAppPermissionAllowed("fullscreen", `${app}?machine=1`, app)).toBe(true);
+    expect(isAppPermissionAllowed("fullscreen", "zli-v2://frame/", app)).toBe(false);
+    expect(isAppPermissionAllowed("fullscreen", "https://example.com/", app)).toBe(false);
+    expect(isAppPermissionAllowed("fullscreen", undefined, app)).toBe(false);
+    expect(isAppPermissionAllowed("camera", app, app)).toBe(false);
+    expect(isAppPermissionAllowed("clipboard-sanitized-write", app, app)).toBe(true);
+    expect(isPermissionAllowed("fullscreen")).toBe(false);
   });
 });
 

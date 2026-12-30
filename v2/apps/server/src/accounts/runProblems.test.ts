@@ -33,6 +33,7 @@ describe("classifyRunError", () => {
       "signed-out",
     ],
     ["Not logged in. Run cursor-agent login.", "signed-out"],
+    ["Failed to authenticate: OAuth session expired and could not be refreshed", "signed-out"],
     ['{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}', "signed-out"],
   ] as const)("reads %j as %s", (message, kind) => {
     expect(classifyRunError(message)).toBe(kind);

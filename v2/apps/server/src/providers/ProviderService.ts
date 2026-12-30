@@ -76,6 +76,8 @@ export type ProviderSessionStart = {
   permissionMode?: PermissionMode;
   /** Nobody answers the agent's prompts as they come, so it must not stop to ask. */
   unattended?: boolean;
+  /** Start with no tools at all, and none of the person's or the project's settings. */
+  judging?: boolean;
   model?: string;
   /** Lets agent tools such as zli-browser act on this thread's worktree. */
   worktreeId?: string;
