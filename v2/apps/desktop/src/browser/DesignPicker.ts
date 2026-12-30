@@ -133,7 +133,7 @@ const ANNOTATE_STYLE = [
   "button.save { width: 26px; height: 26px; border-radius: 13px; background: #3b82f6; color: #fff; }",
   "button.save:hover { background: #2563eb; color: #fff; }",
   "button.save:disabled { opacity: 1; background: #e2e8f0; color: #94a3b8; }",
-  ":host([data-capture]) .box, :host([data-capture]) .label, :host([data-capture]) .layer, :host([data-capture]) .tools, :host([data-capture]) .note, :host([data-capture]) .dim { display: none !important; }",
+  ":host([data-capture]) .box, :host([data-capture]) .label, :host([data-capture]) .layer, :host([data-capture]) .tools, :host([data-capture]) .note, :host([data-capture]) .dim { opacity: 0 !important; }",
 ].join("\n");
 
 const ICONS: Record<string, Array<[string, Record<string, string>]>> = {
@@ -251,7 +251,18 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
   const cursor = document.createElement('style');
   cursor.textContent = '* { cursor: crosshair !important; touch-action: none !important; }';
   (document.head || document.documentElement).append(cursor);
-  document.documentElement.append(host);
+  /** An open modal <dialog> covers and disables everything outside it, so the overlay moves into it. */
+  const settle = () => {
+    const modal = Array.from(document.querySelectorAll('dialog:modal')).pop();
+    const home = modal || document.documentElement;
+    if (host.parentNode === home) return;
+    const active = shadow.activeElement;
+    home.append(host);
+    // As a popover it is still placed by the window, even when the dialog is transformed.
+    if (modal) { host.setAttribute('popover', 'manual'); host.showPopover(); } else host.removeAttribute('popover');
+    if (active) active.focus({ preventScroll: true });
+  };
+  settle();
 
   const queue = [];
   let waiter = null;
@@ -268,7 +279,6 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
   let pointed = null;
   const lineage = [];
   let capturing = null;
-  let refocus = null;
   let frame = 0;
   const previews = new Map();
   /** Previews saved in a note that the app has not sent back in its marks yet. */
@@ -471,6 +481,7 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
   };
   const render = () => {
     frame = 0;
+    settle();
     world.setAttribute('transform', 'translate(' + -offsetX() + ' ' + -offsetY() + ')');
     if (capturing) {
       world.replaceChildren(drawRegion(capturing, 'region', false));
@@ -584,6 +595,7 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
   };
   const closeCss = () => { css.classList.remove('is-open'); cssButton.setAttribute('aria-pressed', 'false'); schedule(); };
   const openNote = (next) => {
+    settle();
     note = next;
     input.value = next.text || '';
     lastEdit = 'text';
@@ -695,11 +707,17 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
       schedule();
       return;
     }
-    if (note) { dismiss(); press = { mode: 'ignore' }; return; }
-    press = { mode: 'pending', start: point, clientX: event.clientX, clientY: event.clientY, target: hovered || targetAt(event) };
+    if (note) {
+      // An empty note moves to the next pick. One that says something is saved, and the click only closes it.
+      const element = targetAt(event);
+      const moves = !hasContent() && element !== note.element;
+      dismiss();
+      if (!moves) { press = { mode: 'ignore' }; return; }
+    }
+    press = { mode: 'pending', start: point, clientX: event.clientX, clientY: event.clientY, target: hovered && hovered.isConnected ? hovered : targetAt(event) };
   };
   const onMove = (event) => {
-    if (ours(event)) return;
+    if (ours(event) && !press) return;
     block(event);
     if (!press) {
       if (note) return;
@@ -730,7 +748,8 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
     }
   };
   const onUp = (event) => {
-    if (ours(event)) return;
+    // A drag that started on the page also ends when it is let go over a pin or the note.
+    if (ours(event) && !press) return;
     block(event);
     const current = press;
     press = null;
@@ -786,6 +805,8 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
     if (note && event.key === 'Enter') { block(event); saveNote(); return; }
     if (!note && hovered && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) { block(event); adjust(event.key === 'ArrowUp'); }
   };
+  /** Popups that keep focus inside themselves would take it back from the note, so they never see it move there. */
+  const onFocus = (event) => { if (ours(event) || event.relatedTarget === host) event.stopImmediatePropagation(); };
   const stopEvent = (event) => { event.stopPropagation(); };
   const contained = ['pointerdown', 'pointerup', 'pointermove', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'click', 'dblclick', 'auxclick', 'contextmenu', 'touchstart', 'touchmove', 'touchend', 'wheel', 'keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'focusin', 'focusout', 'paste', 'copy', 'cut'];
   for (const part of [tools, card, layer]) for (const type of contained) part.addEventListener(type, stopEvent);
@@ -824,6 +845,7 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
     ['click', block], ['dblclick', block], ['auxclick', block], ['contextmenu', block],
     ['touchstart', block], ['touchmove', block], ['touchend', block],
     ['keydown', onKey], ['keyup', (event) => { if (event.key === 'Escape' || event.key === 'Enter') block(event); }],
+    ['focusin', onFocus], ['focusout', onFocus], ['focus', onFocus], ['blur', onFocus],
     ['scroll', schedule], ['resize', schedule],
   ];
   for (const [type, listener] of listeners) window.addEventListener(type, listener, { capture: true, passive: false });
@@ -862,7 +884,6 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
     },
     capture: (region) => {
       capturing = region ? { bounds: region.bounds, strokes: Array.isArray(region.strokes) ? region.strokes : [] } : { bounds: { x: 0, y: 0, width: 0, height: 0 }, strokes: [] };
-      refocus = shadow.activeElement;
       host.setAttribute('data-capture', '');
       render();
       return new Promise((resolve) => {
@@ -876,8 +897,6 @@ export const DESIGN_PICKER_SCRIPT = `(() => {
       capturing = null;
       host.removeAttribute('data-capture');
       render();
-      if (refocus && note && refocus.isConnected) refocus.focus({ preventScroll: true });
-      refocus = null;
       return true;
     },
     stop,
