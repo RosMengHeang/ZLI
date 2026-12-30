@@ -6,17 +6,19 @@ import {
   type RequestChoice,
   type RequestField,
 } from "@zli-v2/client-runtime";
-import type { ThreadRequestProjection } from "@zli-v2/contracts";
+import { isSecretCard, SecretRequestPayload, type ThreadRequestProjection } from "@zli-v2/contracts";
 import { useMemo, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Linking, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useMachine } from "../LinkContext.js";
 import { storedOrder } from "../lib/bidi.js";
 import { sendCommand } from "../lib/launch.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { useSettled } from "../ui/Ask.js";
 import { Button, Notice, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
+import { useLinkPart } from "../useLinkPart.js";
 
 type Props = {
   request: ThreadRequestProjection;
@@ -92,6 +94,22 @@ function Card({ request, provider, docked = false, more = 0, onAnswering, onPick
             })
           }
         />
+      ) : isSecretCard(request.requestId) ? (
+        <Secret
+          request={request}
+          docked={docked}
+          more={more}
+          busy={busy}
+          onAnswering={onAnswering}
+          onAnswer={(key, answer) =>
+            void send(key, {
+              type: "secrets.answer",
+              threadId: request.threadId,
+              requestId: request.requestId,
+              ...answer,
+            })
+          }
+        />
       ) : (
         <Questions
           request={request}
@@ -110,6 +128,128 @@ function Card({ request, provider, docked = false, more = 0, onAnswering, onPick
         />
       )}
       {error ? <Notice tone="error" message={error} /> : null}
+    </View>
+  );
+}
+
+/** The value goes over the encrypted link to the desktop's sealed store, never into the chat. */
+function Secret({
+  request,
+  docked,
+  more,
+  busy,
+  onAnswering,
+  onAnswer,
+}: {
+  request: ThreadRequestProjection;
+  docked: boolean;
+  more: number;
+  busy: string | undefined;
+  onAnswering: ((answering: boolean) => void) | undefined;
+  onAnswer: (key: string, answer: { value?: string; keep?: boolean }) => void;
+}) {
+  const palette = usePalette();
+  const machine = useMachine();
+  const payload = useMemo(() => SecretRequestPayload.safeParse(request.payload), [request.payload]);
+  const [value, setValue] = useState("");
+  const [keep, setKeep] = useState(false);
+  if (!payload.success) return null;
+  const { name, reason, url, envFile } = payload.data.secret;
+  const ask = (
+    <View style={local.ask}>
+      <View style={local.head}>
+        <Text style={[local.lead, local.grow, { color: palette.muted }]}>Needs a secret</Text>
+        {more > 0 ? <Text style={[local.count, { color: palette.muted }]}>{more} more after this</Text> : null}
+      </View>
+      <Text accessibilityRole="header" selectable style={[local.command, { color: palette.text }]}>
+        {name}
+      </Text>
+      <Text style={[local.body, { color: palette.muted }]}>{reason}</Text>
+    </View>
+  );
+  // The desktop does not pass secrets on from a phone to another computer.
+  if (machine)
+    return (
+      <View style={local.content}>
+        {ask}
+        <Text style={[local.body, { color: palette.text }]}>
+          Open this chat in ZLI on your computer to answer. The phone can't send secrets to {machine.name}.
+        </Text>
+      </View>
+    );
+  return (
+    <View style={local.content}>
+      {ask}
+      {url ? (
+        <Button
+          raised={docked}
+          label={`Get it from ${new URL(url).host}`}
+          onPress={() => void Linking.openURL(url).catch(() => undefined)}
+        />
+      ) : null}
+      <View style={[local.list, local.ownRow, { backgroundColor: palette.well, borderColor: palette.border }]}>
+        <TextInput
+          onFocus={() => onAnswering?.(true)}
+          onBlur={() => onAnswering?.(false)}
+          accessibilityLabel={name}
+          value={value}
+          onChangeText={setValue}
+          placeholder="Paste the secret"
+          placeholderTextColor={palette.dim}
+          selectionColor={palette.accent}
+          cursorColor={palette.accent}
+          secureTextEntry
+          autoCorrect={false}
+          autoCapitalize="none"
+          autoComplete="off"
+          textContentType="oneTimeCode"
+          style={[local.input, { color: palette.text }]}
+        />
+      </View>
+      <Tappable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: keep }}
+        onPress={() => setKeep(!keep)}
+        focusRadius={radius.round}
+        style={local.keep}
+      >
+        <View
+          style={[
+            local.keepBox,
+            { borderColor: keep ? palette.accent : palette.borderStrong },
+            keep ? { backgroundColor: palette.accent } : null,
+          ]}
+        >
+          {keep ? <Icon name="check" size={11} color={palette.accentInk} strokeWidth={3} /> : null}
+        </View>
+        <Text style={[local.body, local.grow, { color: palette.text }]}>
+          Keep for this project. Otherwise ZLI deletes it after 24 hours.
+        </Text>
+      </Tappable>
+      <Text style={[local.rowDetail, { color: palette.muted }]}>
+        Saved encrypted on the desktop and kept out of the chat. Agents in this project can run commands with it.
+        {envFile ? ` They can also write it to ${envFile}, where it stays unencrypted.` : ""}
+      </Text>
+      <View style={local.choicesRow}>
+        <View style={local.choiceFlex}>
+          <Button
+            raised={docked}
+            label="Decline"
+            busy={busy === "decline"}
+            disabled={busy === "save"}
+            onPress={() => onAnswer("decline", {})}
+          />
+        </View>
+        <View style={local.choiceFlex}>
+          <Button
+            label="Save secret"
+            variant="primary"
+            busy={busy === "save"}
+            disabled={value.trim().length === 0 || busy === "decline"}
+            onPress={() => onAnswer("save", { value, keep })}
+          />
+        </View>
+      </View>
     </View>
   );
 }
@@ -293,6 +433,8 @@ function Questions({
   return (
     <View style={local.content}>
       <Question
+        key={current.id}
+        threadId={request.threadId}
         question={current}
         count={multi ? count : undefined}
         value={answers[current.id] ?? ""}
@@ -351,6 +493,7 @@ function Questions({
 }
 
 function Question({
+  threadId,
   question,
   count,
   value,
@@ -359,6 +502,7 @@ function Question({
   onAnswering,
   onPick,
 }: {
+  threadId: string;
   question: InputQuestion;
   /** Which question this is, such as "1 of 3". */
   count: string | undefined;
@@ -373,6 +517,18 @@ function Question({
   const picked = typed ? undefined : question.options.find((option) => option.label === value)?.label;
   const own = picked === undefined && value.trim().length > 0;
   const lead = question.header && question.header !== question.question ? question.header : undefined;
+  const projectId = useLinkPart(({ projection }) => {
+    const worktreeId = projection?.threads.find((thread) => thread.threadId === threadId)?.worktreeId;
+    return projection?.worktrees.find((worktree) => worktree.worktreeId === worktreeId)?.projectId;
+  });
+  const online = useLinkPart(({ state }) => state.kind === "online");
+  const pastedSecrets = usePastedSecrets({
+    draft: picked === undefined ? value : "",
+    setDraft: (text) => onChange(question.id, text, true),
+    projectId,
+    masked: question.secret,
+    online,
+  });
   return (
     <View style={local.question} accessibilityRole="radiogroup" accessibilityLabel={question.question}>
       <View style={local.ask}>
@@ -428,7 +584,8 @@ function Question({
               <TextInput
                 accessibilityLabel={question.options.length > 0 ? "Or type your own answer" : "Your answer"}
                 value={picked === undefined ? value : ""}
-                onChangeText={(text) => onChange(question.id, text, true)}
+                onChangeText={pastedSecrets.onChangeText}
+                editable={!pastedSecrets.holding}
                 onFocus={() => onAnswering?.(true)}
                 onBlur={() => onAnswering?.(false)}
                 placeholder={question.options.length > 0 ? "Something else…" : "Type your answer…"}
@@ -449,6 +606,7 @@ function Question({
           ) : null}
         </View>
       ) : null}
+      {pastedSecrets.notice}
     </View>
   );
 }
@@ -489,6 +647,8 @@ const local = StyleSheet.create({
   moreText: { ...type.footnote, fontWeight: "500" },
   choicesRow: { flexDirection: "row", gap: space.sm, paddingTop: 2 },
   choiceFlex: { flex: 1 },
+  keep: { flexDirection: "row", alignItems: "center", gap: space.sm + 2, minHeight: TAP },
+  keepBox: { width: 18, height: 18, borderRadius: 5, borderWidth: 1.5, alignItems: "center", justifyContent: "center" },
   question: { gap: space.md },
   list: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   divided: { borderTopWidth: StyleSheet.hairlineWidth },

@@ -23,6 +23,7 @@ import {
   useModelSpans,
   useOfferedModels,
 } from "../chat/modelMentions.js";
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { RunOnButton } from "../machines/runOn/RunOnButton.js";
 import { readAppSettings, resolveLaunchDefaults } from "../settings/appSettings.js";
@@ -152,6 +153,12 @@ function StartChat({
     projection.projects.find((candidate) => candidate.projectId === projectId) ??
     initialProject ??
     projection.projects[0];
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pastedSecrets = usePastedSecrets({
+    projectId: project?.projectId,
+    box: textareaRef,
+    onText: (pasted) => setText((current) => insertAtCaret(textareaRef.current, current, pasted)),
+  });
   const defaults = resolveLaunchDefaults(readAppSettings(), project?.projectId);
   const off = useOffList();
   const pickable = pickableDiscoveries(projection.providers, off, accounts);
@@ -175,7 +182,6 @@ function StartChat({
     accountsOff: off.accounts,
   });
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const namedModels = useModelSpans(text);
   const menu = useComposerMenu({
     draft: text,
@@ -234,6 +240,7 @@ function StartChat({
           send();
         }}
       >
+        {pastedSecrets.notice}
         {menu.list}
         <div className="start-chat-field">
           <textarea
@@ -256,6 +263,7 @@ function StartChat({
             }}
             onSelect={menu.trackCaret}
             onKeyDown={onKeyDown}
+            onPaste={pastedSecrets.hold}
           />
           {names.length > 0 ? <MentionLayer text={shownText} spans={names} textareaRef={textareaRef} /> : null}
         </div>

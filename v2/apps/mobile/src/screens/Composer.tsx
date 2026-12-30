@@ -54,6 +54,7 @@ import { CompactSheet, ContextMeter } from "../ui/ContextMeter.js";
 import { Button, IconButton, SheetOption, StopButton, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ModelChip, ModelPicker } from "../ui/ModelPicker.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { StartRunsSheet, useCanStartRuns } from "./StartRunsSheet.js";
 
 const NO_MESSAGES: readonly ThreadQueuedMessage[] = [];
@@ -177,6 +178,13 @@ export function Composer({
     commands,
   });
   const { chips } = menu;
+  // A pasted key is held back before the menu sees it. What passes goes on through the menu, which follows the caret.
+  const pastedSecrets = usePastedSecrets({
+    draft,
+    setDraft: menu.inputProps.onChangeText,
+    projectId,
+    online,
+  });
   const drafts = usePhotoDrafts(onError, draftKey, (close, photos) => {
     const added = photos.length > 0 || chips.length > 0;
     const openMenu = (character: "@" | "/") => {
@@ -390,7 +398,7 @@ export function Composer({
   const steerFirst = usePrefs().prefs.whileWorking === "steer";
   // Something to send: words, photos or picks. Until then, a running agent's button stops it.
   const typed = hasMessage(draft, photos, chips);
-  const canSend = online && typed && !sending && !drafts.attaching;
+  const canSend = online && typed && !pastedSecrets.holding && !sending && !drafts.attaching;
   const guess = suggestion && !typed && !waiting && !edit && !dismissed.has(suggestion.id) ? suggestion : undefined;
   const lowNote =
     compact?.lowNote && !compact.blocked && !typed && !waiting && !lowDismissed.has(thread.threadId)
@@ -624,6 +632,7 @@ export function Composer({
             />
           </View>
         ) : null}
+        {pastedSecrets.notice}
         <PhotoStrip photos={photos} attaching={drafts.attaching} onRemove={drafts.remove} />
         <ChipStrip chips={chips} onRemove={menu.removeChip} />
         {focused ? <ComposerMenu view={menu.menu} /> : null}
@@ -632,6 +641,8 @@ export function Composer({
           accessibilityLabel={`Message to ${name}`}
           value={draft}
           {...menu.inputProps}
+          onChangeText={pastedSecrets.onChangeText}
+          editable={!pastedSecrets.holding}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           placeholder={

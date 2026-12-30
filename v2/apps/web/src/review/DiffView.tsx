@@ -1,4 +1,5 @@
 import type { GitHunkAction } from "@zli-v2/contracts";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -425,24 +426,26 @@ export function DiffView({
               Comment on <span className="is-mono">{location}</span>
             </span>
           </label>
-          <textarea
-            id={composerId}
-            ref={textareaRef}
-            className="textarea diff-composer-input"
-            rows={3}
-            value={text}
-            placeholder="What should change here?"
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                event.preventDefault();
-                addComment();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                closeComposer(draft.returnTo);
-              }
-            }}
-          />
+          <PasteGuard value={text} onChange={setText}>
+            <textarea
+              id={composerId}
+              ref={textareaRef}
+              className="textarea diff-composer-input"
+              rows={3}
+              value={text}
+              placeholder="What should change here?"
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                  event.preventDefault();
+                  addComment();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  closeComposer(draft.returnTo);
+                }
+              }}
+            />
+          </PasteGuard>
           <div className="diff-composer-actions">
             <Button size="sm" variant="ghost" onClick={() => closeComposer(draft.returnTo)}>
               Cancel

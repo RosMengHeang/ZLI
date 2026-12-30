@@ -13,6 +13,7 @@ import { ChatWork, TurnFold } from "./ChatRows.js";
 import { forgetDelivery } from "./delivery.js";
 import { readDraft, useDraftText, writeDraft } from "./drafts.js";
 import { liveStepLabel } from "./liveStatus.js";
+import { PasteGuard } from "./PastedSecrets.js";
 import { isActive, type SubAgentItem } from "./SubAgents.js";
 import {
   type SentToSubAgent,
@@ -41,6 +42,7 @@ const PASS_ON_GRACE_MS = 5_000;
 export function NativeTaskView({
   item,
   host,
+  projectId,
   sent,
   requests,
   links,
@@ -56,6 +58,8 @@ export function NativeTaskView({
   host: NativeTaskHost;
   /** What the person wrote to this sub-agent, as the main chat keeps it. */
   sent: readonly SentToSubAgent[];
+  /** Where a key pasted into the message box can be saved. */
+  projectId?: string | undefined;
   /** What this sub-agent asks the person, answered here as in the main chat. */
   requests?: ReactNode;
   links: FileLinks | undefined;
@@ -317,6 +321,7 @@ export function NativeTaskView({
             <TaskComposer
               name={item.name}
               draftKey={subAgentDraftKey(item.id)}
+              projectId={projectId}
               sent={sent}
               stop={onStop ? <StopTask name={item.name} onStop={onStop} /> : null}
               onSend={async (text) => {
@@ -371,12 +376,14 @@ function TaskComposer({
   sent,
   stop,
   onSend,
+  projectId,
 }: {
   name: string;
   draftKey: string;
   sent: readonly SentToSubAgent[];
   stop: ReactNode;
   onSend(text: string): Promise<SubAgentSend>;
+  projectId: string | undefined;
 }) {
   const [draft, setDraft] = useState(() => readDraft(draftKey));
   const [sending, setSending] = useState(false);
@@ -423,19 +430,21 @@ function TaskComposer({
     <div className="composer-shell">
       <div className="composer-well">
         <form className="composer" onSubmit={(event) => void submit(event)}>
-          <textarea
-            rows={2}
-            value={draft}
-            readOnly={sending}
-            aria-label={`Message ${name}`}
-            placeholder={`Message ${name}`}
-            onChange={(event) => change(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              void submit();
-            }}
-          />
+          <PasteGuard projectId={projectId} value={draft} onChange={change}>
+            <textarea
+              rows={2}
+              value={draft}
+              readOnly={sending}
+              aria-label={`Message ${name}`}
+              placeholder={`Message ${name}`}
+              onChange={(event) => change(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                void submit();
+              }}
+            />
+          </PasteGuard>
           <div className="composer-footer">
             <span className="native-task-route">The main agent passes your message on</span>
             <span className="composer-spacer" />

@@ -57,6 +57,7 @@ const BUDDY: Record<string, string> = {
   task_status: "Checking on the jobs",
   set_routine: "Setting up a routine",
   ask_person: "Asking you",
+  request_secret: "Asking you for a secret",
 };
 
 /**

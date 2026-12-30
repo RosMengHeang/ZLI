@@ -23,8 +23,8 @@ import {
   type ThreadRequestProjection,
   teamDefaults,
   type WorktreeProjection,
-  worksForBuddy,
   withoutRoutes,
+  worksForBuddy,
 } from "@zli-v2/contracts";
 import {
   Fragment,
@@ -149,8 +149,8 @@ import { conversationMarkdown, downloadText, exportFileName } from "./exportChat
 import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { createLiveTimeline } from "./liveTimeline.js";
-import { NativeTaskView } from "./NativeTaskView.js";
 import { buildModelCatalog } from "./modelMentions.js";
+import { NativeTaskView } from "./NativeTaskView.js";
 import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
 import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
@@ -1860,6 +1860,7 @@ export function ChatView({
     request: entry,
     provider,
     displayName: requestSubAgent(entry)?.name ?? name,
+    projectId: worktree?.projectId,
     onRespond: (decision: unknown) =>
       run({ type: "thread.respond", threadId: entry.threadId, requestId: entry.requestId, decision }),
     onAnswer: (answers: Record<string, string>) =>
@@ -2137,6 +2138,7 @@ export function ChatView({
     request: entry,
     provider: thread.provider,
     displayName: "Side chat",
+    projectId: worktree?.projectId,
     onRespond: (decision: unknown) =>
       run({ type: "thread.respond", threadId: entry.threadId, requestId: entry.requestId, decision }),
     onAnswer: (answers: Record<string, string>) =>
@@ -2516,6 +2518,7 @@ export function ChatView({
     <SideChat
       inPanel={Boolean(sideChatPanel)}
       threadId={aside?.threadId}
+      projectId={worktree?.projectId}
       draftKey={sideKey}
       starting={aside?.starting ?? false}
       error={aside?.error}
@@ -2693,6 +2696,7 @@ export function ChatView({
             item={nativeTask}
             host={{ busy, waiting: thread.status === "waiting" }}
             sent={sentToNativeTask}
+            projectId={worktree?.projectId}
             requests={
               nativeTaskRequests.length > 0 ? (
                 <>

@@ -36,6 +36,7 @@ import {
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { JobRows } from "./JobRows.js";
@@ -67,6 +68,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const lines = useMemo(() => (projection ? groupChatLines(projection, groupId) : []), [projection, groupId]);
   const newestFirst = useMemo(() => [...lines].reverse(), [lines]);
   const online = snapshot.state.kind === "online";
+  const pastedSecrets = usePastedSecrets({ draft, setDraft, projectId: undefined, online });
 
   if (!projection || !entry) {
     return (
@@ -87,7 +89,13 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const waitingJob = waitingJobs(projection, { groupId })[0];
   const hasPhotos = drafts.photos.length > 0;
   const paused = group.paused === true;
-  const canSend = online && !paused && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
+  const canSend =
+    online &&
+    !paused &&
+    !pastedSecrets.holding &&
+    (draft.trim().length > 0 || hasPhotos) &&
+    !sending &&
+    !drafts.attaching;
 
   const send = async () => {
     if (!draft.trim() && !hasPhotos) return;
@@ -318,6 +326,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
             { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
           ]}
         >
+          {pastedSecrets.notice}
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
           <View style={local.row}>
             <IconButton
@@ -331,10 +340,10 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
             <TextInput
               accessibilityLabel={`Message to ${group.name}`}
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={pastedSecrets.onChangeText}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              editable={!paused}
+              editable={!paused && !pastedSecrets.holding}
               placeholder={
                 paused
                   ? `${group.name} is paused`

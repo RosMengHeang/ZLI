@@ -13,8 +13,6 @@ export class ZliBrowserUnavailableError extends Error {
   }
 }
 
-const PROVEN_ACTIONS = new Set(["agentstart", "agentsend", "agentlist"]);
-
 export type ZliBrowserCall = (action: string, input?: Record<string, unknown>) => Promise<unknown>;
 
 export type ZliBrowserPost = (
@@ -34,6 +32,9 @@ export type ZliBrowserClientOptions = {
   /** Names the service in errors, for example "the ZLI browser". */
   readonly serviceName?: string;
 };
+
+/** Actions that depend on which chat calls, sent with its proof when it has one. */
+const PROVEN_ACTIONS = new Set(["agentstart", "agentsend", "agentlist", "secretrequest", "secretread", "secretwrite"]);
 
 /** Every call re-reads the endpoint file, because each ZLI launch picks a new port and token. */
 export function createZliBrowserClient(options: ZliBrowserClientOptions = {}): ZliBrowserCall {

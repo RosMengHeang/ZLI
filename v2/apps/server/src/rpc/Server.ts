@@ -40,6 +40,7 @@ import {
   ISSUE_COMMAND_TYPES,
   type IssueCommand,
   isAppDraft,
+  isSecretCard,
   LIMITS_COMMAND_TYPES,
   type LimitsCommand,
   type ListedProviderKind,
@@ -62,6 +63,8 @@ import {
   type RpcRequest,
   type RuntimeError,
   type SavedAcpAgent,
+  SECRET_COMMAND_TYPES,
+  type SecretCommand,
   SKILL_COMMAND_TYPES,
   type SkillCommand,
   type SubAgentTranscriptResult,
@@ -116,6 +119,8 @@ import {
   redactSecrets,
   runPullRequestCommand,
 } from "../review/PullRequestService.js";
+import { SecretError } from "../secrets/AgentSecretStore.js";
+import type { SecretRequests } from "../secrets/SecretRequests.js";
 import { runSkillCommand } from "../skills/runSkillCommand.js";
 import type { SkillStore } from "../skills/SkillStore.js";
 import { SkillError } from "../skills/skillFolders.js";
@@ -161,6 +166,10 @@ type RpcServerOptions = {
   moves?: Pick<MoveService, "run">;
   /** The MCP servers from Settings. Without it, MCP commands are answered as unavailable. */
   mcpServers?: McpServerCommands;
+  /** Secrets the person gives agents. Without it, secret commands are answered as unavailable. */
+  secrets?: Pick<SecretRequests, "run" | "withoutForeignCodes">;
+  /** Takes the answers to an agent's own masked questions, which the event log then holds only as hidden. */
+  holdAnswers?: (requestId: string, answers: Record<string, string>) => void;
   /** The skills from Settings. Without it, skills commands are answered as unavailable. */
   skills?: SkillStore;
   /** Installed plugins. Without it, plugin commands are answered as unavailable. */
@@ -252,6 +261,8 @@ export class RpcServer {
   private readonly checkpoints: RpcServerOptions["checkpoints"];
   private readonly moves: RpcServerOptions["moves"];
   private readonly mcpServers: RpcServerOptions["mcpServers"];
+  private readonly secrets: RpcServerOptions["secrets"];
+  private readonly holdAnswers: RpcServerOptions["holdAnswers"];
   private readonly skills: SkillStore | undefined;
   private readonly plugins: PluginStore | undefined;
   private readonly accounts: RpcServerOptions["accounts"];
@@ -312,6 +323,8 @@ export class RpcServer {
     this.checkpoints = options.checkpoints;
     this.moves = options.moves;
     this.mcpServers = options.mcpServers;
+    this.secrets = options.secrets;
+    this.holdAnswers = options.holdAnswers;
     this.skills = options.skills;
     this.plugins = options.plugins;
     this.accounts = options.accounts;
@@ -798,6 +811,51 @@ export class RpcServer {
               : { code: "internal", message: `${mcpFailurePrefix(command)} ${message}`, retryable: true },
         },
       });
+    }
+    return true;
+  }
+
+  /** Every command is kept in the event log, so what was typed into a masked field goes to the agent another way. */
+  private async withoutMaskedAnswers(request: RpcRequest): Promise<RpcRequest> {
+    const { command } = request;
+    if (command.type !== "thread.user-input" || !this.holdAnswers) return request;
+    const open = ((await this.engine.projection()).requests ?? []).find(
+      (entry) => entry.requestId === command.requestId && entry.threadId === command.threadId,
+    );
+    const questions: unknown[] = Array.isArray(open?.payload.questions) ? open.payload.questions : [];
+    const masked = new Set(
+      questions.flatMap((question) => {
+        const { id, isSecret } = (question ?? {}) as { id?: unknown; isSecret?: unknown };
+        return isSecret === true && typeof id === "string" ? [id] : [];
+      }),
+    );
+    if (!Object.keys(command.answers).some((id) => masked.has(id))) return request;
+    this.holdAnswers(command.requestId, command.answers);
+    const answers = Object.fromEntries(
+      Object.entries(command.answers).map(([id, answer]) => [id, masked.has(id) ? "[hidden]" : answer]),
+    );
+    return { ...request, command: { ...command, answers } };
+  }
+
+  /** Secrets are kept sealed in a file beside the database, outside the event log. */
+  private async handleSecretCommand(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (!isSecretCommand(command)) return false;
+    const reject = (error: RuntimeError) =>
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: false, error } });
+    if (!this.secrets) {
+      reject({ code: "unavailable", message: "Secrets are not available here.", retryable: false });
+      return true;
+    }
+    try {
+      const result = await this.secrets.run(command);
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+    } catch (error) {
+      reject(
+        error instanceof SecretError
+          ? { code: "invalid_request", message: error.message, retryable: false }
+          : { code: "internal", message: "ZLI could not read or save its secrets file.", retryable: true },
+      );
     }
     return true;
   }
@@ -1650,6 +1708,7 @@ export class RpcServer {
         if (await this.handleSubAgentTranscript(client, message.data.request)) return;
         if (await this.handleSubAgentStop(client, message.data.request)) return;
         if (await this.handleMcpCommand(client, message.data.request)) return;
+        if (await this.handleSecretCommand(client, message.data.request)) return;
         if (await this.handleSkillCommand(client, message.data.request)) return;
         if (await this.handlePluginCommand(client, message.data.request)) return;
         if (await this.handleAccountCommand(client, message.data.request)) return;
@@ -1661,7 +1720,8 @@ export class RpcServer {
         try {
           let request: RpcRequest;
           try {
-            request = await this.storeAttachments(message.data.request);
+            const own = (await this.secrets?.withoutForeignCodes(message.data.request)) ?? message.data.request;
+            request = await this.storeAttachments(own);
           } catch (error) {
             if (!(error instanceof AttachmentError)) throw error;
             send(client, {
@@ -1682,13 +1742,16 @@ export class RpcServer {
               : request.command.type === "thread.start" && request.command.carries !== undefined
                 ? // It names an agent session on this computer, which may belong to a chat the client cannot see.
                   "Only a chat that arrives from another machine brings its agent's session."
-                : request.command.type === "huddle.create" || request.command.type === "huddle.join"
-                  ? huddleScopeError(
-                      await this.engine.projection(),
-                      request.command,
-                      this.mcpServers?.list().agentScope ?? "project",
-                    )
-                  : undefined;
+                : request.command.type === "thread.user-input" && isSecretCard(request.command.requestId)
+                  ? // An older phone app would send the secret itself this way, and this command is kept in the log.
+                    "Update this app to answer a request for a secret, or answer it on the computer."
+                  : request.command.type === "huddle.create" || request.command.type === "huddle.join"
+                    ? huddleScopeError(
+                        await this.engine.projection(),
+                        request.command,
+                        this.mcpServers?.list().agentScope ?? "project",
+                      )
+                    : undefined;
           if (scopeError) {
             send(client, {
               type: "response",
@@ -1700,7 +1763,7 @@ export class RpcServer {
             });
             return;
           }
-          const receipt = await this.engine.dispatchPromise(request);
+          const receipt = await this.engine.dispatchPromise(await this.withoutMaskedAnswers(request));
           if (receipt.status === "accepted") {
             send(client, {
               type: "response",
@@ -1935,6 +1998,10 @@ function runMcpCommand(
 
 function isPluginCommand(command: RpcRequest["command"]): command is PluginCommand {
   return (PLUGIN_COMMAND_TYPES as readonly string[]).includes(command.type);
+}
+
+function isSecretCommand(command: RpcRequest["command"]): command is SecretCommand {
+  return (SECRET_COMMAND_TYPES as readonly string[]).includes(command.type);
 }
 
 function isSkillCommand(command: RpcRequest["command"]): command is SkillCommand {

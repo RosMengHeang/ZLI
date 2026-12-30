@@ -1726,6 +1726,10 @@ function apply(
         },
       };
     }
+    case "secrets.save": {
+      const { secrets } = command as Command & { secrets: { name: string }[] };
+      return { result: { refs: secrets.map(({ name }) => `${name}:${"demo".repeat(6).slice(0, 22)}`) } };
+    }
     case "files.list":
       return { result: DEMO_FILE_LIST };
     case "skills.list":

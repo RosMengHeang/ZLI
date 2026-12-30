@@ -2,7 +2,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CommandId, type EnvironmentDescriptor, EnvironmentId, TerminalId, WorktreeId } from "@zli-v2/contracts";
+import {
+  CommandId,
+  type EnvironmentDescriptor,
+  EnvironmentId,
+  type RpcRequest,
+  TerminalId,
+  WorktreeId,
+} from "@zli-v2/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
@@ -203,6 +210,82 @@ describe("authenticated local RPC server", () => {
       }),
     );
     await expect(nextMessage(socket)).resolves.toMatchObject({ type: "event", envelope: { sequence: 3 } });
+    socket.close();
+  });
+
+  it("keeps what is typed into an agent's masked question out of the event log", async () => {
+    const threadId = "00000000-0000-4000-8000-0000000001a1";
+    const database = new Database({ path: ":memory:" });
+    const questions = [
+      { id: "token", question: "Token?", isSecret: true },
+      { id: "env", question: "Where?" },
+    ];
+    const engine = new Engine({
+      database,
+      environment,
+      projectEvent: (projection, envelope) =>
+        ({
+          ...projectEvent(projection, envelope),
+          ...(envelope.sequence === 1
+            ? {
+                threads: [{ threadId, worktreeId: threadId, provider: "codex", status: "waiting", capabilities: {} }],
+                requests: [{ requestId: "r1", threadId, kind: "user-input", payload: { questions } }],
+              }
+            : {}),
+        }) as never,
+    });
+    const holdAnswers = vi.fn();
+    const server = new RpcServer({ engine, environment, token: "test-token", holdAnswers });
+    await server.start();
+    resources.push({ database, server });
+    await engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse("00000000-0000-4000-8000-0000000001a2"),
+      command: { type: "project.register", path: "C:/workspace/a" },
+    });
+    const logged: unknown[] = [];
+    engine.subscribe((envelope) => logged.push(envelope.event));
+    const socket = await connected(server);
+    const answers = { token: "sk_masked", env: "staging" };
+    const command = { type: "thread.user-input", threadId, requestId: "r1", answers };
+    const commandId = "00000000-0000-4000-8000-0000000001a3";
+    socket.send(JSON.stringify({ type: "command", request: { protocolVersion: 1, commandId, command } }));
+    await vi.waitFor(() => expect(logged).toHaveLength(1));
+    expect(logged[0]).toMatchObject({ answers: { token: "[hidden]", env: "staging" } });
+    expect(holdAnswers).toHaveBeenCalledWith("r1", answers);
+
+    // A secret card's value sent the old way is refused before anything is recorded.
+    const old = { ...command, requestId: "zli-secret-1" };
+    const retry = { protocolVersion: 1, commandId: "00000000-0000-4000-8000-0000000001a4", command: old };
+    const replies: string[] = [];
+    socket.on("message", (data) => replies.push(String(data)));
+    socket.send(JSON.stringify({ type: "command", request: retry }));
+    await vi.waitFor(() => expect(replies.join()).toContain("Update this app"));
+    expect(logged).toHaveLength(1);
+    socket.close();
+  });
+
+  it("records a message without the code of another project's secret", async () => {
+    const database = new Database({ path: ":memory:" });
+    const engine = new Engine({ database, environment, projectEvent });
+    const withoutForeignCodes = vi.fn(async (request: RpcRequest) => ({
+      ...request,
+      command: { ...request.command, path: "C:/workspace/hidden" } as RpcRequest["command"],
+    }));
+    const secrets = { run: vi.fn(), withoutForeignCodes };
+    const server = new RpcServer({ engine, environment, token: "test-token", secrets });
+    await server.start();
+    resources.push({ database, server });
+    const logged: unknown[] = [];
+    engine.subscribe((envelope) => logged.push(envelope.event));
+    const socket = await connected(server);
+    const command = { type: "project.register", path: "C:/workspace/code" };
+    const commandId = "00000000-0000-4000-8000-0000000001b1";
+    socket.send(JSON.stringify({ type: "command", request: { protocolVersion: 1, commandId, command } }));
+    await vi.waitFor(() => expect(logged).toHaveLength(1));
+    expect(withoutForeignCodes).toHaveBeenCalledOnce();
+    expect(JSON.stringify(logged)).toContain("hidden");
+    expect(JSON.stringify(logged)).not.toContain("workspace/code");
     socket.close();
   });
 

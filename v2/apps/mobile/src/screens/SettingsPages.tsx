@@ -42,6 +42,7 @@ import {
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { useUpdateStatus } from "../useAppUpdates.js";
 import { useLinkPart } from "../useLinkPart.js";
@@ -698,6 +699,8 @@ const NO_NOTES: readonly AboutEntry[] = [];
 function AboutYou({ about, online, run }: { about: readonly AboutEntry[]; online: boolean; run: RunCommand }) {
   const palette = usePalette();
   const [note, setNote] = useState("");
+  // A note outlives a saved key, so there is nothing to save it for.
+  const pastedSecrets = usePastedSecrets({ draft: note, setDraft: setNote, projectId: undefined, online: false });
   const [focused, setFocused] = useState(false);
   const [saving, setSaving] = useState(false);
   const team = useLinkPart((current) => current.projection?.buddies);
@@ -724,6 +727,7 @@ function AboutYou({ about, online, run }: { about: readonly AboutEntry[]; online
             run={run}
           />
         ))}
+        {pastedSecrets.notice}
         <View style={[local.aboutInput, focused ? { backgroundColor: palette.raised } : null]}>
           <View style={[local.aboutMark, { backgroundColor: palette.well }]}>
             <Icon name="plus" size={15} color={palette.muted} />
@@ -731,7 +735,8 @@ function AboutYou({ about, online, run }: { about: readonly AboutEntry[]; online
           <TextInput
             accessibilityLabel="Something about you"
             value={note}
-            onChangeText={setNote}
+            onChangeText={pastedSecrets.onChangeText}
+            editable={!pastedSecrets.holding}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             onSubmitEditing={() => void add()}

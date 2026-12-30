@@ -91,7 +91,9 @@ import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
 import { ReviewService } from "./review/ReviewService.js";
 import { RpcServer } from "./rpc/Server.js";
+import { AgentSecretStore } from "./secrets/AgentSecretStore.js";
 import { SecretBox } from "./secrets/SecretBox.js";
+import { SecretRequests } from "./secrets/SecretRequests.js";
 import { SkillStore } from "./skills/SkillStore.js";
 import { type SkillCopyTarget, syncSkillCopies, worktreeRootOf, worktreeSkillDirs } from "./skills/skillCopies.js";
 import { NodePtyFactory } from "./terminal/NodePtyFactory.js";
@@ -252,6 +254,11 @@ export async function startRuntime(options: {
     ...(keychainSlow ? { keychainSlow: true } : {}),
     ...(noKeychain ? { noKeychain: true } : {}),
   });
+  const agentSecrets = new AgentSecretStore({
+    path: join(dirname(databasePath), "agent-secrets.json"),
+    ...(secrets ? { box: secrets } : {}),
+    ...(keychainSlow ? { keychainSlow: true } : {}),
+  });
   const agentSettings = new AgentSettingsStore(join(dirname(databasePath), "agent-settings.json"));
   // The reasoning levels agents reported in earlier sessions, so a new chat offers them before its first message.
   const reasoningMemory = new ReasoningMemory(join(dirname(databasePath), "reasoning-levels.json"));
@@ -263,6 +270,7 @@ export async function startRuntime(options: {
     signInBroker.start().catch(() => undefined),
     signIns.load(),
     connectedApps.load(),
+    agentSecrets.load(),
     agentSettings.load(),
     reasoningMemory.load(),
   ]);
@@ -681,6 +689,12 @@ export async function startRuntime(options: {
     onError: (error) =>
       log("warn", "buddies.group", { message: error instanceof Error ? error.message : String(error) }),
   });
+  const secretRequests = new SecretRequests({ store: agentSecrets, engine, git: new GitProcess() });
+  const forgetRemovedProjects = () =>
+    secretRequests.forgetRemovedProjects().catch((error: unknown) =>
+      // Kept sealed on disk until the next start tries again; nothing can use them meanwhile.
+      log("warn", "secrets.forget", { message: error instanceof Error ? error.message : String(error) }),
+    );
   const server = new RpcServer({
     engine,
     environment,
@@ -721,6 +735,8 @@ export async function startRuntime(options: {
     checkpoints,
     moves,
     mcpServers,
+    holdAnswers: (requestId, answers) => providerReactor.holdAnswers(requestId, answers),
+    secrets: secretRequests,
     issues: { github: new GitHubIssues(), gitlab: new GitLabIssues(), linear: linearIssues },
     skills,
     plugins,
@@ -799,6 +815,7 @@ export async function startRuntime(options: {
   await server.start();
   stage("checking chats from the last session");
   await providerReactor.reconcileOrphanedThreads();
+  await forgetRemovedProjects();
   usageLimitResumer = new UsageLimitResumer(engine);
   const chatTitler = new ChatTitler(
     engine,
@@ -806,6 +823,7 @@ export async function startRuntime(options: {
   );
   const unsubscribeWorktrees = engine.subscribe((envelope) => {
     const event = envelope.event;
+    if (event.type === "project.archived") void forgetRemovedProjects();
     if (
       (event.type === "worktree.status.changed" && event.status === "ready") ||
       event.type === "worktree.imported" ||
@@ -858,6 +876,7 @@ export async function startRuntime(options: {
       stepParking.stop();
       toolHost?.stop();
       signIns.close();
+      agentSecrets.close();
       accountSignIns.dispose();
       unsubscribeWorktrees();
       await server.stop();

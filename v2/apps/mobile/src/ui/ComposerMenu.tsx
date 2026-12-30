@@ -273,7 +273,9 @@ export function useComposerMenu(options: {
     setForced({ start: at, end: at });
   };
 
-  const inputProps: Pick<TextInputProps, "onChangeText" | "onSelectionChange" | "selection"> = {
+  const inputProps: Pick<TextInputProps, "onSelectionChange" | "selection"> & {
+    onChangeText: (text: string) => void;
+  } = {
     onChangeText: (next) => {
       // The new place of the caret arrives after the words. Typing at the end keeps it at the end meanwhile.
       if (caret >= text.current.length) setCaret(next.length);

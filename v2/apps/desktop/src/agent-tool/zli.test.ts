@@ -78,7 +78,10 @@ describe("zli command", () => {
 
   it("prints terminal output as text and other results as JSON", async () => {
     const printed: string[] = [];
-    const io = { stdout: (text: string) => printed.push(text), stderr: (text: string) => printed.push(`err:${text}`) };
+    const io = {
+      stdout: (text: string | Buffer) => printed.push(String(text)),
+      stderr: (text: string | Buffer) => printed.push(`err:${text}`),
+    };
     await runZli({ kind: "call", action: "agentread", input: {} }, async () => ({ output: "$ npm test" }), io);
     await runZli({ kind: "call", action: "agentlist", input: {} }, async () => ({ agents: [] }), io);
     await runZli(
@@ -121,6 +124,7 @@ describe("zli MCP server", () => {
       "find_tools",
       "use_tool",
       "connect_service",
+      "request_secret",
       "show_html",
       "show_image",
       "task_done",
@@ -144,6 +148,7 @@ describe("zli MCP server", () => {
       "find_tools",
       "use_tool",
       "connect_service",
+      "request_secret",
       "show_html",
       "show_image",
       "task_done",
@@ -156,7 +161,7 @@ describe("zli MCP server", () => {
       "team_plan",
     ]);
     // Connected services' tools are not about other agents, and asking the person changes nothing, so turning agent tools off leaves them.
-    expect(await listNames("off")).toEqual(["find_tools", "use_tool", "ask_person"]);
+    expect(await listNames("off")).toEqual(["find_tools", "use_tool", "request_secret", "ask_person"]);
   });
 
   it("passes a connected service's tool result through use_tool as the service gave it", async () => {

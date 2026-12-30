@@ -1,3 +1,5 @@
+import { isSecretCard } from "./secrets.js";
+
 /**
  * The apps the Connected apps window offers, by Composio's id, in the groups it shows them in. Any other app
  * Composio knows can still be named by its id. Ids checked against Composio's logo service.
@@ -100,7 +102,7 @@ export function isAskCard(requestId: string): boolean {
 
 /** ZLI's own cards, which wait for the person after the agent's turn has ended. */
 export function isZliCard(requestId: string): boolean {
-  return isAppDraft(requestId) || isAskCard(requestId);
+  return isAppDraft(requestId) || isAskCard(requestId) || isSecretCard(requestId);
 }
 
 /** The parts of an email the person can change on its card before it goes out. */

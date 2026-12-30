@@ -2,6 +2,7 @@ import * as z from "zod";
 import { keepNotes } from "./memoryGuard.js";
 
 import { PermissionMode, ProviderKind, ThreadAttachmentUpload, type ThreadProjection } from "./provider.js";
+import { hideSecretCodes } from "./secrets.js";
 import { jobSpend } from "./teamWork.js";
 import { DEFAULT_WATCH, Follow, Managed, Report, Watch } from "./watch.js";
 
@@ -129,6 +130,7 @@ export const ROUTINE_FAILURES_BEFORE_PAUSE = 3;
 export const BUDDY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "task_done",
   "ask_person",
+  "request_secret",
   "remember",
   "review_verdict",
   "hand_off",
@@ -1523,7 +1525,9 @@ export function groupMembers(
 export function handChatText(chat: { id: string; title: string; project: string | undefined }, note: string): string {
   const where = chat.project ? ` in ${chat.project}` : "";
   const ask = note.trim() || "Carry on with what it was doing, and tell me what you did.";
-  return `Take over this chat: "${chat.title}"${where} (agent id ${chat.id}). Read it with read_agent first. ${ask}`;
+  return hideSecretCodes(
+    `Take over this chat: "${chat.title}"${where} (agent id ${chat.id}). Read it with read_agent first. ${ask}`,
+  );
 }
 
 /**

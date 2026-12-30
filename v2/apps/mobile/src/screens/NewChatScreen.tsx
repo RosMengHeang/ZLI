@@ -46,6 +46,7 @@ import {
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { type FoundProvider, ModelChip, type ModelChoice, ModelPicker } from "../ui/ModelPicker.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
 type SheetKind = "project" | "branch" | "model";
@@ -179,6 +180,14 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
     }));
   }, [link, project, reader, noGit]);
 
+  const online = snapshot.state.kind === "online";
+  // A pasted key is held back before the menu sees it. What passes goes on through the menu, which follows the caret.
+  const pastedSecrets = usePastedSecrets({
+    draft,
+    setDraft: menu.inputProps.onChangeText,
+    projectId: project?.projectId,
+    online,
+  });
   if (!projection) {
     return (
       <View style={[local.screen, { backgroundColor: palette.canvas }]}>
@@ -221,7 +230,6 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
     noGit,
   });
 
-  const online = snapshot.state.kind === "online";
   const starting = step !== undefined;
   const canPick = projects.length + (canScratch ? 1 : 0) > 1;
   const hasPhotos = drafts.photos.length > 0;
@@ -233,7 +241,13 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
         : target.kind === "new" && !safeBranchName(newBranch)
           ? "Name the new branch."
           : undefined;
-  const canSend = online && !starting && !missing && hasMessage(draft, drafts.photos, chips) && !drafts.attaching;
+  const canSend =
+    online &&
+    !starting &&
+    !missing &&
+    !pastedSecrets.holding &&
+    hasMessage(draft, drafts.photos, chips) &&
+    !drafts.attaching;
 
   const openBranches = () => {
     setQuery("");
@@ -425,6 +439,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
             { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
           ]}
         >
+          {pastedSecrets.notice}
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
           <ChipStrip chips={chips} onRemove={menu.removeChip} />
           {focused && !starting ? <ComposerMenu view={menu.menu} /> : null}
@@ -433,6 +448,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
             accessibilityLabel="First message"
             value={draft}
             {...menu.inputProps}
+            onChangeText={pastedSecrets.onChangeText}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             placeholder={hasPhotos ? "Say what to do with them" : "Describe the task"}
@@ -440,7 +456,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
             selectionColor={palette.accent}
             cursorColor={palette.accent}
             multiline
-            editable={!starting}
+            editable={!starting && !pastedSecrets.holding}
             style={[local.input, chatText, { color: palette.text }]}
           />
           <View style={local.footer}>

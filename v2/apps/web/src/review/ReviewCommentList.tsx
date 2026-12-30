@@ -1,4 +1,5 @@
 import type { WorktreeProjection } from "@zli-v2/contracts";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { SessionMode } from "../sessions/sessions.js";
@@ -113,23 +114,25 @@ export function ReviewCommentList({
                     saveEdit();
                   }}
                 >
-                  <textarea
-                    className="textarea"
-                    aria-label={`Comment on ${location}`}
-                    rows={3}
-                    value={editText}
-                    ref={editRef}
-                    onChange={(event) => setEditText(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                        event.preventDefault();
-                        saveEdit();
-                      } else if (event.key === "Escape") {
-                        event.preventDefault();
-                        setEditing(undefined);
-                      }
-                    }}
-                  />
+                  <PasteGuard value={editText} onChange={setEditText}>
+                    <textarea
+                      className="textarea"
+                      aria-label={`Comment on ${location}`}
+                      rows={3}
+                      value={editText}
+                      ref={editRef}
+                      onChange={(event) => setEditText(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                          event.preventDefault();
+                          saveEdit();
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          setEditing(undefined);
+                        }
+                      }}
+                    />
+                  </PasteGuard>
                   <div className="review-comment-edit-actions">
                     <Button size="sm" variant="ghost" onClick={() => setEditing(undefined)}>
                       Cancel

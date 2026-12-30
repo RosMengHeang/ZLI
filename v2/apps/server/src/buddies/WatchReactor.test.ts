@@ -513,6 +513,25 @@ describe("WatchReactor and Primary's judgment", () => {
     expect((await reports(engine))[0]?.report?.items).toHaveLength(2);
   });
 
+  it("leaves a card that asks for a secret to the person", async () => {
+    const judge = vi.fn<Judge>(async () => verdict({ answers: [{ item: "1", text: "Use the old one" }] }));
+    const { engine, reactor } = await setup({ judge });
+    listen(engine);
+    const { threadId, status } = await chat(engine, "Mail");
+    const payload = { title: "Mail needs SMTP_USER", secret: { name: "SMTP_USER", reason: "To send mail" } };
+    await send(engine, {
+      type: "thread.request",
+      request: { requestId: "zli-secret-1", threadId, kind: "user-input", payload },
+    });
+    await status("waiting");
+    later(180);
+    await reactor.tick();
+    expect(judge).not.toHaveBeenCalled();
+    expect(answers).toEqual([]);
+    expect((await reports(engine))[0]?.report?.items).toMatchObject([{ kind: "question", threadId }]);
+    expect((await engine.projection()).requests).toHaveLength(1);
+  });
+
   it("does nothing for an unknown item, and passes nothing on without a follow-up", async () => {
     const { engine, reactor } = await setup({
       judge: async () =>

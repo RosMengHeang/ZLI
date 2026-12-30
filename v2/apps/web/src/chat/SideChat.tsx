@@ -30,6 +30,7 @@ import { type ChatQuote, flashCitedMessage, quoteBlock, quoteLabel } from "./cit
 import { withContextBlocks } from "./contextSources.js";
 import { readDraft, writeDraft } from "./drafts.js";
 import { FileBadge } from "./FileBadge.js";
+import { insertAtCaret, usePastedSecrets } from "./PastedSecrets.js";
 import { attachmentOnlyMessage } from "./pastedText.js";
 import { SelectionToolbar } from "./SelectionToolbar.js";
 import "./sideChat.css";
@@ -88,6 +89,7 @@ export type SideChatPanel = {
 export function SideChat({
   inPanel = false,
   threadId,
+  projectId,
   draftKey,
   starting,
   error,
@@ -106,6 +108,8 @@ export function SideChat({
   inPanel?: boolean;
   /** The side chat's thread, once the first question started it. */
   threadId: string | undefined;
+  /** Where a key pasted into the question can be saved. */
+  projectId?: string | undefined;
   /** Keeps the unsent question when the chat is left, so it is there on coming back. */
   draftKey?: string | undefined;
   starting: boolean;
@@ -213,7 +217,10 @@ export function SideChat({
   };
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const images = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
-    if (images.length === 0) return;
+    if (images.length === 0) {
+      pastedSecrets.hold(event);
+      return;
+    }
     event.preventDefault();
     addFiles(images);
   };
@@ -221,6 +228,11 @@ export function SideChat({
   const dragDepth = useRef(0);
   const carriesFiles = (event: DragEvent) => [...event.dataTransfer.types].includes("Files");
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pastedSecrets = usePastedSecrets({
+    projectId,
+    box: inputRef,
+    onText: (text) => setDraft((current) => insertAtCaret(inputRef.current, current, text)),
+  });
   const logRef = useRef<HTMLDivElement>(null);
   const addQuote = useCallback((quote: ChatQuote) => {
     setQuotes((current) => (current.some((item) => item.id === quote.id) ? current : [...current, quote]));
@@ -461,6 +473,7 @@ export function SideChat({
                 })}
               </ul>
             ) : null}
+            {pastedSecrets.notice}
             <textarea
               ref={inputRef}
               rows={2}

@@ -12,6 +12,7 @@ import {
   isBuddyHome,
   isBusyTask,
   isOpenTask,
+  isSecretCard,
   isTeam,
   isWorktreeSetupBlocking,
   jobAccess,
@@ -827,6 +828,9 @@ export class TaskReactor {
       await this.recordResult(state, task, task.finished.summary, task.finished.screenshots);
       return;
     }
+    // It ended its turn to wait for a secret, and the answer starts the next one.
+    if ((state.requests ?? []).some((entry) => entry.threadId === thread.threadId && isSecretCard(entry.requestId)))
+      return;
     if (!task.nudged) {
       await this.followUp(state, task, nudgeText(), `buddy:${task.taskId}:nudge:${task.revisions.length}`);
       await this.dispatch(

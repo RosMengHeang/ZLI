@@ -3,6 +3,7 @@ import {
   conversationHeadThread,
   type Follow,
   firstSentence,
+  isSecretCard,
   managedOf,
   type ReportItem,
   type ReportKind,
@@ -210,13 +211,15 @@ export function chatNames(state: RuntimeProjection): (threadId: string) => strin
 /** The question a chat waits on, when it asks just one. Nothing for a secret, which only the person can give. */
 export function soleQuestion(state: RuntimeProjection, requestId: string | undefined) {
   const request = (state.requests ?? []).find((entry) => entry.requestId === requestId && entry.kind === "user-input");
+  if (request && isSecretCard(request.requestId)) return undefined;
   const questions = request ? describeQuestions(request.payload) : [];
   return questions.length === 1 && !questions[0]?.secret ? questions[0] : undefined;
 }
 
 export function asksSecret(state: RuntimeProjection, requestId: string | undefined): boolean {
   const request = (state.requests ?? []).find((entry) => entry.requestId === requestId);
-  return request !== undefined && describeQuestions(request.payload).some((question) => question.secret);
+  if (!request) return false;
+  return isSecretCard(request.requestId) || describeQuestions(request.payload).some((question) => question.secret);
 }
 
 /** One line without markdown marks or anything that looks like a credential. */

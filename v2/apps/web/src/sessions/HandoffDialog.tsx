@@ -4,6 +4,7 @@ import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, use
 import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { useRuntime, useRuntimeSelector, useThreadSteps } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { Button } from "../ui/Button.js";
@@ -53,6 +54,12 @@ export function HandoffDialog({
   );
   const [mode, setMode] = useState<SessionMode>("chat");
   const [note, setNote] = useState("");
+  const noteBox = useRef<HTMLTextAreaElement>(null);
+  const pastedSecrets = usePastedSecrets({
+    projectId: worktree.projectId,
+    box: noteBox,
+    onText: (pasted) => setNote((current) => insertAtCaret(noteBox.current, current, pasted)),
+  });
   const canStop = sessionStopCommands(session).length > 0;
   const [stopCurrent, setStopCurrent] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -188,8 +195,11 @@ export function HandoffDialog({
             />
           </FormSection>
           <FormSection label="Next step" htmlFor={noteId}>
+            {pastedSecrets.notice}
             <textarea
+              ref={noteBox}
               id={noteId}
+              onPaste={pastedSecrets.hold}
               className="textarea"
               rows={2}
               value={note}

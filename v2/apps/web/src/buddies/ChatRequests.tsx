@@ -36,6 +36,7 @@ export function ChatRequests({
         request,
         provider: thread.provider,
         displayName: providerDisplayName(thread.provider, projection.providers),
+        projectId: projection.worktrees.find(({ worktreeId }) => worktreeId === thread.worktreeId)?.projectId,
         chat: {
           title: customChatTitle(mutedAs(thread)) ?? titles.get(threadId) ?? "A chat",
           onOpen: () => onOpenChat(threadId),

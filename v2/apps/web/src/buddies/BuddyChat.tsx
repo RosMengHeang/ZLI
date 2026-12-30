@@ -36,6 +36,7 @@ import { providerDisplayName } from "../agent/providers.js";
 import { fileName, splitAttachedFiles, withAttachedFiles } from "../chat/attachedFiles.js";
 import { readDraft, writeDraft } from "../chat/drafts.js";
 import { Markdown } from "../chat/Markdown.js";
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { useDockHeight } from "../chat/useDockHeight.js";
 import { getBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -829,6 +830,12 @@ function Composer({
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  // A buddy works in many projects, so there is no one place to save a key.
+  const pastedSecrets = usePastedSecrets({
+    projectId: undefined,
+    box,
+    onText: (pasted) => setText((current) => insertAtCaret(box.current, current, pasted)),
+  });
   const attach = (list: FileList | null) => {
     const bridge = getBridge();
     const paths = [...(list ?? [])].flatMap((file) => {
@@ -911,6 +918,7 @@ function Composer({
           ))}
         </ul>
       ) : null}
+      {pastedSecrets.notice}
       <div className="buddy-chat-row">
         <IconButton
           label="Attach files"
@@ -932,6 +940,7 @@ function Composer({
         <textarea
           ref={box}
           className="buddy-chat-input"
+          onPaste={pastedSecrets.hold}
           aria-label={`Message ${buddy.name}`}
           placeholder={`Message ${buddy.name}`}
           value={text}

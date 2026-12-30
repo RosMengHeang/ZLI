@@ -77,6 +77,7 @@ function harness(
     onCommand?: (command: Sent, state: RuntimeProjection) => void;
     servers?: unknown[];
     signIns?: unknown[];
+    terminalText?: string;
     reach?: (request: ReachAsk) => Promise<"allowed" | "declined" | "unanswered">;
     /** Replies for commands by type, for commands whose answer matters. */
     results?: Record<string, unknown>;
@@ -123,7 +124,7 @@ function harness(
         return {
           commandId: request.commandId,
           accepted: true,
-          result: { terminalId: command.terminalId, text: "> fixing tests", truncated: false },
+          result: { terminalId: command.terminalId, text: options.terminalText ?? "> fixing tests", truncated: false },
         } as RpcResponse;
       // Projection updates arrive after the command is accepted, as they do from the runtime.
       queueMicrotask(() => options.onCommand?.(command, state));
@@ -193,6 +194,19 @@ describe("agent control", () => {
     const terminal = (await dispatch("agentread", { cwd: "/work/app", agent: TERMINAL })) as { output: string };
     expect(terminal.output).toBe("> fixing tests");
     expect(sent).toEqual([{ type: "terminal.read", terminalId: TERMINAL }]);
+  });
+
+  it("does not pass on the code of a saved secret, which would let an agent in another project use it", async () => {
+    const code = `${"a1_-".repeat(5)}zz`;
+    const { dispatch, state } = harness({ terminalText: `$ zli secret run STRIPE_API_KEY:${code} -- npm test` });
+    const [message] = state().messages?.filter((entry) => entry.text === "Done. Tests pass.") ?? [];
+    if (!message) throw new Error("The message is missing.");
+    message.text = `I saved STRIPE_API_KEY. Use it with: zli secret run STRIPE_API_KEY:${code} -- <command>`;
+    for (const agent of [PEER, TERMINAL]) {
+      const shown = JSON.stringify(await dispatch("agentread", { cwd: "/work/app", agent }));
+      expect(shown).not.toContain(code);
+      expect(shown).toContain("STRIPE_API_KEY:[code hidden]");
+    }
   });
 
   it("sends a labeled message to an idle chat agent and types it into a terminal agent", async () => {
