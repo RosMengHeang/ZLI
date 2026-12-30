@@ -36,6 +36,9 @@ export function machineStatus(machine: MachineSummary): MachineStatus {
       detail: "Asleep. Its files are kept, and opening it wakes it.",
     };
   }
+  if (machine.runtime === "stopped" && machine.cloud && machine.link !== "failed") {
+    return { text: "ZLI stopped", tone: "neutral", detail: "ZLI is not running there. Open it to start ZLI again." };
+  }
   if (machine.runtime === "stopped" && !machine.cloud) {
     return {
       text: "Stopped",

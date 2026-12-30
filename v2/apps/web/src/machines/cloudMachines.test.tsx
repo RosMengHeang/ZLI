@@ -234,9 +234,9 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     // Both services' sandboxes are in the one list.
     expect(document.body.textContent).toContain("boat-box");
     expect(document.querySelectorAll('[aria-label="Your sandboxes and servers"] > li')).toHaveLength(2);
-    expect(button("Create and open")).toBeUndefined();
-    act(() => button("New machine")?.click());
-    act(() => button("Create and open")?.click());
+    expect(button("Create on InstaBox")).toBeUndefined();
+    act(() => button("Create machine")?.click());
+    act(() => button("Create on InstaBox")?.click());
     await flush();
     expect(bridge.machine?.cloud?.create).toHaveBeenCalledWith({ provider: "instabox", consentConfirmed: true });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -269,6 +269,60 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it("goes from a saved key straight to creating a machine on that service", async () => {
+    const bridge = makeBridge(localView);
+    const cloud = bridge.machine?.cloud;
+    if (!cloud) throw new Error("expected cloud bridge");
+    let saved = false;
+    cloud.status = vi.fn(async (provider) => ({
+      provider,
+      configured: provider === "instabox" || (provider === "boat" && saved),
+      apiUrl: "https://x.example",
+    }));
+    cloud.list = vi.fn(async () => []);
+    cloud.saveKey = vi.fn(async (provider) => {
+      saved = true;
+      return { provider, configured: true, apiUrl: "https://x.example" };
+    });
+    mount(bridge);
+    await flush();
+    act(() => button("Cloud machines")?.click());
+    await flush();
+    act(() => button("API keys")?.click());
+    act(() => labelled("Connect Boat.dev")?.click());
+    const key = document.querySelector<HTMLInputElement>('input[type="password"]');
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(key, "boat_key");
+      key?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => button("Connect Boat.dev")?.click());
+    await flush();
+    expect(document.body.textContent).toContain("Boat.dev is connected. Now create your first machine.");
+    expect(button("Create on Boat.dev")).toBeTruthy();
+  });
+
+  it("goes back to the list with the reason when a new machine is made but does not connect", async () => {
+    const bridge = makeBridge(localView);
+    const cloud = bridge.machine?.cloud;
+    if (!cloud) throw new Error("expected cloud bridge");
+    cloud.create = vi.fn(async (input) => ({
+      sandbox: { provider: input.provider, remoteId: "m_new", name: "new-box", state: "running" as const },
+      view: localView,
+      connected: false,
+      problem: "new-box was created, but ZLI could not connect to it.",
+    }));
+    mount(bridge);
+    await flush();
+    act(() => button("Cloud machines")?.click());
+    await flush();
+    act(() => button("Create machine")?.click());
+    act(() => button("Create on InstaBox")?.click());
+    await flush();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("new-box was created");
+    expect(button("Create on InstaBox")).toBeUndefined();
+    expect(document.querySelector('[aria-label="Your sandboxes and servers"]')).toBeTruthy();
+  });
+
   it("lists every sandbox, finds one by name, and keeps the rest when one service fails", async () => {
     const bridge = makeBridge(localView);
     const cloud = bridge.machine?.cloud;
@@ -284,7 +338,7 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     });
     mount(bridge);
     await flush();
-    act(() => button("Sandboxes and servers")?.click());
+    act(() => button("Cloud machines")?.click());
     await flush();
     const rows = () => document.querySelectorAll('[aria-label="Your sandboxes and servers"] > li');
     expect(rows()).toHaveLength(30);
@@ -305,7 +359,7 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     cloud.status = vi.fn(async (provider) => ({ provider, configured: false, apiUrl: "https://x.example" }));
     mount(bridge);
     await flush();
-    act(() => button("Sandboxes and servers")?.click());
+    act(() => button("Cloud machines")?.click());
     await flush();
     const services = [...document.querySelectorAll(".cloud-list > li")];
     expect(document.querySelectorAll('[aria-label="Sandboxes"] > li')).toHaveLength(13);
@@ -346,7 +400,7 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     ]);
     mount(bridge);
     await flush();
-    act(() => button("Sandboxes and servers")?.click());
+    act(() => button("Cloud machines")?.click());
     await flush();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Off");
     expect(labelled("Actions for production")).toBeNull();

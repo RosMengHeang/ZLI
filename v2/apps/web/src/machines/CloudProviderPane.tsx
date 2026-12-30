@@ -36,7 +36,11 @@ type Account = { status?: CloudProviderStatus; boxes: CloudSandboxInfo[]; error?
 type Accounts = Partial<Record<CloudProviderId, Account>>;
 /** What is running now: `box` for an action on one sandbox, none for one on a service. */
 type Work = { label: string; box?: string };
-type Screen = { kind: "list" } | { kind: "services" } | { kind: "key"; provider: CloudProviderId } | { kind: "new" };
+type Screen =
+  | { kind: "list" }
+  | { kind: "services" }
+  | { kind: "key"; provider: CloudProviderId }
+  | { kind: "new"; provider?: CloudProviderId };
 
 type Cloud = NonNullable<MachineBridge["cloud"]>;
 
@@ -57,6 +61,15 @@ export function CloudPane({
   const [work, setWork] = useState<Work>();
   const [problem, setProblem] = useState<string>();
   const [query, setQuery] = useState("");
+  /** A key that was just saved, so the list can say what comes next. */
+  const [added, setAdded] = useState<CloudProviderId>();
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   const [setups, setSetups] = useState<SandboxSetup[]>([]);
   useEffect(() => {
     void machine.setup
@@ -107,7 +120,8 @@ export function CloudPane({
       (entry) => entry.cloud?.provider === provider && entry.cloud.remoteId === remoteId,
     );
     if (added && (result.connected || added.link === "connected")) {
-      onOpened(added.machineId);
+      // After the window closed, the machine shows in the list without taking over what the person does now.
+      if (isOpen.current) onOpened(added.machineId);
       return;
     }
     setScreen({ kind: "list" });
@@ -123,7 +137,7 @@ export function CloudPane({
     if (!added || !machine.setup) return;
     await machine.setup.want(added.machineId, true);
     // Its progress and any failure show in the setup window.
-    if (repo) void machine.setup.apply(added.machineId, repo).catch(() => undefined);
+    if (repo && created.connected) void machine.setup.apply(added.machineId, repo).catch(() => undefined);
   };
 
   const open = (box: CloudSandboxInfo) => {
@@ -168,6 +182,7 @@ export function CloudPane({
 
   const show = (next: Screen) => {
     setProblem(undefined);
+    setAdded(undefined);
     setQuery("");
     setScreen(next);
   };
@@ -190,8 +205,11 @@ export function CloudPane({
         onSave={(apiKey) =>
           run({ label: "Connecting" }, screen.provider, async () => {
             await cloud.saveKey(screen.provider, apiKey);
-            await load(screen.provider);
-            setScreen({ kind: "list" });
+            const account = await readAccount(cloud, screen.provider);
+            setAccounts((current) => ({ ...current, [screen.provider]: account }));
+            setAdded(screen.provider);
+            const empty = account.boxes.length === 0 && !account.error;
+            setScreen(empty ? { kind: "new", provider: screen.provider } : { kind: "list" });
           })
         }
       />
@@ -222,7 +240,7 @@ export function CloudPane({
       <>
         <div className="dialog-body cloud-pane">
           <div className="cloud-head">
-            <span className="cloud-head-title">{connected.length > 0 ? "Services" : "Choose a service"}</span>
+            <span className="cloud-head-title">{connected.length > 0 ? "API keys" : "Choose a service"}</span>
             <span className="cloud-head-count">{PROVIDERS.length}</span>
             <span className="cloud-spacer" />
             <SearchBox label="Search services" value={query} onChange={setQuery} />
@@ -277,14 +295,18 @@ export function CloudPane({
         accounts={accounts}
         setups={setups}
         providers={connected}
+        first={screen.provider}
+        added={added}
         busy={work !== undefined}
         problem={problemLine}
         onBack={() => show({ kind: "list" })}
         onCreate={(provider, name, repo) =>
           run({ label: "Creating" }, provider, async () => {
+            setAdded(undefined);
             const created = await cloud.create({ provider, ...(name ? { name } : {}), consentConfirmed: true });
             await startSetup(created, repo);
             await finish(created);
+            if (created.problem) setProblem(created.problem);
           })
         }
       />
@@ -333,6 +355,11 @@ export function CloudPane({
             </div>
           ) : null;
         })}
+        {added && boxes.length > 0 ? (
+          <p className="machine-note" role="status">
+            {CLOUD_PROVIDER_PLANS[added].displayName} is connected. Open a machine below, or create a new one.
+          </p>
+        ) : null}
         {found.length > 0 ? (
           <ul className="forge-list cloud-list" aria-label="Your sandboxes and servers">
             {found.map((box) => {
@@ -353,7 +380,9 @@ export function CloudPane({
           </ul>
         ) : (
           <p className="cloud-empty">
-            {wanted ? `Nothing matches “${query.trim()}”.` : "Nothing here yet. Make a machine and ZLI sets it up."}
+            {wanted
+              ? `Nothing matches “${query.trim()}”.`
+              : "You have no cloud machine yet. Create one and ZLI sets it up."}
           </p>
         )}
         {loading.length > 0 ? (
@@ -370,12 +399,17 @@ export function CloudPane({
       </div>
       <div className="dialog-footer">
         <Button variant="ghost" disabled={work !== undefined} onClick={() => show({ kind: "services" })}>
-          Services
+          API keys
         </Button>
         <span className="cloud-spacer" />
-        <Button onClick={onClose}>Cancel</Button>
-        <Button icon="plus" disabled={work !== undefined || full} onClick={() => show({ kind: "new" })}>
-          New machine
+        <Button onClick={onClose}>Close</Button>
+        <Button
+          icon="plus"
+          variant={boxes.length === 0 ? "primary" : "secondary"}
+          disabled={work !== undefined || full}
+          onClick={() => show({ kind: "new" })}
+        >
+          Create machine
         </Button>
       </div>
     </>
@@ -609,6 +643,8 @@ function NewSandboxForm({
   accounts,
   setups,
   providers,
+  first,
+  added,
   busy,
   problem,
   onBack,
@@ -617,18 +653,24 @@ function NewSandboxForm({
   accounts: Accounts;
   setups: readonly SandboxSetup[];
   providers: readonly CloudProviderId[];
+  /** The service to start on, such as the one whose key was just saved. */
+  first: CloudProviderId | undefined;
+  added: CloudProviderId | undefined;
   busy: boolean;
   problem: ReactNode;
   onBack(): void;
   onCreate(provider: CloudProviderId, name: string, repo: string | undefined): Promise<void>;
 }) {
-  const [picked, setPicked] = useState<CloudProviderId>();
+  const [picked, setPicked] = useState<CloudProviderId | undefined>(first);
   const [repo, setRepo] = useState("");
   const input = useFocusOnOpen();
   const [name, setName] = useState("");
-  // Start on a service with room left, so the first press works.
+  // Start on a service that works and has room left, so the first press works.
   const provider =
-    picked ?? providers.find((entry) => limitReached(accounts[entry]) === undefined) ?? providers[0] ?? "instabox";
+    picked ??
+    providers.find((entry) => !accounts[entry]?.error && limitReached(accounts[entry]) === undefined) ??
+    providers[0] ??
+    "instabox";
   const plan = CLOUD_PROVIDER_PLANS[provider];
   const limit = limitReached(accounts[provider]);
 
@@ -640,6 +682,11 @@ function NewSandboxForm({
   return (
     <form onSubmit={submit}>
       <div className="dialog-body cloud-pane">
+        {added && !busy ? (
+          <p className="machine-note" role="status">
+            {CLOUD_PROVIDER_PLANS[added].displayName} is connected. Now create your first machine.
+          </p>
+        ) : null}
         {providers.length > 1 ? (
           <Field label="Service">
             <Select<CloudProviderId>
@@ -698,6 +745,17 @@ function NewSandboxForm({
             Delete one to make another.
           </p>
         ) : null}
+        {provider === "sprites" ? (
+          <p className="machine-note">
+            New Sprites accounts use Sprites 2, which ZLI cannot connect to yet. Pick another service for now.
+          </p>
+        ) : null}
+        {busy ? (
+          <p className="machine-note" role="status">
+            Creating on {plan.displayName}. This can take a few minutes. You can close this window, and ZLI keeps
+            working.
+          </p>
+        ) : null}
         {problem}
       </div>
       <div className="dialog-footer">
@@ -705,7 +763,7 @@ function NewSandboxForm({
           Back
         </Button>
         <Button type="submit" variant="primary" loading={busy} disabled={limit !== undefined}>
-          Create and open
+          Create on {plan.displayName}
         </Button>
       </div>
     </form>

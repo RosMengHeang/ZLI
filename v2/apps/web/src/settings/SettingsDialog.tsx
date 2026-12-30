@@ -202,7 +202,8 @@ const pages: readonly PageEntry[] = [
     label: "Machines",
     icon: "monitor",
     group: "Tools",
-    keywords: "remote ssh host computer machine server linux connect devbox",
+    keywords:
+      "remote ssh host computer machine server linux connect devbox sandbox cloud vm api key instabox boat agent37 e2b daytona",
   },
   {
     id: "mobile",
