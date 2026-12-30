@@ -94,7 +94,7 @@ test("asks for a secret on a card, and lets commands use it without showing it o
         env: {
           ...process.env,
           ZLI_BROWSER_CONTROL_FILE: controlFile,
-          ZLI_WORKTREE_ID: undefined,
+          ZLI_WORKTREE_ID: worktree?.worktreeId,
           ZLI_AGENT_PROOF: undefined,
         },
       });
