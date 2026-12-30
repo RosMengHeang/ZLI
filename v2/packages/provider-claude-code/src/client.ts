@@ -111,7 +111,7 @@ export type ClaudeCodeClientOptions = {
   initTimeoutMs?: number;
   permissionMode?: ClaudePermissionMode;
   /** Tools that run without asking the person, by the name the agent gives them: ZLI's own trusted tools. */
-  approveTool?: (name: string) => boolean;
+  approveTool?: (name: string, mode: ClaudePermissionMode) => boolean;
   /** Nobody answers prompts as they come: see claudeSessionArgs. */
   unattended?: boolean;
   /** No tools, no MCP servers and no settings files: see claudeSessionArgs. */
@@ -193,7 +193,7 @@ export class ClaudeCodeClient {
   >();
   /** Tools the person allowed for the rest of this session. Claude Code does not remember them for us. */
   private readonly sessionAllowedTools = new Set<string>();
-  private approveTool?: (name: string) => boolean;
+  private approveTool?: (name: string, mode: ClaudePermissionMode) => boolean;
   private staleResult = false;
   private readonly agents = new Map<string, { turnId: string; tool: ClaudeToolUpdate; taskId?: string }>();
   /** The completed turn a suggestion would follow. Cleared by the next turn. */
@@ -754,7 +754,7 @@ export class ClaudeCodeClient {
       if (subtype === "can_use_tool" && this.permissionMode !== "full-access") {
         const input = message.input ?? {};
         const toolName = message.toolName ?? "Tool";
-        if (this.sessionAllowedTools.has(toolName) || this.approveTool?.(toolName)) {
+        if (this.sessionAllowedTools.has(toolName) || this.approveTool?.(toolName, this.permissionMode)) {
           this.write(allowToolRequest(requestId, input));
           return;
         }

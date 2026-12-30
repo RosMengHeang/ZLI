@@ -3,29 +3,34 @@ import type { MobileDevice, MobileStreamEvent } from "@zli-v2/contracts";
 import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import type { DeviceManager } from "../mobile/DeviceManager.js";
 
+/** How often a phone that fell behind is looked at again. */
+const CATCH_UP_MS = 100;
+
 export type PhoneDeviceHost = {
   manager: DeviceManager;
-  approve: (name: string, phoneId: string) => Promise<boolean>;
   subscribe: (receive: (event: MobileStreamEvent) => void) => () => void;
   jpeg: (png: Buffer) => string;
 };
 
+/** Emulators and simulators on a paired phone. Pairing is the person's yes, so nothing asks at the computer again. */
 export class PhoneDevices {
   readonly #viewer = `phone:${randomUUID()}`;
-  #allowed = false;
   #closed = false;
   #watching: string | undefined;
   #unsubscribe: (() => void) | undefined;
   #timer: NodeJS.Timeout | undefined;
   #stills = false;
   #waitForKey = true;
+  /** Whether the phone got the video's codec, without which it cannot use a frame. */
+  #configured = false;
+  /** Runs while frames were skipped and no key frame was asked for since. */
+  #catchUp: NodeJS.Timeout | undefined;
   #pending = 0;
   #queue = Promise.resolve();
 
   constructor(
     private readonly host: PhoneDeviceHost,
     private readonly name: string,
-    private readonly phoneId: string,
     private readonly send: (event: DeviceEvent) => void,
     private readonly congested: () => boolean,
   ) {}
@@ -64,6 +69,9 @@ export class PhoneDevices {
     clearTimeout(this.#timer);
     this.#stills = false;
     this.#waitForKey = true;
+    this.#configured = false;
+    clearTimeout(this.#catchUp);
+    this.#catchUp = undefined;
     if (!id) return;
     this.host.manager.leases.release(id, this.#viewer);
     await this.host.manager.stopStream(id, this.#viewer).catch(() => {});
@@ -88,16 +96,6 @@ export class PhoneDevices {
 
   async #handle(request: DeviceRequest) {
     const { manager } = this.host;
-    if (!this.#allowed) {
-      if (request.op !== "list") throw new Error("Request device access first.");
-      this.#allowed = await this.host.approve(this.name, this.phoneId);
-      if (this.#closed) return;
-      if (!this.#allowed) {
-        this.close();
-        this.send({ kind: "error", message: "Desktop declined access. Close Devices and try again." });
-        return;
-      }
-    }
     if (request.op === "list") return this.#list(await manager.list());
     if (request.op === "stop") return this.#stop();
     if (request.op === "input") {
@@ -169,6 +167,18 @@ export class PhoneDevices {
     }
   }
 
+  /**
+   * Asks for a key frame once the connection has room again. A timer does it, because a screen that stopped changing
+   * sends no later frame, and the phone would stay on an old picture.
+   */
+  #askOnceCaughtUp(deviceId: string) {
+    this.#catchUp ??= setTimeout(() => {
+      this.#catchUp = undefined;
+      if (this.congested()) this.#askOnceCaughtUp(deviceId);
+      else this.host.manager.requestKeyFrame(deviceId);
+    }, CATCH_UP_MS);
+  }
+
   #stream(event: MobileStreamEvent) {
     if (event.type === "info" || event.deviceId !== this.#watching) return;
     const { deviceId } = event;
@@ -186,14 +196,18 @@ export class PhoneDevices {
         });
     } else if (!this.#stills && event.type === "config") {
       this.#waitForKey = true;
+      this.#configured = true;
       this.send({ kind: "video", deviceId, codec: event.codec, width: event.width, height: event.height });
-    } else if (!this.#stills && event.type === "frame") {
+    } else if (!this.#stills && this.#configured && event.type === "frame") {
       if (this.congested()) {
         this.#waitForKey = true;
+        this.#askOnceCaughtUp(deviceId);
         return;
       }
       if (this.#waitForKey && !event.key) return;
       this.#waitForKey = false;
+      clearTimeout(this.#catchUp);
+      this.#catchUp = undefined;
       this.send({
         kind: "frame",
         deviceId,

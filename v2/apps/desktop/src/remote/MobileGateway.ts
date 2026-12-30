@@ -6,6 +6,7 @@ import {
   type ChatSwitchSummary,
   ClientWireMessage,
   EnvironmentId,
+  type MobileProposal,
   PhoneRunAction,
   type PhoneRunAnswer,
   type PhoneRunGroup,
@@ -27,6 +28,8 @@ import {
   HandshakeError,
   hashSecret,
   isControlType,
+  MAX_PHONE_PROPOSALS,
+  type ProposalAnswer,
   type RandomBytes,
   REMOTE_PATH,
   type RelayRoute,
@@ -66,6 +69,18 @@ export type PairingApprovalRequest = { deviceName: string; route: "lan" | "relay
 export type GatewayProjection = Pick<RuntimeProjection, "projects" | "worktrees" | "reviews"> &
   Partial<Pick<RuntimeProjection, "activities" | "lastSequence" | "parkedThreads">>;
 
+/** What agents ask to run, and the person's answers to it. */
+export type PhoneProposals = {
+  list(): readonly MobileProposal[];
+  accept(proposalId: string): Promise<MobileProposal>;
+  dismiss(proposalId: string): MobileProposal;
+};
+
+/** ZLI's own suggestions come from checks the person runs at the computer, so phones only get what agents ask for. */
+function waitsOnPhone({ source, state }: MobileProposal): boolean {
+  return source === "agent" && (state === "pending" || state === "failed");
+}
+
 export interface MobileGatewayOptions {
   devices?: () => PhoneDeviceHost | undefined;
   store: MobileAccessStore;
@@ -92,6 +107,8 @@ export interface MobileGatewayOptions {
   scratch?: () => Promise<ScratchAnswer>;
   /** Keeps a document a phone sent and resolves with its path. */
   saveFile?: (name: string, data: Buffer) => Promise<string>;
+  /** Undefined until the desktop can hold proposals. */
+  proposals?: () => PhoneProposals | undefined;
   /** Chats on the desktop's other machines. */
   machines?: PhoneMachines;
   desktopName: () => string;
@@ -176,6 +193,8 @@ export class MobileGateway {
   readonly #followers = new Set<(message: ServerUpdate) => void>();
   /** Connections that asked to see best-of runs. */
   readonly #runFollowers = new Set<(message: ServerUpdate) => void>();
+  /** Connections that asked to see what agents want to run. */
+  readonly #proposalFollowers = new Set<(message: ServerUpdate) => void>();
   /** Sockets the desktop dialed out to the relay. The server does not list them, so the heartbeat and stop use this. */
   readonly #relaySockets = new Set<WebSocket>();
   readonly #tunnels = new Set<PreviewTunnelSession>();
@@ -264,6 +283,30 @@ export class MobileGateway {
   /** Tells the phones that show waiting agent switches what they are now. */
   publishSwitches(switches: ChatSwitchSummary[]): void {
     for (const send of [...this.#followers]) send({ type: "gateway.switches", switches });
+  }
+
+  /** Tells the phones that show what agents want to run how it stands now. */
+  publishProposals(): void {
+    if (this.#proposalFollowers.size === 0) return;
+    const update = this.#proposals();
+    for (const send of [...this.#proposalFollowers]) send(update);
+  }
+
+  #proposals(): ServerUpdate {
+    const waiting = (this.#options.proposals?.()?.list() ?? []).filter(waitsOnPhone);
+    return { type: "gateway.proposals", proposals: waiting.slice(-MAX_PHONE_PROPOSALS) };
+  }
+
+  async #answerProposal(proposalId: string, answer: "run" | "dismiss"): Promise<ProposalAnswer> {
+    const proposals = this.#options.proposals?.();
+    // The phone may only answer what it is shown.
+    if (!proposals?.list().some((entry) => entry.proposalId === proposalId && waitsOnPhone(entry)))
+      return { error: "This was already answered." };
+    try {
+      return { proposal: answer === "run" ? await proposals.accept(proposalId) : proposals.dismiss(proposalId) };
+    } catch (error) {
+      return { error: (error instanceof Error && error.message.slice(0, 500)) || "The computer could not do this." };
+    }
   }
 
   /** Tells the phones that list best-of runs what they are now. */
@@ -406,6 +449,7 @@ export class MobileGateway {
       this.#everyone.delete(close);
       this.#away.delete(close);
       this.#followers.delete(sendSealed);
+      this.#proposalFollowers.delete(sendSealed);
       unfollowMachines?.();
       if (deviceId && this.#machineLinks.get(deviceId) === close) this.#machineLinks.delete(deviceId);
       if (this.#runFollowers.delete(sendSealed)) options.runs?.follow(this.#runFollowers.size > 0);
@@ -782,12 +826,14 @@ export class MobileGateway {
                 runs: options.runs !== undefined,
                 scratch: options.scratch !== undefined,
                 files: options.saveFile !== undefined,
+                proposals: options.proposals !== undefined,
                 prompts: options.switches !== undefined,
                 ...(options.machines?.enabled ? { machines: true } : {}),
                 keepalive: true,
                 slim: true,
                 ...(options.devices?.() ? { devices: true } : {}),
                 browser: options.browser !== undefined,
+                browserPhone: options.browser !== undefined,
                 previewTunnel: options.store.previewTunnel,
                 relay: options.relayRoute?.() ?? null,
               };
@@ -851,7 +897,6 @@ export class MobileGateway {
             viewer ??= new PhoneDevices(
               host,
               phone.name,
-              id,
               (event) => sendSealed({ type: "gateway.devices", event }),
               () => socket.bufferedAmount > 512 * 1024,
             );
@@ -926,6 +971,20 @@ export class MobileGateway {
             } satisfies ServerUpdate);
             return;
           }
+          case "gateway.proposals.follow":
+            if (!options.proposals) return;
+            this.#proposalFollowers.add(sendSealed);
+            sendSealed(this.#proposals());
+            return;
+          case "gateway.proposal.answer": {
+            const { requestId, proposalId, answer } = control.data;
+            sendSealed({
+              type: "gateway.proposal.answered",
+              requestId,
+              answer: await this.#answerProposal(proposalId, answer),
+            } satisfies ServerUpdate);
+            return;
+          }
           case "gateway.keepalive":
             // Its passing through the relay was the point.
             return;
@@ -960,7 +1019,14 @@ export class MobileGateway {
               ...(control.data.maxWidth !== undefined ? { maxWidth: control.data.maxWidth } : {}),
               ...(control.data.maxHeight !== undefined ? { maxHeight: control.data.maxHeight } : {}),
               ...(control.data.quality !== undefined ? { quality: control.data.quality } : {}),
+              ...(control.data.paced ? { paced: true } : {}),
             });
+            return;
+          case "gateway.browser.received":
+            browserSession?.received(control.data.browserTabId);
+            return;
+          case "gateway.browser.fit":
+            void browserSession?.fit(control.data.browserTabId, control.data.viewport);
             return;
           case "gateway.browser.unsubscribe":
             browserSession?.unsubscribe(control.data.browserTabId);

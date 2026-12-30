@@ -9,6 +9,8 @@ export {
   describeRequest,
   isUrgentAlert,
   lastReply,
+  proposalAlertKey,
+  proposalAlerts,
   requestAlertKey,
   threadAlertKey,
 } from "@zli-v2/client-runtime";

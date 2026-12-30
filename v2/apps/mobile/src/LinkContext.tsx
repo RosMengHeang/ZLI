@@ -154,6 +154,12 @@ export function useRunGroups(): LinkSnapshot["runs"] {
   return useSyncExternalStore(link.subscribe, () => link.getSnapshot().runs);
 }
 
+/** What agents ask to run on the desktop. The same list until one of them changes. */
+export function useProposals(): LinkSnapshot["proposals"] {
+  const link = useLink();
+  return useSyncExternalStore(link.subscribe, () => link.getSnapshot().proposals);
+}
+
 const quiet = new WeakMap<RemoteLink, { feed: QuietFeed; shown: LinkSnapshot | undefined }>();
 
 function quietOf(link: RemoteLink) {

@@ -17,6 +17,7 @@ export class CdpSession {
     for (const listener of this.#listeners) listener(method, params);
   };
   #started = false;
+  #starting: Promise<void> | undefined;
   #pending = 0;
   #lastUsedAt = Date.now();
   #streaming = false;
@@ -24,8 +25,16 @@ export class CdpSession {
 
   constructor(private readonly debuggerLike: ElectronDebuggerLike) {}
 
-  async start(): Promise<void> {
-    if (this.#started) return;
+  /** A phone can ask for a tab while the tab itself still starts, and Chromium refuses a second attach. */
+  start(): Promise<void> {
+    if (this.#started) return Promise.resolve();
+    this.#starting ??= this.#attach().finally(() => {
+      this.#starting = undefined;
+    });
+    return this.#starting;
+  }
+
+  async #attach(): Promise<void> {
     await this.debuggerLike.attach("1.3");
     this.debuggerLike.on("message", this.#messageListener);
     await this.debuggerLike.sendCommand("Browser.getVersion");

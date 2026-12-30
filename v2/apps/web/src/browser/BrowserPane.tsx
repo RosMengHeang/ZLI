@@ -20,7 +20,7 @@ import { Icon } from "../ui/Icon.js";
 import { useUnderModal } from "../ui/openModals.js";
 import { EmptyState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
-import { BrowserChromeHeader, type BrowserChromeOptions, SignedInSites } from "./BrowserChrome.js";
+import { BrowserChromeHeader, type BrowserChromeOptions, SignedInSites, SiteTile } from "./BrowserChrome.js";
 import { DesignPanel } from "./DesignPanel.js";
 import {
   type DesignAnnotateMode,
@@ -58,6 +58,8 @@ type Props = {
   obscured?: boolean;
   /** A tab an agent opened that the pane should bring to the front once it belongs to this worktree. */
   reveal?: BrowserReveal | undefined;
+  /** Called once the revealed tab is up, so it is not brought forward again the next time the pane opens. */
+  onRevealed?: ((reveal: BrowserReveal) => void) | undefined;
   openRequest?: BrowserOpenRequest | undefined;
   onShowAgent?: ((sessionId: string, mode: SessionMode) => void) | undefined;
   /** Confirms annotations that went to an agent without the send dialog. */
@@ -90,6 +92,7 @@ export function BrowserPane({
   worktree,
   obscured: obscuredByDialog = false,
   reveal,
+  onRevealed,
   openRequest,
   onShowAgent,
   onNotice,
@@ -108,6 +111,8 @@ export function BrowserPane({
   const fullscreen = useFullscreen();
   const obscuredByApp = obscuredByDialog || popupOver || underModal;
   const urlInputRef = useRef<HTMLInputElement>(null);
+  /** The person changed the address and has not opened it yet. */
+  const [urlEdited, setUrlEdited] = useState(false);
   const urlEditedRef = useRef(false);
   const obscuredRef = useRef(obscuredByApp);
   // A tab the agent or a dev server asks for wins over the one shown last.
@@ -145,8 +150,14 @@ export function BrowserPane({
   const worktreeId = worktree?.worktreeId;
   const showUrl = useCallback((value: string) => {
     urlEditedRef.current = false;
+    setUrlEdited(false);
     setUrlState(value === "about:blank" ? "" : value);
   }, []);
+  const editUrl = (value: string) => {
+    urlEditedRef.current = true;
+    setUrlEdited(true);
+    setUrlState(value);
+  };
 
   useEffect(() => {
     obscuredRef.current = obscured;
@@ -346,14 +357,19 @@ export function BrowserPane({
   const openUrl = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!bridge || !worktree || !url.trim()) return;
+    const target = normalizeUrl(url);
+    if (tab) {
+      // The tab reports its own loading and its final address, so the bar stays free while the page loads.
+      showUrl(target);
+      await run((activeBridge, activeTab) => activeBridge.browser.navigate(activeTab.browserTabId, target));
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {
-      const next = tab
-        ? await bridge.browser.navigate(tab.browserTabId, normalizeUrl(url))
-        : await bridge.browser
-            .create({ worktreeId: worktree.worktreeId, profileId: DEFAULT_PROFILE_ID, url: normalizeUrl(url) })
-            .then((created) => activateInSurface(created.browserTabId));
+      const next = await bridge.browser
+        .create({ worktreeId: worktree.worktreeId, profileId: DEFAULT_PROFILE_ID, url: target })
+        .then((created) => activateInSurface(created.browserTabId));
       setTab(next);
       showUrl(next.url);
     } catch (cause) {
@@ -383,6 +399,9 @@ export function BrowserPane({
       next.status === tab.status &&
       next.active === tab.active &&
       next.loadError === tab.loadError &&
+      next.favicon === tab.favicon &&
+      next.canGoBack === tab.canGoBack &&
+      next.canGoForward === tab.canGoForward &&
       sameViewport(next.viewport, tab.viewport)
     )
       return;
@@ -431,10 +450,16 @@ export function BrowserPane({
     ? worktreeTabs.find((candidate) => candidate.browserTabId === pendingReveal.browserTabId)
     : undefined;
   const revealingKeyRef = useRef<number | undefined>(undefined);
+  const onRevealedRef = useRef(onRevealed);
+  onRevealedRef.current = onRevealed;
   useEffect(() => {
     if (!pendingReveal) return;
+    const finishReveal = () => {
+      setHandledRevealKey(pendingReveal.key);
+      onRevealedRef.current?.(pendingReveal);
+    };
     if (!pendingRevealTab) {
-      const timer = window.setTimeout(() => setHandledRevealKey(pendingReveal.key), REVEAL_WAIT_MS);
+      const timer = window.setTimeout(finishReveal, REVEAL_WAIT_MS);
       return () => window.clearTimeout(timer);
     }
     if (revealingKeyRef.current === pendingReveal.key) return;
@@ -443,7 +468,7 @@ export function BrowserPane({
     // activating the previously active tab in the meantime.
     const shown =
       pendingRevealTab.browserTabId === tab?.browserTabId ? Promise.resolve() : selectTabRef.current(pendingRevealTab);
-    void shown.finally(() => setHandledRevealKey(pendingReveal.key));
+    void shown.finally(finishReveal);
     return undefined;
   }, [pendingReveal, pendingRevealTab, tab?.browserTabId]);
 
@@ -534,6 +559,7 @@ export function BrowserPane({
       const active = await activateInSurface(created.browserTabId);
       setTab(active);
       showUrl("");
+      urlInputRef.current?.focus();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The new browser tab could not be opened.");
     } finally {
@@ -713,6 +739,11 @@ export function BrowserPane({
     }
     setCovered(true);
   };
+  const loading = tab?.status === "loading";
+  const goBack = () => void run((activeBridge, activeTab) => activeBridge.browser.back(activeTab.browserTabId));
+  const goForward = () => void run((activeBridge, activeTab) => activeBridge.browser.forward(activeTab.browserTabId));
+  const reload = () => void run((activeBridge, activeTab) => activeBridge.browser.reload(activeTab.browserTabId));
+  const stop = () => void run((activeBridge, activeTab) => activeBridge.browser.stop(activeTab.browserTabId));
   const profileId = tab?.profileId ?? DEFAULT_PROFILE_ID;
   const canListSites = typeof bridge?.browser.sites === "function" && typeof bridge.browser.forgetSite === "function";
   const chromeMenu = [
@@ -768,17 +799,15 @@ export function BrowserPane({
           url={url}
           busy={busy}
           inputRef={urlInputRef}
-          onUrlChange={(value) => {
-            urlEditedRef.current = true;
-            setUrlState(value);
-          }}
+          onUrlChange={editUrl}
           onSubmit={(event) => void openUrl(event)}
           onSelectTab={(candidate) => void selectTab(candidate)}
           onCloseTab={(candidate) => void closeTab(candidate)}
           onNewTab={() => void newTab()}
-          onBack={() => void run((activeBridge, activeTab) => activeBridge.browser.back(activeTab.browserTabId))}
-          onForward={() => void run((activeBridge, activeTab) => activeBridge.browser.forward(activeTab.browserTabId))}
-          onReload={() => void run((activeBridge, activeTab) => activeBridge.browser.reload(activeTab.browserTabId))}
+          onBack={goBack}
+          onForward={goForward}
+          onReload={reload}
+          onStop={stop}
           menu={chromeMenu}
           onMenuOpenChange={(open) => void cover(open)}
           overlay={
@@ -815,8 +844,12 @@ export function BrowserPane({
                     onClick={() => void selectTab(candidate)}
                     title={candidate.url}
                   >
-                    <Icon name="globe" size={12} />
-                    <span>{candidate.title || candidate.url || "New tab"}</span>
+                    {candidate.status === "loading" ? (
+                      <span className="chrome-spinner" aria-hidden="true" />
+                    ) : (
+                      <SiteTile url={candidate.url} favicon={candidate.favicon} />
+                    )}
+                    <span className="browser-tab-title">{candidate.title || candidate.url || "New tab"}</span>
                   </button>
                   <IconButton
                     className="browser-tab-close"
@@ -842,8 +875,8 @@ export function BrowserPane({
                 icon="arrowLeft"
                 size="sm"
                 iconSize={15}
-                disabled={!tab}
-                onClick={() => void run((activeBridge, activeTab) => activeBridge.browser.back(activeTab.browserTabId))}
+                disabled={!tab || tab.canGoBack === false}
+                onClick={goBack}
                 label="Back"
                 tooltip="Back"
               />
@@ -851,23 +884,19 @@ export function BrowserPane({
                 icon="arrowRight"
                 size="sm"
                 iconSize={15}
-                disabled={!tab}
-                onClick={() =>
-                  void run((activeBridge, activeTab) => activeBridge.browser.forward(activeTab.browserTabId))
-                }
+                disabled={!tab || tab.canGoForward === false}
+                onClick={goForward}
                 label="Forward"
                 tooltip="Forward"
               />
               <IconButton
-                icon="reload"
+                icon={loading ? "x" : "reload"}
                 size="sm"
                 iconSize={14}
                 disabled={!tab}
-                onClick={() =>
-                  void run((activeBridge, activeTab) => activeBridge.browser.reload(activeTab.browserTabId))
-                }
-                label="Reload"
-                tooltip="Reload"
+                onClick={loading ? stop : reload}
+                label={loading ? "Stop loading" : "Reload"}
+                tooltip={loading ? "Stop loading" : "Reload"}
               />
             </nav>
             {annotating ? (
@@ -882,14 +911,15 @@ export function BrowserPane({
                   aria-label="Browser URL"
                   placeholder="localhost:3000 or https://…"
                   value={url}
-                  onChange={(event) => {
-                    urlEditedRef.current = true;
-                    setUrlState(event.target.value);
-                  }}
+                  spellCheck={false}
+                  onFocus={(event) => event.currentTarget.select()}
+                  onChange={(event) => editUrl(event.target.value)}
                 />
-                <Button variant="primary" size="sm" type="submit" disabled={!worktree || !url.trim() || busy}>
-                  {busy ? "Opening" : tab ? "Go" : "Open"}
-                </Button>
+                {!tab || urlEdited ? (
+                  <Button variant="primary" size="sm" type="submit" disabled={!worktree || !url.trim() || busy}>
+                    {busy ? "Opening" : tab ? "Go" : "Open"}
+                  </Button>
+                ) : null}
               </form>
             )}
             {worktree && annotations.length > 0 ? (
@@ -963,6 +993,7 @@ export function BrowserPane({
                 tooltip="New tab"
               />
             ) : null}
+            {loading || busy ? <span className="chrome-load" aria-hidden="true" /> : null}
           </div>
         </>
       )}
@@ -1017,6 +1048,21 @@ export function BrowserPane({
         <div className="banner banner-danger" role="alert">
           <Icon name="alert" size={14} />
           <span className="banner-message">{error ?? tab?.loadError}</span>
+          {!error && tab?.loadError ? (
+            <div className="banner-actions">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  void run((activeBridge, activeTab) =>
+                    activeBridge.browser.navigate(activeTab.browserTabId, activeTab.url),
+                  )
+                }
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
         </div>
       )}
       <div

@@ -29,6 +29,28 @@ describe("hidden view rendering", () => {
     expect(toggles).toEqual([true, false, true, false]);
   });
 
+  it("wakes the widget again for a new page in the same process", async () => {
+    const toggles: boolean[] = [];
+    let navigated = () => {};
+    const wake = createInputWaker(
+      {
+        setBackgroundThrottling: (allowed) => toggles.push(allowed),
+        getOSProcessId: () => 10,
+        isDestroyed: () => false,
+        on: (_event, listener) => {
+          navigated = listener;
+        },
+      },
+      { sleep: async () => undefined },
+    );
+    await wake();
+    navigated();
+    await wake();
+    expect(toggles).toEqual([true, false, true, false]);
+    await wake(true);
+    expect(toggles).toHaveLength(6);
+  });
+
   it("does nothing for destroyed contents", async () => {
     const toggles: boolean[] = [];
     const wake = createInputWaker({
