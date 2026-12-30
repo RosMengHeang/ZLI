@@ -178,7 +178,7 @@ describe("Run on", () => {
     check.source = { ...check.source, leftOut: [".env", "a/.env", "b/.env", "c/.env"], envFiles: [".env.a", ".env.b"] };
     setup([local, machineOf("ssh:box", "Box")], check);
     await show();
-    await press("This computer");
+    await press("Local");
     await press("Box");
     expect(document.body.textContent).toContain("Secrets in .env, a/.env, b/.env, 1 more, sign-ins");
     expect(document.body.textContent).toContain("Git tracks .env.a, .env.b, so they go too");
