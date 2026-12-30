@@ -210,23 +210,40 @@ export function BrowserPane({
       ? openRequest
       : undefined;
 
+  // The worktree on screen, or null once the pane is gone. Opening a tab waits for its page to load, and by then
+  // the pane may have closed or moved on; showing the native page would leave it stuck over the app.
+  const shownWorktreeRef = useRef<string | null | undefined>(null);
+  useEffect(() => {
+    shownWorktreeRef.current = worktreeId;
+    return () => {
+      shownWorktreeRef.current = null;
+    };
+  }, [worktreeId]);
+  const stillShown = useCallback(() => shownWorktreeRef.current === worktreeId, [worktreeId]);
+
+  /** Shows a tab in the pane. Gives nothing back when the pane has closed or moved to another worktree. */
   const activateInSurface = useCallback(
     async (browserTabId: string) => {
       if (!bridge) throw new Error("The desktop bridge is unavailable.");
+      if (!stillShown()) return undefined;
       if (surfaceRef.current) await bridge.browser.setBounds(browserTabId, measureBounds(surfaceRef.current));
+      if (!stillShown()) return undefined;
       const active = await bridge.browser.activate(browserTabId);
       const place = placeRef.current;
       if (place && (obscuredRef.current || !place.leading())) place.settle();
       else if (!place && obscuredRef.current) await bridge.browser.hide();
       return active;
     },
-    [bridge],
+    [bridge, stillShown],
   );
 
   const previousWorktreeId = useRef(worktreeId);
   useEffect(() => {
     if (previousWorktreeId.current === worktreeId) return;
     previousWorktreeId.current = worktreeId;
+    // A tab still being restored for the last worktree is already on screen, before this pane shows it itself.
+    placeRef.current?.want(undefined);
+    placeRef.current?.settle();
     setTab(undefined);
     showUrl("");
     setError(undefined);
@@ -248,7 +265,7 @@ export function BrowserPane({
       })
       .then((next) => activateInSurface(next.browserTabId))
       .then((next) => {
-        if (disposed) return;
+        if (disposed || !next) return;
         setTab(next);
         showUrl(next.url);
       })
@@ -370,6 +387,7 @@ export function BrowserPane({
       const next = await bridge.browser
         .create({ worktreeId: worktree.worktreeId, profileId: DEFAULT_PROFILE_ID, url: target })
         .then((created) => activateInSurface(created.browserTabId));
+      if (!next || !stillShown()) return;
       setTab(next);
       showUrl(next.url);
     } catch (cause) {
@@ -435,6 +453,7 @@ export function BrowserPane({
         url: candidate.url,
       });
       const active = await activateInSurface(restored.browserTabId);
+      if (!active || !stillShown()) return;
       setTab(active);
       showUrl(active.url);
     } catch (cause) {
@@ -491,6 +510,7 @@ export function BrowserPane({
           : await bridge.browser
               .create({ worktreeId: worktree.worktreeId, profileId: tab?.profileId ?? DEFAULT_PROFILE_ID, url: target })
               .then((created) => activateInSurface(created.browserTabId));
+      if (!next || !stillShown()) return;
       setTab(next);
       showUrl(next.url);
     } catch (cause) {
@@ -557,6 +577,7 @@ export function BrowserPane({
         url: "about:blank",
       });
       const active = await activateInSurface(created.browserTabId);
+      if (!active || !stillShown()) return;
       setTab(active);
       showUrl("");
       urlInputRef.current?.focus();
