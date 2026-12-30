@@ -1,5 +1,5 @@
 import { elapsedLabel } from "@zli-v2/client-runtime";
-import type { ThreadMessageProjection } from "@zli-v2/contracts";
+import { type ThreadMessageProjection, withoutRoutes } from "@zli-v2/contracts";
 import { memo, type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
@@ -533,7 +533,7 @@ const UserBubble = memo(function UserBubble({
   const stamp = listTime(time);
   const typed = useMemo(() => splitAttachedFiles(message.text), [message.text]);
   const attached = useMemo(() => splitAttachedContext(typed.text), [typed.text]);
-  const said = attached.body.trim();
+  const said = withoutRoutes(attached.body.trim());
   const long = said.length > LONG_MESSAGE_CHARS || said.split("\n").length > LONG_MESSAGE_LINES;
   const extraFiles = useMemo(() => [...new Set([...typed.paths, ...attached.files])], [typed.paths, attached.files]);
   const files =

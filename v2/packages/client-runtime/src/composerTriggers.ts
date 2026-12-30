@@ -153,14 +153,19 @@ export function matchCommands(query: string, commands: readonly ComposerCommand[
 
 const SKILL_TOKEN = /(^|\s)\$([a-zA-Z][a-zA-Z0-9:_-]*)(?=\s|$|[.,;:!?)])/gu;
 
+/** Where the text mentions a known skill as `$name`. */
+export function skillSpans(text: string, known: ReadonlySet<string>): { start: number; end: number; name: string }[] {
+  if (known.size === 0) return [];
+  return Array.from(text.matchAll(SKILL_TOKEN), (match) => {
+    const name = match[2] ?? "";
+    const end = match.index + match[0].length;
+    return { start: end - name.length - 1, end, name };
+  }).filter((span) => known.has(span.name));
+}
+
 /** Skill names the text mentions as `$name`, in order, once each, keeping only known skills. */
 export function mentionedSkills(text: string, known: ReadonlySet<string>): string[] {
-  const names: string[] = [];
-  for (const match of text.matchAll(SKILL_TOKEN)) {
-    const name = match[2] ?? "";
-    if (known.has(name) && !names.includes(name)) names.push(name);
-  }
-  return names;
+  return [...new Set(skillSpans(text, known).map((span) => span.name))];
 }
 
 /**
@@ -192,9 +197,10 @@ export function withChips(
   let added = files.join(" ");
   const typed = mentionedSkills(text, options.knownSkills);
   const picked = chips.flatMap((chip) => (chip.kind === "skill" && !typed.includes(chip.name) ? [chip.name] : []));
-  // Codex loads a skill from `$name` in the text, so a picked one goes in that way.
-  if (options.provider === "codex" && picked.length > 0) {
-    const tokens = picked.map((name) => `$${name}`).join(" ");
+  // Codex loads a skill from `$name` in the text, once however often it is there. A typed one goes in too, so the
+  // chat can tell it from a word such as $HOME.
+  if (options.provider === "codex" && typed.length + picked.length > 0) {
+    const tokens = [...typed, ...picked].map((name) => `$${name}`).join(" ");
     added = added ? `${added}\n\n${tokens}` : tokens;
   }
   added = withSkillRequests(added, [...typed, ...picked], options.provider);

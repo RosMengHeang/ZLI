@@ -78,7 +78,9 @@ not cover, add it to the primitives instead of styling it locally.
 - There is one accent per theme (orange, `--zli-working`). It marks work in progress,
   keyboard focus, and the selected agent, and nothing else. Selected
   segments use a neutral raised fill, and selected choice cards get an accent
-  edge, not a blue panel.
+  edge, not a blue panel. A model named in a message is the one exception: it
+  takes its maker's color (Claude orange, Gemini and Kimi blue), because the
+  color says who made it. Other makers use the text color.
 - Green, amber, and red mean process or Git state: running or ready, working
   or modified, failed or deleted. They are not decoration.
 
@@ -269,6 +271,31 @@ not cover, add it to the primitives instead of styling it locally.
   a screenshot. An unset model or
   reasoning level is written in the dim text color, so a choice the person
   made stands out. The tooltip gives the full model name.
+- Typing @ in the message box also offers models, under Buddies and above
+  files: each agent's default first, more as a name is typed. A picked model
+  reads as its maker's logo and bold name in the line of text, in the box and
+  in the sent message; the agent gets the plain "@Claude Opus 5.6". Backspace
+  right after a name takes the whole name. A model that several agents or
+  accounts can run opens a second list, Where to run it: Let ZLI choose is
+  first and already picked, so a second Enter or typing on skips it, then one
+  row per agent and account. The sentence shows only the model, in the box, the
+  sent message, and the chat's title; resting on the name says "Runs on Droid,
+  Work", and the agent still gets "@Claude Opus 5.5 · Droid · Work" with the ids
+  of all three in brackets, so accounts with the same name never mix. A model with one
+  place to run takes it without asking. A line the
+  chat does not show tells the agent which provider, model and account to start, and ZLI
+  refuses a start that goes against the pick. The start
+  screen's box has the same @ list, for models only. The text box stays a real text box
+  with the names drawn over it, so in the box the logo has only the width of
+  the "@" and must not grow past it.
+- A skill picked with $ and a web address read the same way, in the line of
+  text and never as a chip above the box. A skill is the puzzle icon and its
+  bold name in the text color, since no maker stands behind it. An address is
+  the site's icon and the address without "https://", in the link blue. Ctrl+click
+  opens it from the box. In the sent message a pull request or issue
+  shortens to its number, and a skill the sentence names is not repeated as a
+  tag under it. Typing, pasting, undo, copy, and the caret work as if the
+  text were plain. Files, "#" items, people, and quotes stay chips.
 - In a narrow tile the row keeps every control and drops words: the
   reasoning level under 560px, and the model name, the rule, and the
   context meter under 360px. Only the model name truncates before that.
@@ -297,6 +324,13 @@ not cover, add it to the primitives instead of styling it locally.
   composer's agent and model pickers and an approach picker, and a footer that
   says how many worktrees it creates beside the Start runs button. The typed
   message is the prompt for every run; an approach adds one line after it.
+- The context ring shows in every chat once it has started. Without a reading
+  from the agent it stays empty and its popup says so; it never shows 0.
+  When the next message will compact a long chat first, a chip beside Send
+  says so with the size (Compact 240k). Pressing it keeps the full history
+  (Keep 240k). In a narrow tile the chip drops the word and keeps the size.
+- Compacting is housekeeping: it never marks a chat unread, sends a Finished
+  notification, or moves the chat up the sidebar.
 - Hovering a sent user message shows a quiet Try N ways button to its left.
   It opens the same popover with the message quoted, and the runs start from
   the files as they were before that message.

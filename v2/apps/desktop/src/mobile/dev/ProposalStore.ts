@@ -242,6 +242,8 @@ export class ProposalStore {
   dismiss(proposalId: string): MobileProposal {
     const proposal = this.#require(proposalId);
     if (proposal.state === "dismissed") return proposal;
+    if (this.#accepting.has(proposalId))
+      throw new ProposalError("This proposal is already starting, so it can no longer be dismissed.", 409);
     return this.#update(proposalId, { state: "dismissed" });
   }
 

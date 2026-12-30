@@ -1,5 +1,5 @@
 import { ThreadId } from "@zli-v2/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   type ProviderAdapter,
@@ -179,6 +179,17 @@ describe("ProviderService", () => {
     expect(second).toBe(first);
     expect(third).toBe(first);
     expect(first[0]).toMatchObject({ provider: "codex", status: "found", version: "codex 1.0.0" });
+  });
+
+  it("looks for agents again only while none was found", async () => {
+    const service = new ProviderService(new ProviderRegistry([new FakeAdapter()]));
+    const found = [{ provider: "codex", displayName: "Codex", status: "found", path: "/bin/codex" }] as never;
+    const discover = vi.spyOn(service, "discoverProviders").mockResolvedValue(found);
+    expect(await service.knownProviders()).toBe(found);
+    expect(discover).toHaveBeenCalledExactlyOnceWith(true);
+    Object.assign(service, { discoveryCache: { at: 0, value: found } });
+    expect(await service.knownProviders()).toBe(found);
+    expect(discover).toHaveBeenCalledOnce();
   });
 
   it("discovers injected CLIs without starting a provider session", async () => {

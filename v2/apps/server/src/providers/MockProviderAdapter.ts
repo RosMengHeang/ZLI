@@ -27,6 +27,8 @@ export class MockProviderAdapter implements ProviderAdapter {
     structuredUserInput: true,
     conversationRollback: true,
     modelSwitch: "unsupported",
+    // A test turns on the agent's own /compact; the others use ZLI's summary way.
+    ...(process.env.ZLI_MOCK_COMPACTION === "native" ? { compaction: "native" as const } : {}),
   };
 
   private readonly sessions = new Map<string, ProviderSession>();
@@ -263,6 +265,22 @@ export class MockProviderAdapter implements ProviderAdapter {
           threadId: input.threadId,
           turnId,
           text: '\n\n```html\n<!doctype html>\n<html><body><h1 style="color:#2563eb">Mock card</h1></body></html>\n```\n',
+        });
+      }
+      // "[long-idle]" leaves a long chat whose prompt cache has expired, and "[long-away]" one whose cache is about
+      // to; "/compact" then shrinks it.
+      const away = own.includes("[long-away]");
+      const context = away || own.includes("[long-idle]") ? 240_000 : own.trim() === "/compact" ? 18_000 : undefined;
+      if (context !== undefined) {
+        this.emit({
+          type: "usage",
+          threadId: input.threadId,
+          turnId,
+          usage: {
+            contextTokens: context,
+            contextWindow: 1_000_000,
+            promptCacheExpiresAt: Date.now() + (away ? 185_000 : -1_000),
+          },
         });
       }
       if (input.text.includes("[usage]")) {

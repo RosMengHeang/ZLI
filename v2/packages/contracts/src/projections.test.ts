@@ -223,6 +223,12 @@ describe("recordTurnStatus", () => {
     ]);
     expect(RuntimeProjection.shape.turns.safeParse(turns).success).toBe(true);
   });
+
+  it("keeps that a turn was stopped or failed when the chat is ready again", () => {
+    const open: ThreadTurnProjection[] = [{ threadId: busy, turnId: "t1", startedAt: "2026-01-01T00:00:00.000Z" }];
+    const change = { threadId: busy, status: "idle" as const, providerTurnId: "t1", cutShort: "stopped" as const };
+    expect(recordTurnStatus(open, change, "2026-01-01T00:00:01.000Z")).toMatchObject([{ status: "stopped" }]);
+  });
 });
 
 describe("finishTurnActivities", () => {

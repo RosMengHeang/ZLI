@@ -67,8 +67,22 @@ describe("usage totals", () => {
   });
 
   it("finds the latest context report", () => {
-    expect(latestContext(records)).toEqual({ tokens: 9_300, window: 272_000, turn: { input: 9_000, output: 300 } });
+    expect(latestContext(records)).toEqual({
+      tokens: 9_300,
+      window: 272_000,
+      turn: { input: 9_000, output: 300 },
+      reportedAt: Date.parse("2026-09-22T10:00:00.000Z"),
+    });
     expect(latestContext(records.slice(0, 2))).toBeUndefined();
+  });
+
+  it("skips a context of 0, and reports from before a compaction", () => {
+    const good = record("a", "claude-code", "2026-09-22T10:00:00.000Z", { contextTokens: 90_000 });
+    const zero = record("a", "claude-code", "2026-09-22T11:00:00.000Z", { contextTokens: 0 });
+    expect(latestContext([good, zero])?.tokens).toBe(90_000);
+    expect(latestContext([zero])).toBeUndefined();
+    expect(latestContext([good, zero], Date.parse("2026-09-22T10:30:00.000Z"))).toBeUndefined();
+    expect(latestContext([good], Date.parse("2026-09-22T09:00:00.000Z"))?.tokens).toBe(90_000);
   });
 
   it("flags a large turn that mostly missed the cache, but never the thread's first turn", () => {

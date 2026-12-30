@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   BrowserControlError,
@@ -167,6 +167,32 @@ describe("createBrowserControlActions", () => {
     expect(tabs).toHaveLength(1);
     await dispatch("open", { url: "http://localhost:3000/new", cwd: "C:\\work\\repo", newTab: true });
     expect(tabs).toHaveLength(2);
+  });
+
+  it("shows the tab before its page has loaded, and still shows it when the page cannot load", async () => {
+    const { dispatch, reveals, manager } = setup();
+    let finish: (() => void) | undefined;
+    const navigate = manager.navigate;
+    manager.navigate = async (input: never) => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return navigate(input);
+    };
+    const opening = dispatch("open", { url: "localhost:3000", cwd: "C:\\work\\repo" });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect(reveals).toHaveLength(1);
+    finish?.();
+    await opening;
+    expect(reveals).toHaveLength(1);
+
+    manager.navigate = async () => {
+      throw new Error("The page could not be reached.");
+    };
+    await expect(dispatch("open", { url: "localhost:3001", cwd: "C:\\work\\repo", newTab: true })).rejects.toThrow(
+      "could not be reached",
+    );
+    expect(reveals).toHaveLength(2);
   });
 
   it("targets the tab the agent used last and reports when a worktree has none", async () => {

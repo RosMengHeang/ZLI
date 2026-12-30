@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
 
-import { MobileAccessStatus, type RuntimeProjection, type ScratchAnswer } from "@zli-v2/contracts";
+import { MobileAccessStatus, type MobileProposal, type RuntimeProjection, type ScratchAnswer } from "@zli-v2/contracts";
 import { fromBase64Url, type RelayRoute, toBase64Url } from "@zli-v2/remote-protocol";
-import { type BrowserWindow, dialog, ipcMain, nativeImage, safeStorage } from "electron";
+import { type BrowserWindow, ipcMain, nativeImage, safeStorage } from "electron";
 import { WebSocket } from "ws";
 
 import { type BrowserHostBackend, BrowserStreamHost } from "./BrowserStreamHost.js";
 import { lanAddresses } from "./lanAddresses.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
-import { DEFAULT_MOBILE_PORT, MobileGateway, type UpstreamTarget } from "./MobileGateway.js";
+import { DEFAULT_MOBILE_PORT, MobileGateway, type PhoneProposals, type UpstreamTarget } from "./MobileGateway.js";
 import { PairingApprovals } from "./PairingApprovals.js";
 import { PairingWindow } from "./PairingWindow.js";
 import type { PhoneDeviceHost } from "./PhoneDevices.js";
@@ -78,12 +78,14 @@ export async function registerMobileAccess(options: {
   browser?: () => BrowserHostBackend | undefined;
   /** The project for chats without a project, added when it is missing. */
   scratch?: () => Promise<ScratchAnswer>;
+  /** What agents ask to run, answered from the phone. Undefined until the Mobile panel's service is up. */
+  proposals: () => PhoneProposals | undefined;
   /** Where documents sent from phones are kept. */
   filesFolder?: string;
   /** The other machines the desktop is connected to. */
   machines?: PhoneMachineSource | undefined;
   log?: (level: "info" | "warn" | "error", message: string, detail?: Record<string, unknown>) => void;
-}): Promise<{ stop(): Promise<void> }> {
+}): Promise<{ stop(): Promise<void>; proposalsChanged(proposals: readonly MobileProposal[]): void }> {
   const { window, filesFolder } = options;
   const store = new MobileAccessStore(options.settingsPath, keychainCodec, random);
   await store.load();
@@ -196,7 +198,6 @@ export async function registerMobileAccess(options: {
   const approvals = new PairingApprovals({ random, onChange: () => publish() });
 
   const phoneMachines = options.machines ? new PhoneMachines(options.machines, () => store.otherMachines) : undefined;
-  const trustedPhones = new Set<string>();
   const browserHost = options.browser ? new BrowserStreamHost(options.browser) : undefined;
   const gateway: MobileGateway = new MobileGateway({
     devices: () => {
@@ -204,23 +205,6 @@ export async function registerMobileAccess(options: {
       if (!devices) return;
       return {
         ...devices,
-        approve: async (name, phoneId) => {
-          if (trustedPhones.has(phoneId)) return true;
-          const result = await dialog.showMessageBox(window, {
-            type: "question",
-            buttons: ["Cancel", "Allow"],
-            defaultId: 0,
-            cancelId: 0,
-            checkboxLabel: "Remember until ZLI quits or phone access is turned off",
-            checkboxChecked: false,
-            message: `Allow ${name} to control virtual devices?`,
-            detail:
-              "This phone can view, start, stop and control Android emulators and iOS simulators until it closes Devices or disconnects.",
-          });
-          if (result.response !== 1 || !store.enabled || !store.device(phoneId)) return false;
-          if (result.checkboxChecked) trustedPhones.add(phoneId);
-          return true;
-        },
         jpeg: (png) => nativeImage.createFromBuffer(png).toJPEG(75).toString("base64"),
       };
     },
@@ -232,6 +216,7 @@ export async function registerMobileAccess(options: {
     projection: options.projection,
     switches,
     runs,
+    proposals: options.proposals,
     ...(options.scratch ? { scratch: options.scratch } : {}),
     ...(filesFolder ? { saveFile: (name: string, data: Buffer) => savePhoneFile(filesFolder, name, data) } : {}),
     ...(phoneMachines ? { machines: phoneMachines } : {}),
@@ -294,7 +279,6 @@ export async function registerMobileAccess(options: {
   };
 
   const stop = async () => {
-    trustedPhones.clear();
     pairing.close();
     approvals.deny();
     if (expiryTimer) clearTimeout(expiryTimer);
@@ -387,5 +371,11 @@ export async function registerMobileAccess(options: {
     return status();
   });
 
-  return { stop };
+  return {
+    stop,
+    proposalsChanged(proposals) {
+      gateway.publishProposals();
+      push.updateProposals(proposals);
+    },
+  };
 }

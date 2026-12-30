@@ -1,4 +1,10 @@
-import { buddyChatRule, type MachineChat, type RuntimeProjection, type ThreadProjection } from "@zli-v2/contracts";
+import {
+  buddyChatRule,
+  type MachineChat,
+  type RuntimeProjection,
+  type ThreadProjection,
+  withoutRoutes,
+} from "@zli-v2/contracts";
 
 import { conversationThreads } from "./chatSwitch.js";
 import { isCompactionRequest } from "./chatView.js";
@@ -79,7 +85,7 @@ function firstMessages(messages: NonNullable<RuntimeProjection["messages"]>): Ma
   const first = new Map<string, string>();
   for (const message of messages) {
     if (message.role !== "user" || first.has(message.threadId)) continue;
-    const line = message.text.trimStart().split(/\r?\n/u, 1)[0]?.trim() ?? "";
+    const line = withoutRoutes(message.text.trimStart().split(/\r?\n/u, 1)[0]?.trim() ?? "");
     if (!line || line.startsWith("<zli-context")) continue;
     first.set(message.threadId, line.length > TITLE_CHARS ? `${line.slice(0, TITLE_CHARS - 1)}…` : line);
   }

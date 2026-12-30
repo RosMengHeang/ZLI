@@ -3,6 +3,7 @@ import {
   type Account,
   buddyChatRule,
   buddyWorkRule,
+  compactedChats,
   isBuddyHome,
   isWorktreeSetupBlocking,
   type ListedProviderKind,
@@ -52,6 +53,7 @@ import { forkWorktree } from "../chat/checkpointClient.js";
 import { addCodeReference } from "../chat/codeReferences.js";
 import type { DraftChange, DraftMessage } from "../chat/DraftChat.js";
 import { guestBranchName, guestDiscardCommand, guestPermission } from "../chat/guestWork.js";
+import { useIdleCompactPlan } from "../chat/idleCompact.js";
 import { textBase64 } from "../chat/pastedText.js";
 import { requestSideQuestion } from "../chat/SideChat.js";
 import { type ScratchPlace, ScratchPlaceContext } from "../chat/scratchPlace.js";
@@ -300,6 +302,7 @@ function WorkspaceApp() {
   const framedMachineId = framed?.visible ? framed.machineId : undefined;
   const [workbench, updateWorkbench] = useWorkbenchState();
   const settings = useAppSettings();
+  useIdleCompactPlan();
   const { state: accountsState, accounts } = useAccounts();
   const loadedAccounts = accountsState.status === "ready" ? accounts : undefined;
   // Agents switched off in Settings > Providers are never a new chat's default. Read when called, so a callback
@@ -380,7 +383,8 @@ function WorkspaceApp() {
   const [compareGroupId, setCompareGroupId] = useState<string>();
   const [keepRequest, setKeepRequest] = useState<{ group: RunGroup; session: AgentSession; parts?: KeepParts }>();
   const [version, setVersion] = useState<string>();
-  const [browserReveal, setBrowserReveal] = useState<BrowserReveal>();
+  /** The page an agent opened last in each worktree, until the Browser panel has shown it. */
+  const [browserReveals, setBrowserReveals] = useState<Readonly<Record<string, BrowserReveal>>>({});
   const [browserOpen, setBrowserOpen] = useState<BrowserOpenRequest>();
   const [mobileReveal, setMobileReveal] = useState<MobileReveal>();
   /** Set by the palette, so the Mobile pane pops its selected device out once it has the device list. */
@@ -548,10 +552,11 @@ function WorkspaceApp() {
     () => buddyChatRule({ buddies: projection?.buddies, tasks: projection?.tasks }),
     [projection?.buddies, projection?.tasks],
   );
+  const compacted = useMemo(() => compactedChats(projection?.messages), [projection?.messages]);
   const sessions = useMemo(
     () =>
       projection
-        ? deriveSessions(projection, workbench.pending, workbench.chats).filter(
+        ? deriveSessions(projection, workbench.pending, workbench.chats, compacted).filter(
             (session) =>
               !sideChatIds.has(session.sessionId) &&
               // A side chat the person opened on their phone.
@@ -559,7 +564,7 @@ function WorkspaceApp() {
               !(session.thread && isBuddyChat(session.thread)),
           )
         : [],
-    [projection, workbench.pending, workbench.chats, sideChatIds, isBuddyChat],
+    [projection, workbench.pending, workbench.chats, sideChatIds, isBuddyChat, compacted],
   );
   /** Asks one tile to open its New chat menu, so the person picks blank or recent context each time. */
   const readyWorktreeIds = useMemo(() => {
@@ -890,6 +895,21 @@ function WorkspaceApp() {
   );
   const contextWorktreeRef = useRef(contextWorktree);
   contextWorktreeRef.current = contextWorktree;
+  // Each chat keeps its own right panel: its tabs, the one showing, and the one used last. A chat that opened
+  // nothing shows no panel, so a pull request opened beside one chat never sits empty beside another.
+  const chatPanels = useRef(new Map<string, { tabs: SidePane[]; pane: SidePane | undefined; last?: SidePane }>());
+  /** Leaves a panel open beside a worktree's chats, for when the person goes to one of them. */
+  const openPanelLater = useCallback((worktreeId: string, pane: SidePane) => {
+    for (const session of sessionsRef.current) {
+      if (session.worktreeId !== worktreeId) continue;
+      const tabs = chatPanels.current.get(session.sessionId)?.tabs ?? [];
+      chatPanels.current.set(session.sessionId, {
+        tabs: tabs.includes(pane) ? tabs : [...tabs, pane],
+        pane,
+        last: pane,
+      });
+    }
+  }, []);
   useEffect(() => {
     if (!bridge) return;
     let key = 0;
@@ -897,25 +917,52 @@ function WorkspaceApp() {
       // A buddy's browser is its own: it shows on the buddy's screen, never in this panel.
       if (projectionRef.current?.buddies?.some((buddy) => buddy.home?.worktreeId === worktreeId)) return;
       key += 1;
-      // An agent in another worktree never pulls the person away from the chat they are in: the reveal
-      // waits in BrowserPane until that worktree is on screen.
-      setBrowserReveal({ browserTabId, worktreeId, key });
+      const revealed = { browserTabId, worktreeId, key };
+      setBrowserReveals((current) => ({ ...current, [worktreeId]: revealed }));
+      // An agent in another worktree never pulls the person away from the chat they are in: its panel opens
+      // when they go to that chat.
       if (contextWorktreeRef.current?.worktreeId === worktreeId) setSidePane("browser");
+      else openPanelLater(worktreeId, "browser");
     });
-  }, [bridge, setSidePane]);
+  }, [bridge, openPanelLater, setSidePane]);
+  const forgetBrowserReveal = useCallback(
+    (shown: BrowserReveal) =>
+      setBrowserReveals((current) => {
+        if (current[shown.worktreeId]?.key !== shown.key) return current;
+        const { [shown.worktreeId]: _, ...rest } = current;
+        return rest;
+      }),
+    [],
+  );
   const mobileAvailable = Boolean(bridge?.mobile);
   const mobilePopOutAvailable = Boolean(bridge?.mobile?.popOut);
+  const mobileRevealKey = useRef(0);
+  /** Devices agents opened for chats out of view, shown once the person goes there. */
+  const waitingDevices = useRef(new Map<string, string>());
+  const revealDevice = useCallback((deviceId: string) => {
+    mobileRevealKey.current += 1;
+    setMobileReveal({ deviceId, key: mobileRevealKey.current });
+  }, []);
   useEffect(() => {
     if (!bridge?.mobile) return;
-    let key = 0;
     return bridge.mobile.onReveal(({ deviceId, worktreeId }) => {
       // The Mobile panel shows one device for every chat, so an agent out of view must not take it over.
-      if (worktreeId && contextWorktreeRef.current?.worktreeId !== worktreeId) return;
-      key += 1;
-      setMobileReveal({ deviceId, key });
+      if (worktreeId && contextWorktreeRef.current?.worktreeId !== worktreeId) {
+        waitingDevices.current.set(worktreeId, deviceId);
+        openPanelLater(worktreeId, "mobile");
+        return;
+      }
+      revealDevice(deviceId);
       setSidePane("mobile");
     });
-  }, [bridge, setSidePane]);
+  }, [bridge, openPanelLater, revealDevice, setSidePane]);
+  const contextWorktreeId = contextWorktree?.worktreeId;
+  useEffect(() => {
+    const waiting = contextWorktreeId && waitingDevices.current.get(contextWorktreeId);
+    if (!waiting) return;
+    waitingDevices.current.delete(contextWorktreeId);
+    revealDevice(waiting);
+  }, [contextWorktreeId, revealDevice]);
 
   const contextDevServers = useMemo(
     () => worktreeDevServers(projection?.devServers, contextWorktree?.worktreeId),
@@ -988,9 +1035,6 @@ function WorkspaceApp() {
     lastPane.current = sidePane;
     setPanelTabs((tabs) => (tabs.includes(sidePane) ? tabs : [...tabs, sidePane]));
   }, [sidePane]);
-  // Each chat keeps its own right panel: its tabs, the one showing, and the one used last. A chat that opened
-  // nothing shows no panel, so a pull request opened beside one chat never sits empty beside another.
-  const chatPanels = useRef(new Map<string, { tabs: SidePane[]; pane: SidePane | undefined; last?: SidePane }>());
   const panelOwner = useRef(workbench.activeSessionId ?? "");
   const shownPanel = useRef<{ tabs: SidePane[]; pane: SidePane | undefined }>({ tabs: [], pane: undefined });
   useLayoutEffect(() => {
@@ -1094,7 +1138,6 @@ function WorkspaceApp() {
   };
   // The right panel's picker: every panel with one key, and a live line for what is going on in it for this
   // worktree. The terminal opens at the bottom and leaves the panel as it is.
-  const contextWorktreeId = contextWorktree?.worktreeId;
   const contextPullRequest = contextWorktreeId ? pullRequests.get(contextWorktreeId)?.status : undefined;
   const panelTerminalIds = usePanelTerminals();
   const launcherItems = buildLauncherItems(
@@ -4373,7 +4416,8 @@ function WorkspaceApp() {
                     // A native browser page would show over the open machine too.
                     overlayOpen={overlayOpen || framedMachineId !== undefined}
                     panelMenuOpen={panelMenuOpen}
-                    browserReveal={browserReveal}
+                    browserReveal={contextWorktree && browserReveals[contextWorktree.worktreeId]}
+                    onBrowserRevealed={forgetBrowserReveal}
                     browserOpen={browserOpen}
                     showAgent={showAgent}
                     showSent={showSent}

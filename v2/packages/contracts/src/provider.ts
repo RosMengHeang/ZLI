@@ -187,6 +187,8 @@ export const ThreadProjection = z.object({
   activeTurnId: TurnId.optional(),
   capabilities: ProviderCapabilities,
   errorMessage: z.string().min(1).optional(),
+  /** The latest thing sent was a request to compact, known from the moment it is sent, before its message shows. */
+  compactSent: z.literal(true).optional(),
   /**
    * When it failed, or its agent died in the middle of a turn. Gone once it runs again. Unlike updatedAt, a rename
    * does not move it.
@@ -457,6 +459,9 @@ export const ThreadTurnProjection = z.object({
   completedAt: z.string().datetime({ offset: true }).optional(),
   status: z.enum(["completed", "failed", "stopped"]).optional(),
 });
+/** How a turn ended when it did not run to its end but left the chat ready for the next message. */
+export const TurnCutShort = z.enum(["failed", "stopped"]);
+export type TurnCutShort = z.infer<typeof TurnCutShort>;
 export type ThreadTurnProjection = z.infer<typeof ThreadTurnProjection>;
 
 /** One turn's usage. Kept after its session is deleted, so spend history stays complete. */

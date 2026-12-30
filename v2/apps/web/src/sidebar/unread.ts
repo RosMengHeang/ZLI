@@ -4,14 +4,15 @@ import type { AgentSession, SessionStatus } from "../sessions/sessions.js";
 
 const STORAGE_KEY = "zli.sidebar.unread";
 
-type Seen = Pick<AgentSession, "sessionId" | "status">;
+type Seen = Pick<AgentSession, "sessionId" | "status" | "compacted">;
 
 const busy = new Set<SessionStatus>(["working", "waiting"]);
 const starting = new Set<SessionStatus>(["preparing", "starting"]);
 
 /**
  * Sessions whose agent finished, or failed, while the person was looking at something else. A session
- * joins when its turn ends away from view and leaves when it is opened, deleted, or set to work again.
+ * joins when its turn ends away from view and leaves when it is opened, deleted, or set to work again. Compacting
+ * neither adds a mark nor clears one: the reply before it is still the news.
  */
 export function nextUnread(
   unread: ReadonlySet<string>,
@@ -23,9 +24,12 @@ export function nextUnread(
   for (const session of sessions) {
     const before = previous.get(session.sessionId);
     const finished =
-      before !== undefined && busy.has(before) && (session.status === "ready" || session.status === "failed");
+      !session.compacted &&
+      before !== undefined &&
+      busy.has(before) &&
+      (session.status === "ready" || session.status === "failed");
     const failedToStart = before !== undefined && starting.has(before) && session.status === "failed";
-    const still = unread.has(session.sessionId) && !busy.has(session.status);
+    const still = unread.has(session.sessionId) && (session.compacted || !busy.has(session.status));
     if (session.sessionId !== activeSessionId && (finished || failedToStart || still)) next.add(session.sessionId);
   }
   if (next.size === unread.size && [...next].every((id) => unread.has(id))) return unread;

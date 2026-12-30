@@ -1,3 +1,4 @@
+import type { BrowserInputEvent } from "@zli-v2/remote-protocol";
 import type { CdpActivity } from "./CdpSession.js";
 import {
   CANCEL_DESIGN_PICKER_SCRIPT,
@@ -168,9 +169,11 @@ export type BrowserEmulation = {
   readonly userAgent?: string;
 };
 
+export type BrowserPointerEvent = Exclude<BrowserInputEvent, { kind: "text" | "keyDown" | "keyUp" }>;
+
 export type BrowserAutomationOptions = {
   /** Runs before trusted input; hidden Chromium widgets drop mouse events until they are woken. */
-  readonly prepareInput?: () => Promise<void>;
+  readonly prepareInput?: (again?: boolean) => Promise<void>;
   /** Used when CDP capture stalls, which happens while the window is minimized or occluded. */
   readonly captureFallback?: (format: "png" | "jpeg") => Promise<string | undefined>;
 };
@@ -376,6 +379,29 @@ export class BrowserAutomation {
       code: key.code,
       windowsVirtualKeyCode: key.keyCode,
     });
+  }
+
+  /** One pointer step or scroll from a phone, at a point of the page's own layout. */
+  async pointer(event: BrowserPointerEvent): Promise<void> {
+    await this.start();
+    await this.#prepareInput();
+    const at = { x: event.x * this.#inputScale, y: event.y * this.#inputScale };
+    if (event.kind === "wheel") {
+      const { deltaX, deltaY } = event;
+      await this.#input("Input.dispatchMouseEvent", { type: "mouseWheel", ...at, deltaX, deltaY });
+      return;
+    }
+    const type =
+      event.kind === "mouseDown" ? "mousePressed" : event.kind === "mouseUp" ? "mouseReleased" : "mouseMoved";
+    const { button, clickCount } = event;
+    await this.#input("Input.dispatchMouseEvent", { type, ...at, button, clickCount });
+  }
+
+  /** Types text into whatever the page has focused. */
+  async insertText(text: string): Promise<void> {
+    await this.start();
+    await this.#prepareInput();
+    await this.#input("Input.insertText", { text });
   }
 
   async waitForNetworkIdle(options: { idleMs?: number; timeoutMs?: number } = {}): Promise<{ idle: boolean }> {
@@ -600,6 +626,12 @@ export class BrowserAutomation {
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     if (this.#waitTimeout) clearTimeout(this.#waitTimeout);
     this.#finishIdle({ idle: false });
+  }
+
+  /** Makes the page draw although nobody sees it on the desktop, as it does for input. */
+  async draw(): Promise<void> {
+    await this.start();
+    await this.#options.prepareInput?.(true);
   }
 
   async #prepareInput(): Promise<void> {

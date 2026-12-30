@@ -5,7 +5,7 @@ import { Animated, Easing, Platform, StyleSheet, Text, View } from "react-native
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
-import { useMachines, useQuietProjection } from "../LinkContext.js";
+import { useMachines, useProposals, useQuietProjection } from "../LinkContext.js";
 import { buddyRows } from "../lib/buddies.js";
 import { machinesWaiting } from "../lib/homeList.js";
 import { glassTabBar } from "../lib/prefs.js";
@@ -125,10 +125,15 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
   const insets = useSafeAreaInsets();
   const projection = useQuietProjection();
   const machines = useMachines();
+  const proposals = useProposals();
   const dark = palette.scheme === "dark";
   // Counts of things waiting on the person, the only reason a tab carries a number.
   const badges: Partial<Record<TabName, number>> = {
-    home: pendingRequests(projection).length + limitedAgents(projection).length + machinesWaiting(machines),
+    home:
+      pendingRequests(projection).length +
+      limitedAgents(projection).length +
+      machinesWaiting(machines) +
+      proposals.length,
     buddies: buddyRows(projection).filter((row) => row.status.tone === "amber").length,
   };
   // The picked tab sits in a rounded capsule: a pane of glass on the glass bar, the raised fill on the strip. On

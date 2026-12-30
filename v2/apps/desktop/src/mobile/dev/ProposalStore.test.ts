@@ -132,6 +132,14 @@ describe("proposal store", () => {
     expect(retried).not.toHaveProperty("error");
   });
 
+  it("does not dismiss a proposal that is already starting", async () => {
+    const host = createTestDevHost();
+    const { proposalId } = host.proposals.create(command(["install"]));
+    const running = host.proposals.accept(proposalId);
+    expect(() => host.proposals.dismiss(proposalId)).toThrow(/already starting/u);
+    expect((await running).state).toBe("started");
+  });
+
   it("refuses to run or dismiss what is not there, and sends the full list on every change", async () => {
     const host = createTestDevHost();
     await expect(host.proposals.accept("00000000-0000-4000-8000-0000000000ff")).rejects.toMatchObject({ status: 404 });

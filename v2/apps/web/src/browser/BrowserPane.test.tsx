@@ -470,6 +470,34 @@ describe("BrowserPane", () => {
     expect(container.querySelector<HTMLInputElement>('input[aria-label="Browser URL"]')?.value).toBe(otherTab.url);
   });
 
+  it("offers Stop while a page loads, and only the history the tab has", async () => {
+    const fake = createBridge({ ...baseTab, status: "loading", canGoBack: false, canGoForward: true });
+    fake.bridge.browser.stop = vi.fn(async () => undefined);
+    const { container } = await renderPane(fake.bridge, false);
+    const control = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(control("Back")?.disabled).toBe(true);
+    expect(control("Forward")?.disabled).toBe(false);
+    expect(control("Reload")).toBeNull();
+    expect(container.querySelector(".chrome-load")).not.toBeNull();
+    await act(async () => control("Stop loading")?.click());
+    expect(fake.bridge.browser.stop).toHaveBeenCalledWith(baseTab.browserTabId);
+
+    await act(async () => fake.publish({ ...baseTab, canGoBack: true, canGoForward: false }));
+    expect(control("Back")?.disabled).toBe(false);
+    expect(control("Reload")).not.toBeNull();
+    expect(container.querySelector(".chrome-load")).toBeNull();
+  });
+
+  it("offers to try again when the page could not load", async () => {
+    const fake = createBridge({ ...baseTab, status: "crashed", loadError: "Could not load the page." });
+    const navigate = vi.fn(async () => baseTab);
+    fake.bridge.browser.navigate = navigate;
+    const { container } = await renderPane(fake.bridge, false);
+    const retry = [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Try again");
+    await act(async () => retry?.click());
+    expect(navigate).toHaveBeenCalledWith(baseTab.browserTabId, baseTab.url);
+  });
+
   it("hides Annotate without the desktop design mode bridge", async () => {
     const fake = createBridge(baseTab);
     const { container } = await renderPane(fake.bridge, false);

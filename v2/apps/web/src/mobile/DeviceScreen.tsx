@@ -36,6 +36,9 @@ const CLIENT_STILL_MS = 1_000;
 /** Wheel events this close together scroll as one swipe. */
 const WHEEL_BURST_MS = 120;
 const WHEEL_STEP_MS = 16;
+/** What a browser reports for one notch of a mouse wheel, in pixels. */
+const WHEEL_NOTCH_PX = 100;
+const MAX_NOTCHES = 16;
 /** The finger rests at the end of a wheel swipe before lifting, so Android scrolls by the distance and does not fling. */
 const WHEEL_SETTLE_MS = 60;
 /** Screenshot mode swipes with adb, which takes the time between press and release as the swipe's duration. */
@@ -93,6 +96,9 @@ export function DeviceScreen({
   /** Where a drag started and where the pointer is now, drawn while the screen shows screenshots. */
   const [trail, setTrail] = useState<{ from: Point; to: Point }>();
   const wheelRef = useRef<{ delta: Point; point: Point; size: Size; timer: number } | undefined>(undefined);
+  const scrollRef = useRef<{ dx: number; dy: number; point: Point; timer: number } | undefined>(undefined);
+  /** The newest video frame that arrived before there was a canvas to draw it on. */
+  const heldFrameRef = useRef<VideoFrame | undefined>(undefined);
   const swipesRef = useRef<Promise<void>>(Promise.resolve());
   const pasteFallbackRef = useRef<number | undefined>(undefined);
   const unmountedRef = useRef(false);
@@ -103,6 +109,8 @@ export function DeviceScreen({
       unmountedRef.current = true;
       if (wheelRef.current) window.clearTimeout(wheelRef.current.timer);
       wheelRef.current = undefined;
+      if (scrollRef.current) window.clearTimeout(scrollRef.current.timer);
+      scrollRef.current = undefined;
       window.clearTimeout(pasteFallbackRef.current);
     };
   }, []);
@@ -141,16 +149,20 @@ export function DeviceScreen({
     };
 
     const drawFrame = (videoFrame: VideoFrame) => {
-      const canvas = canvasRef.current;
-      if (!disposed && canvas) {
-        if (canvas.width !== videoFrame.displayWidth || canvas.height !== videoFrame.displayHeight) {
-          canvas.width = videoFrame.displayWidth;
-          canvas.height = videoFrame.displayHeight;
-          setFrame({ width: videoFrame.displayWidth, height: videoFrame.displayHeight });
-        }
-        canvas.getContext("2d")?.drawImage(videoFrame, 0, 0);
+      if (disposed) {
+        videoFrame.close();
+        return;
       }
-      videoFrame.close();
+      const { displayWidth: width, displayHeight: height } = videoFrame;
+      setFrame((current) => (current?.width === width && current.height === height ? current : { width, height }));
+      const canvas = canvasRef.current;
+      if (canvas) {
+        paintFrame(canvas, videoFrame);
+        return;
+      }
+      // A device whose screen is still sends no other frame soon, so this one waits for the canvas.
+      heldFrameRef.current?.close();
+      heldFrameRef.current = videoFrame;
     };
 
     const configure = (codec: string) => {
@@ -214,6 +226,8 @@ export function DeviceScreen({
       unsubscribe();
       if (clientStills !== undefined) window.clearInterval(clientStills);
       decoder?.close();
+      heldFrameRef.current?.close();
+      heldFrameRef.current = undefined;
       void mobile.stopStream(deviceId).catch(() => undefined);
     };
   }, [mobile, deviceId, attempt]);
@@ -318,6 +332,29 @@ export function DeviceScreen({
       }
     });
   };
+  /** Android takes wheel notches as they come while scrcpy carries input. Everything else gets a swipe. */
+  const scrollsLive = info?.mode === "video" && device.platform === "android";
+  /** Sends the first notch at once, then what gathered since, once per step. */
+  const scrollLive = (notches: Point, point: Point) => {
+    const waiting = scrollRef.current;
+    if (waiting) {
+      waiting.dx += notches.x;
+      waiting.dy += notches.y;
+      waiting.point = point;
+      return;
+    }
+    const clamp = (value: number) => Math.max(-MAX_NOTCHES, Math.min(MAX_NOTCHES, value));
+    const flush = (dx: number, dy: number, at: Point) => {
+      send({ deviceId, type: "scroll", ...at, dx: clamp(dx), dy: clamp(dy) });
+      const timer = window.setTimeout(() => {
+        const gathered = scrollRef.current;
+        scrollRef.current = undefined;
+        if (gathered && (gathered.dx !== 0 || gathered.dy !== 0)) flush(gathered.dx, gathered.dy, gathered.point);
+      }, WHEEL_STEP_MS);
+      scrollRef.current = { dx: 0, dy: 0, point: at, timer };
+    };
+    flush(notches.x, notches.y, point);
+  };
   const onWheelRef = useRef<(event: WheelEvent) => void>(() => undefined);
   onWheelRef.current = (event: WheelEvent) => {
     event.preventDefault();
@@ -328,6 +365,11 @@ export function DeviceScreen({
     if (pointerDownRef.current || !inputSize || !(event.currentTarget instanceof HTMLElement)) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const pixels = wheelPixels(event, rect);
+    if (scrollsLive) {
+      const at = pointFor({ x: event.clientX, y: event.clientY }, rect);
+      if (at) scrollLive({ x: pixels.x / WHEEL_NOTCH_PX, y: pixels.y / WHEEL_NOTCH_PX }, at);
+      return;
+    }
     const delta = { x: (pixels.x * inputSize.width) / rect.width, y: (pixels.y * inputSize.height) / rect.height };
     const burst = wheelRef.current;
     if (burst) {
@@ -354,6 +396,10 @@ export function DeviceScreen({
   const canvasNode = useCallback((node: HTMLCanvasElement | null) => {
     canvasRef.current = node;
     setScreen(node);
+    const held = heldFrameRef.current;
+    if (!node || !held) return;
+    heldFrameRef.current = undefined;
+    paintFrame(node, held);
   }, []);
   const pressSideButton = (button: SideButtonName) => {
     if (inputBlocked) {
@@ -496,6 +542,17 @@ export function DeviceScreen({
       {modeReason ? <p className="mobile-note">{modeReason}</p> : null}
     </div>
   );
+}
+
+/** Draws a decoded frame, sizing the canvas to it, and frees it. */
+function paintFrame(canvas: HTMLCanvasElement, videoFrame: VideoFrame) {
+  // Setting a canvas's size clears it, so it only happens when the size changed.
+  if (canvas.width !== videoFrame.displayWidth || canvas.height !== videoFrame.displayHeight) {
+    canvas.width = videoFrame.displayWidth;
+    canvas.height = videoFrame.displayHeight;
+  }
+  canvas.getContext("2d")?.drawImage(videoFrame, 0, 0);
+  videoFrame.close();
 }
 
 /**
