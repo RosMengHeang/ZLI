@@ -114,7 +114,8 @@ test("a skill and a link read as an icon and a name in the message, and undo and
     expect(drift.x).toBeLessThan(1);
     expect(drift.y).toBeLessThan(2);
 
-    // Ctrl+click on a link opens it. The app's own opener is swapped out so no real browser starts.
+    // Ctrl+click on a link opens it, Cmd+click on macOS, where Ctrl+click is a right click.
+    // The app's own opener is swapped out so no real browser starts.
     await fixture.app.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler("zli:app:open-external");
       ipcMain.handle("zli:app:open-external", (_event, input) => {
@@ -123,9 +124,9 @@ test("a skill and a link read as an icon and a name in the message, and undo and
     });
     const link = await drawn.first().boundingBox();
     if (!link) throw new Error("The link is not drawn.");
-    await page.keyboard.down("Control");
+    await page.keyboard.down("ControlOrMeta");
     await page.mouse.click(link.x + 40, link.y + link.height / 2);
-    await page.keyboard.up("Control");
+    await page.keyboard.up("ControlOrMeta");
     await expect
       .poll(() => fixture?.app.evaluate(() => (globalThis as { opened?: string }).opened))
       .toBe("http://localhost:3000/a");
