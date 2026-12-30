@@ -21,14 +21,23 @@ import {
   ThreadId,
   WorktreeId,
 } from "@zli-v2/contracts";
-import { fromBase64Url, toBase64Url } from "@zli-v2/remote-protocol";
+import {
+  askCommit,
+  fromBase64Url,
+  generateKeyPair,
+  PEER_ASK_ID,
+  PEER_ASK_SECRET,
+  type SecureChannel,
+  startClientHandshake,
+  toBase64Url,
+} from "@zli-v2/remote-protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 
 import type { SecretCodec } from "../../remote/MobileAccessStore.js";
 import { MachineStore } from "../MachineStore.js";
 import { MachineSwitcher } from "../MachineSwitcher.js";
-import { PeerClientManager } from "./PeerClientManager.js";
+import { PeerClientManager, type PeerJoinState } from "./PeerClientManager.js";
 import { PeerHostManager } from "./PeerHostManager.js";
 import { PeerMachine } from "./PeerMachine.js";
 import { PeerSecretStore } from "./PeerSecretStore.js";
@@ -214,7 +223,11 @@ afterEach(async () => {
   }
 });
 
-async function createClientPeerStack(dir: string, peerName = "Windows Workstation") {
+async function createClientPeerStack(
+  dir: string,
+  peerName = "Windows Workstation",
+  onJoinState: (event: PeerJoinState) => void = () => undefined,
+) {
   const store = new MachineStore(join(dir, "machines.json"));
   const secrets = new PeerSecretStore(join(dir, "peer-client.json"), testCodec, random);
   let switcher!: MachineSwitcher;
@@ -253,6 +266,7 @@ async function createClientPeerStack(dir: string, peerName = "Windows Workstatio
     lanTimeoutMs: 2_500,
     approvalTimeoutMs: 10_000,
     random,
+    onJoinState,
   });
 
   return { store, secrets, switcher, clientManager };
@@ -658,5 +672,125 @@ describe("ZLI-to-ZLI desktop peer sharing", () => {
     });
     expect(termResp.accepted).toBe(true);
     expect(upstream.receivedCommands.some((c) => c.commandId === "00000000-0000-4000-8000-00000000f001")).toBe(true);
+  });
+
+  /** A host that shares itself, and a computer that asks it without an invitation. */
+  async function askStack() {
+    const dir = await mkdtemp(join(tmpdir(), "zli-peer-ask-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const projection = hostProjection();
+    const upstream = await startFakeUpstream(projection);
+    cleanups.push(() => upstream.stop());
+    const makeHost = async (name: string) => {
+      const host = new PeerHostManager({
+        settingsPath: join(dir, `${name}.json`),
+        codec: testCodec,
+        upstream: async () => ({ url: upstream.url, token: upstream.token, environmentId: HOST_ENV }),
+        projection: () => projection,
+        hostName: () => name,
+        hostPlatform: "macos",
+        hosts: () => ["127.0.0.1"],
+        bindHost: "127.0.0.1",
+        preferredPort: 0,
+        nearbyPort: 49_000 + Math.floor(Math.random() * 10_000),
+        random,
+      });
+      cleanups.push(() => host.stop());
+      const { port } = await host.setEnabled(true);
+      const key = (await host.ownKey()) ?? "";
+      return { host, computer: { key, name, platform: "macos" as const, hosts: ["127.0.0.1"], port: port ?? 0 } };
+    };
+    const events: PeerJoinState[] = [];
+    const client = await createClientPeerStack(dir, "Desk", (event) => events.push(event));
+    const code = () => waitFor(() => events.find((event) => event.code)?.code);
+    return { dir, makeHost, events, code, ...client };
+  }
+
+  it("lets a computer on the network in after both people see the same code and agree", async () => {
+    const { makeHost, clientManager, code, switcher } = await askStack();
+    const { host, computer } = await makeHost("Mac mini");
+    const asked = clientManager.ask(computer);
+    const shown = await code();
+    const pending = await waitFor(async () => (await host.status()).pending[0]);
+    expect(pending).toMatchObject({ peerName: "Desk", code: shown });
+    expect(shown).toMatch(/^\d{6}$/u);
+    await host.approve(pending.requestId, { mode: "full" });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // Allowed there, and still nothing here until the person says the codes match.
+    expect(switcher.listConfigs()).toEqual([]);
+    clientManager.answerCode(true);
+    const { machineId } = await asked;
+    expect(switcher.listConfigs()[0]).toMatchObject({ machineId, label: "Mac mini" });
+    expect((await host.status()).peers).toHaveLength(1);
+  });
+
+  it("saves nothing on either side when the codes differ, even after the other side allowed it", async () => {
+    const { makeHost, clientManager, code, switcher } = await askStack();
+    const { host, computer } = await makeHost("Mac mini");
+    const asked = clientManager.ask(computer);
+    const outcome = expect(asked).rejects.toThrow("cancelled");
+    await code();
+    const pending = await waitFor(async () => (await host.status()).pending[0]);
+    await host.approve(pending.requestId, { mode: "full" });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    clientManager.answerCode(false);
+    await outcome;
+    expect(switcher.listConfigs()).toEqual([]);
+    await waitFor(async () => ((await host.status()).peers.length === 0 ? true : undefined));
+  });
+
+  it("takes the request away when the person stops asking", async () => {
+    const { makeHost, clientManager, code } = await askStack();
+    const { host, computer } = await makeHost("Mac mini");
+    const outcome = expect(clientManager.ask(computer)).rejects.toThrow("cancelled");
+    await code();
+    await waitFor(async () => (await host.status()).pending[0]);
+    clientManager.answerCode(false);
+    await outcome;
+    await waitFor(async () => ((await host.status()).pending.length === 0 ? true : undefined));
+  });
+
+  it("shows different codes when someone sits in between", async () => {
+    // The one in between answers as the host to one side and asks as the client on the other.
+    const { dir, makeHost, clientManager, code } = await askStack();
+    const real = await makeHost("Mac mini");
+    const between = await makeHost("Between");
+    const outcome = clientManager.ask(between.computer).catch(() => undefined);
+    const events: PeerJoinState[] = [];
+    const other = await createClientPeerStack(join(dir, "other"), "Desk", (event) => events.push(event));
+    const forwarded = other.clientManager.ask(real.computer).catch(() => undefined);
+    const shownHere = await code();
+    const shownThere = (await waitFor(async () => (await real.host.status()).pending[0])).code;
+    expect(shownThere).not.toBe(shownHere);
+    clientManager.answerCode(false);
+    other.clientManager.answerCode(false);
+    await Promise.all([outcome, forwarded]);
+  });
+
+  it("refuses a nonce that is not the one promised", async () => {
+    const { makeHost } = await askStack();
+    const { host, computer } = await makeHost("Mac mini");
+    const clientStatic = generateKeyPair(random);
+    const handshake = startClientHandshake({
+      serverPublicKey: fromBase64Url(computer.key),
+      clientStatic,
+      target: { mode: "pair", pairingId: PEER_ASK_ID, pairingSecret: PEER_ASK_SECRET },
+      random,
+    });
+    const socket = new WebSocket(`ws://127.0.0.1:${computer.port}/peer`);
+    const closed = new Promise<number>((resolve) => socket.on("close", resolve));
+    let channel: SecureChannel | undefined;
+    socket.on("open", () => socket.send(JSON.stringify(handshake.hello)));
+    socket.on("message", (data: Buffer) => {
+      if (!channel) {
+        channel = handshake.finish(JSON.parse(data.toString("utf8")));
+        const commit = toBase64Url(askCommit(random(32)));
+        socket.send(channel.sealJson({ type: "peer.ask", peerName: "Desk", peerPlatform: "windows", commit }));
+        return;
+      }
+      socket.send(channel.sealJson({ type: "peer.reveal", nonce: toBase64Url(random(32)) }));
+    });
+    expect(await closed).toBe(4000);
+    expect((await host.status()).pending).toEqual([]);
   });
 });

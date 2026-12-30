@@ -11,6 +11,10 @@ export const PEER_PATH = "/peer";
 /** Prefix for one-time ZLI-to-ZLI peer invitation codes. */
 export const PEER_INVITE_PREFIX = "zli-peer:";
 
+/** The pairing id of a computer that asks without an invitation, on the same network only. Its secret is all zeros. */
+export const PEER_ASK_ID = toBase64Url(new Uint8Array(16));
+export const PEER_ASK_SECRET = new Uint8Array(32);
+
 export const RelayRoomId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/u);
 
 export const RelayUrlSchema = z
@@ -99,6 +103,17 @@ export const PeerClientControl = z.discriminatedUnion("type", [
     peerName: DeviceName,
     peerPlatform: PeerHostPlatform,
   }),
+  /** Asks to connect without an invitation. `commit` is the hash of the nonce that `peer.reveal` sends. */
+  z.object({
+    type: z.literal("peer.ask"),
+    peerName: DeviceName,
+    peerPlatform: PeerHostPlatform,
+    commit: Key32,
+  }),
+  z.object({
+    type: z.literal("peer.reveal"),
+    nonce: Key32,
+  }),
   z.object({
     type: z.literal("peer.auth"),
     credential: Key32,
@@ -111,6 +126,11 @@ export type PeerClientControl = z.infer<typeof PeerClientControl>;
 
 /** Encrypted control messages sent from the host ZLI desktop to a connecting peer. */
 export const PeerServerControl = z.discriminatedUnion("type", [
+  /** The host's half of the code both computers show. */
+  z.object({
+    type: z.literal("peer.code"),
+    nonce: Key32,
+  }),
   z.object({
     type: z.literal("peer.pending"),
     message: z.string().min(1).max(300),

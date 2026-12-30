@@ -10,6 +10,7 @@ import type { SecretCodec } from "../../remote/MobileAccessStore.js";
 import type { UpstreamTarget } from "../../remote/MobileGateway.js";
 import { PairingWindow } from "../../remote/PairingWindow.js";
 import { DEFAULT_PEER_PORT, PeerGateway } from "./PeerGateway.js";
+import { type NearbySelf, NearbyResponder } from "./nearby.js";
 import { PeerHostStore } from "./PeerHostStore.js";
 
 export function currentPeerPlatform(platform: NodeJS.Platform = process.platform): PeerHostPlatform {
@@ -36,6 +37,7 @@ export interface PeerHostManagerOptions {
   hosts?: () => string[];
   bindHost?: string;
   preferredPort?: number;
+  nearbyPort?: number;
   random?: RandomBytes;
   now?: () => number;
   log?: (message: string, detail?: Record<string, unknown>) => void;
@@ -55,6 +57,7 @@ export class PeerHostManager {
   readonly #hostName: () => string;
   readonly #hostPlatform: PeerHostPlatform;
   readonly #hosts: () => string[];
+  readonly #responder: NearbyResponder;
   readonly #listeners = new Set<(status: PeerHostStatus) => void>();
 
   #state: PeerHostStatus["state"] = "off";
@@ -85,6 +88,24 @@ export class PeerHostManager {
       ...(options.createUpstreamSocket ? { createUpstreamSocket: options.createUpstreamSocket } : {}),
       ...(options.createRelaySocket ? { createRelaySocket: options.createRelaySocket } : {}),
     });
+    this.#responder = new NearbyResponder(() => this.#self(), {
+      ...(options.bindHost ? { host: options.bindHost } : {}),
+      ...(options.nearbyPort ? { port: options.nearbyPort } : {}),
+      log: (message) => options.log?.(message),
+    });
+  }
+
+  /** What other computers on this network see while sharing is on. */
+  async #self(): Promise<NearbySelf | undefined> {
+    const port = this.#gateway.port();
+    if (this.#state !== "listening" || !port) return undefined;
+    const { publicKey } = await this.#store.keyPair();
+    return { key: toBase64Url(publicKey), name: this.#hostName(), platform: this.#hostPlatform, port };
+  }
+
+  /** This computer's own key, so its own answer is not taken for another computer. */
+  async ownKey(): Promise<string | undefined> {
+    return (await this.#self())?.key;
   }
 
   async init(): Promise<void> {
@@ -269,6 +290,7 @@ export class PeerHostManager {
       await this.#store.setPort(port);
       await this.#store.keyPair();
       this.#state = "listening";
+      await this.#responder.start();
       if (this.#store.relayUrl) {
         await this.#store.relayIdentity();
         await this.#gateway.startRelay(this.#store.relayUrl);
@@ -287,6 +309,7 @@ export class PeerHostManager {
       clearTimeout(this.#expiryTimer);
       this.#expiryTimer = undefined;
     }
+    this.#responder.stop();
     await this.#gateway.stop();
     this.#state = "off";
     this.#errorMessage = undefined;

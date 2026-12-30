@@ -2,9 +2,16 @@ import type { PeerGrant, PeerHostPlatform } from "@zli-v2/contracts";
 
 import { fromBase64Url, type RandomBytes, toBase64Url, utf8Decode, utf8Encode } from "./bytes.js";
 import type { CreateWebSocket, RemoteCloseInfo, RemoteTransport, WebSocketLike } from "./client.js";
-import { type KeyPair, type SecureChannel, startClientHandshake } from "./crypto.js";
+import { askCode, askCommit, type KeyPair, type SecureChannel, startClientHandshake } from "./crypto.js";
 import { ServerWelcome } from "./messages.js";
-import { isPeerControlType, type PeerClientControl, PeerCloseCode, PeerServerControl } from "./peerProtocol.js";
+import {
+  isPeerControlType,
+  PEER_ASK_ID,
+  PEER_ASK_SECRET,
+  type PeerClientControl,
+  PeerCloseCode,
+  PeerServerControl,
+} from "./peerProtocol.js";
 import { RelayFromServerMessage } from "./relayProtocol.js";
 
 export type PeerConnectTarget =
@@ -14,6 +21,15 @@ export type PeerConnectTarget =
       inviteSecret: Uint8Array;
       peerName: string;
       peerPlatform: PeerHostPlatform;
+      onPending?: (message: string) => void;
+    }
+  | {
+      /** Asks a computer on the same network, without an invitation. */
+      mode: "ask";
+      peerName: string;
+      peerPlatform: PeerHostPlatform;
+      /** The digits the host shows too. The person compares them. */
+      onCode(code: string): void;
       onPending?: (message: string) => void;
     }
   | {
@@ -120,6 +136,8 @@ export function openPeerSession(options: {
   timeoutMs?: number;
   /** Timeout while waiting for the host to explicitly approve or reject a join request. Defaults to 125s. */
   approvalTimeoutMs?: number;
+  /** Stops before the session is open. */
+  signal?: AbortSignal;
 }): Promise<PeerSession> {
   const { endpoint, target } = options;
   return new Promise((resolve, reject) => {
@@ -138,13 +156,17 @@ export function openPeerSession(options: {
       target:
         target.mode === "pair"
           ? { mode: "pair", pairingId: target.inviteId, pairingSecret: target.inviteSecret }
-          : { mode: "resume", deviceId: target.peerId },
+          : target.mode === "ask"
+            ? { mode: "pair", pairingId: PEER_ASK_ID, pairingSecret: PEER_ASK_SECRET }
+            : { mode: "resume", deviceId: target.peerId },
       random: options.random,
     });
 
     let relayJoined = endpoint.kind === "lan";
     let channel: SecureChannel | undefined;
     let paired: PeerSession["paired"];
+    /** This computer's half of the code, until it is sent. */
+    let askNonce: Uint8Array | undefined;
     let settled = false;
     let closed = false;
     let rejectedMessage: string | undefined;
@@ -172,6 +194,12 @@ export function openPeerSession(options: {
 
     const connectTimeout = options.timeoutMs ?? (endpoint.kind === "lan" ? 5_000 : 12_000);
     let timer = setTimeout(() => fail("timeout", 1000), connectTimeout);
+    const stop = () => {
+      // An open session belongs to the caller, who may still have something to say on it.
+      if (!settled) fail("rejected", 1000, "Asking to connect was cancelled.");
+    };
+    if (options.signal?.aborted) return stop();
+    options.signal?.addEventListener("abort", stop, { once: true });
 
     const sendRawText = (text: string) => {
       if (closed) return;
@@ -232,6 +260,14 @@ export function openPeerSession(options: {
             peerName: target.peerName,
             peerPlatform: target.peerPlatform,
           });
+        } else if (target.mode === "ask") {
+          askNonce = options.random(32);
+          sendControl({
+            type: "peer.ask",
+            peerName: target.peerName,
+            peerPlatform: target.peerPlatform,
+            commit: toBase64Url(askCommit(askNonce)),
+          });
         } else {
           sendControl({
             type: "peer.auth",
@@ -254,8 +290,16 @@ export function openPeerSession(options: {
         const control = PeerServerControl.safeParse(message);
         if (!control.success) return fail("protocol");
         switch (control.data.type) {
+          case "peer.code": {
+            if (target.mode !== "ask" || !askNonce) return fail("protocol");
+            const nonce = askNonce;
+            askNonce = undefined;
+            sendControl({ type: "peer.reveal", nonce: toBase64Url(nonce) });
+            target.onCode(askCode(channel, nonce, fromBase64Url(control.data.nonce)));
+            return;
+          }
           case "peer.pending":
-            if (target.mode === "pair") {
+            if (target.mode !== "resume") {
               clearTimeout(timer);
               timer = setTimeout(() => fail("timeout", 1000), options.approvalTimeoutMs ?? 125_000);
               target.onPending?.(control.data.message);
@@ -265,7 +309,7 @@ export function openPeerSession(options: {
             rejectedMessage = control.data.reason;
             return fail("rejected", PeerCloseCode.rejected, control.data.reason);
           case "peer.approved":
-            if (target.mode !== "pair" || paired) return fail("protocol");
+            if (target.mode === "resume" || askNonce || paired) return fail("protocol");
             paired = {
               peerId: control.data.peerId,
               credential: control.data.credential,
@@ -274,7 +318,7 @@ export function openPeerSession(options: {
             return;
           case "peer.ready":
             if (settled) return fail("protocol");
-            if (target.mode === "pair" && !paired) return fail("protocol");
+            if (target.mode !== "resume" && !paired) return fail("protocol");
             settled = true;
             clearTimeout(timer);
             resolve({

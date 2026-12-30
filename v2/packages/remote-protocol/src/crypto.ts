@@ -121,6 +121,22 @@ export function confirmationCode(channel: SecureChannel): string {
   return value.toString().padStart(6, "0");
 }
 
+/** What the asking computer sends first, so neither end can pick its nonce after seeing the other's. */
+export const askCommit = (nonce: Uint8Array): Uint8Array => sha256(concatBytes(utf8Encode("zli-ask"), nonce));
+
+/**
+ * The six digits two computers show when one asks to connect without an invitation. Nothing secret was shared before,
+ * so someone between them could try keys until `confirmationCode` matched on both sides. These digits also need two
+ * nonces, one promised before the other was sent, which leaves such a person one guess for each time they are asked.
+ */
+export function askCode(channel: SecureChannel, askNonce: Uint8Array, hostNonce: Uint8Array): string {
+  const binding = confirmations.get(channel);
+  if (!binding) throw new Error("This channel did not come from a handshake.");
+  const bytes = hmac(sha256, binding, concatBytes(utf8Encode("ask"), askNonce, hostNonce));
+  const value = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) % 1_000_000;
+  return value.toString().padStart(6, "0");
+}
+
 function channelFor(sendKey: Uint8Array, receiveKey: Uint8Array, confirmation: Uint8Array): SecureChannel {
   const channel = new SecureChannel(sendKey, receiveKey);
   confirmations.set(channel, confirmation);

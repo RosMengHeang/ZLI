@@ -11,6 +11,8 @@ import {
 } from "@zli-v2/contracts";
 import {
   acceptClientHello,
+  askCode,
+  askCommit,
   checkPeerMessage,
   ClientHello,
   decodePeerFrame,
@@ -22,6 +24,8 @@ import {
   hashSecret,
   isPeerControlType,
   keyFingerprint,
+  PEER_ASK_ID,
+  PEER_ASK_SECRET,
   PEER_PATH,
   PeerClientControl,
   PeerCloseCode,
@@ -48,6 +52,8 @@ const MAX_HANDSHAKE_FRAME_BYTES = 64 * 1024;
 const MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
 const MAX_UNAUTHENTICATED = 16;
 const MAX_CONNECTIONS_PER_PEER = 4;
+/** Asks shown at once. More would bury the one the person started. */
+const MAX_ASKS = 3;
 const RELAY_RECONNECT_DELAYS_MS = [1_500, 4_000, 10_000, 25_000];
 
 export interface PeerGatewayOptions {
@@ -473,6 +479,8 @@ export class PeerGateway {
     let phase: Phase = "hello";
     let channel: SecureChannel | undefined;
     let hello: ClientHello | undefined;
+    /** Set for a computer that asks without an invitation: what it promised, and this computer's half of the code. */
+    let ask: { name: string; platform: PeerHostPlatform; commit: Uint8Array; nonce: Uint8Array } | undefined;
     let peerId: string | undefined;
     let grant: PeerGrant | undefined;
     let pendingRequestId: string | undefined;
@@ -631,7 +639,14 @@ export class PeerGateway {
         return close(PeerCloseCode.protocol);
       }
       let psk: Uint8Array | undefined;
-      if (parsed.mode === "pair") {
+      const asking = parsed.mode === "pair" && parsed.pairingId === PEER_ASK_ID;
+      if (asking) {
+        // Someone on the internet could send these all day, so only a computer on this network may ask.
+        if (link.via !== "lan") return close(PeerCloseCode.inviteInvalid);
+        if ([...this.#pending.values()].filter((entry) => entry.summary.code).length >= MAX_ASKS)
+          return close(PeerCloseCode.tryAgain);
+        psk = PEER_ASK_SECRET;
+      } else if (parsed.mode === "pair") {
         psk = options.invites.secretFor(parsed.pairingId);
         if (!psk) return close(PeerCloseCode.inviteInvalid);
       } else {
@@ -646,7 +661,7 @@ export class PeerGateway {
           random: options.random,
         });
         if (phase !== "handshake") return;
-        if (parsed.mode === "pair" && !options.invites.consume(parsed.pairingId)) {
+        if (parsed.mode === "pair" && !asking && !options.invites.consume(parsed.pairingId)) {
           return close(PeerCloseCode.inviteInvalid);
         }
         if (parsed.mode === "pair") options.onChange();
@@ -656,7 +671,7 @@ export class PeerGateway {
         link.sendText(JSON.stringify(accepted.welcome));
       } catch (error) {
         if (!(error instanceof HandshakeError)) throw error;
-        if (parsed.mode === "pair") options.invites.recordFailure(parsed.pairingId);
+        if (parsed.mode === "pair" && !asking) options.invites.recordFailure(parsed.pairingId);
         options.log?.("peer handshake failed", { via: link.via, mode: parsed.mode });
         close(PeerCloseCode.handshake);
       }
@@ -667,11 +682,30 @@ export class PeerGateway {
       if (!control.success || !hello) return close(PeerCloseCode.protocol);
 
       if (hello.mode === "pair") {
-        if (control.data.type !== "peer.join") return close(PeerCloseCode.protocol);
+        let code: string | undefined;
+        let joining: { peerName: string; peerPlatform: PeerHostPlatform };
+        if (hello.pairingId === PEER_ASK_ID) {
+          if (!ask) {
+            if (control.data.type !== "peer.ask") return close(PeerCloseCode.protocol);
+            const { peerName: name, peerPlatform: platform, commit } = control.data;
+            ask = { name, platform, commit: fromBase64Url(commit), nonce: options.random(32) };
+            phase = "control";
+            sendSealed({ type: "peer.code", nonce: toBase64Url(ask.nonce) } satisfies PeerServerControl);
+            return;
+          }
+          if (control.data.type !== "peer.reveal" || !channel) return close(PeerCloseCode.protocol);
+          const nonce = fromBase64Url(control.data.nonce);
+          if (!equalBytes(askCommit(nonce), ask.commit)) return close(PeerCloseCode.protocol);
+          code = askCode(channel, nonce, ask.nonce);
+          joining = { peerName: ask.name, peerPlatform: ask.platform };
+        } else {
+          if (control.data.type !== "peer.join") return close(PeerCloseCode.protocol);
+          joining = control.data;
+        }
         const now = options.now?.() ?? Date.now();
         const requestId = toBase64Url(options.random(12));
-        const peerName = cleanPeerName(control.data.peerName);
-        const peerPlatform = control.data.peerPlatform;
+        const peerName = cleanPeerName(joining.peerName);
+        const { peerPlatform } = joining;
         const clientPublicKey = hello.clientStatic;
         const summary: PendingPeerApproval = {
           requestId,
@@ -679,6 +713,7 @@ export class PeerGateway {
           peerPlatform,
           fingerprint: keyFingerprint(clientPublicKey),
           via: link.via,
+          ...(code ? { code } : {}),
           receivedAt: new Date(now).toISOString(),
           expiresAt: new Date(now + APPROVAL_TIMEOUT_MS).toISOString(),
         };
