@@ -53,8 +53,8 @@ export function HostAgents({
         </Button>
       ) : null}
       <p className="forge-footnote">
-        Install and Sign in open a terminal on the host. Sign-ins are saved on the host and never copied from this
-        computer.
+        Install and Sign in open a terminal on the host. Sign-ins made there stay on the host. A new sandbox also gets
+        the sign-ins saved under New sandboxes in Settings.
       </p>
     </>
   );

@@ -11,6 +11,7 @@ import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { providerDisplayName } from "../agent/providers.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
+import { useNewSandbox } from "../machines/newSandbox/useNewSandbox.js";
 import { RunOnButton } from "../machines/runOn/RunOnButton.js";
 import type { ChatPlace } from "../sessions/launch.js";
 import type { PendingLaunch } from "../sessions/sessions.js";
@@ -104,6 +105,20 @@ export function DraftChat({
   const [branch] = useState(() => chatBranch(launch.sessionId));
   const [clearRequest, setClearRequest] = useState(0);
   const permissionMode = startingPermission(provider, launch.permissionMode ?? "supervised");
+  const agent = {
+    provider,
+    permissionMode,
+    ...(launch.model ? { model: launch.model } : {}),
+    ...(launch.accountId ? { accountId: launch.accountId } : {}),
+  };
+  const sandbox = useNewSandbox({
+    folder: async () => worktree.worktreeId,
+    projectId: project?.projectId,
+    projectName: project?.name,
+    provider,
+    agentName: name,
+  });
+  const failure = error ?? sandbox.problem;
 
   return (
     <div className="chat-view has-start-glow">
@@ -123,11 +138,12 @@ export function DraftChat({
       </div>
       <div className="chat-dock">
         <div className="chat-column">
-          {error ? (
+          {failure ? (
             <p className="inline-error" role="alert">
-              {error}
+              {failure}
             </p>
           ) : null}
+          {sandbox.dialog}
           <Composer
             displayName={name}
             provider={provider}
@@ -147,13 +163,9 @@ export function DraftChat({
                   <RunOnButton
                     text={() => readDraft(launch.sessionId)}
                     folder={async () => worktree.worktreeId}
-                    agent={{
-                      provider,
-                      permissionMode,
-                      ...(launch.model ? { model: launch.model } : {}),
-                      ...(launch.accountId ? { accountId: launch.accountId } : {}),
-                    }}
+                    agent={agent}
                     providers={projection.providers}
+                    sandbox={sandbox.choice}
                     onSent={() => setClearRequest((times) => times + 1)}
                   />
                 }
@@ -161,7 +173,8 @@ export function DraftChat({
             }
             disabled={false}
             blocked={
-              agentUsable(status) ? undefined : (
+              // A sandbox has its own agent and sign-in, so a problem with the one here does not hold it back.
+              sandbox.choice.chosen || agentUsable(status) ? undefined : (
                 <AgentUnavailableNotice name={name} provider={provider} status={status} />
               )
             }
@@ -186,6 +199,17 @@ export function DraftChat({
             worktreeId={worktree.worktreeId}
             onSubmit={async (text, attachments) => {
               setError(undefined);
+              if (sandbox.choice.chosen) {
+                if (attachments.length > 0) {
+                  setError("Attachments cannot go to a new sandbox. Remove them, or run this chat on this computer.");
+                  return false;
+                }
+                return sandbox.start({
+                  text,
+                  agent: { ...agent, ...(reasoningEffort ? { reasoningEffort } : {}) },
+                  ...(fastOn && fastValue ? { fast: fastValue } : {}),
+                });
+              }
               const failure = await onSend({
                 text,
                 attachments,

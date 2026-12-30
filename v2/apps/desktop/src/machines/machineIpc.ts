@@ -14,6 +14,8 @@ import {
   MoveRoute,
   MoveStart,
   PeerApproveInput,
+  PeerAskInput,
+  PeerCodeAnswer,
   PeerJoinInput,
   PeerRelayConfigInput,
   PeerUpdateGrantInput,
@@ -25,6 +27,7 @@ import {
   SandboxApplyInput,
   SandboxRepoInput,
   SandboxSetupSave,
+  type NearbyComputer,
   type SshDiscoveredHost,
   SshHostAlias,
 } from "@zli-v2/contracts";
@@ -38,6 +41,7 @@ import type { MoveCoordinator } from "./move/MoveCoordinator.js";
 import type { PeerClientManager } from "./peer/PeerClientManager.js";
 import type { PeerHostManager } from "./peer/PeerHostManager.js";
 import type { RemotePreviews } from "./sandbox/RemotePreviews.js";
+import { registerSandboxIpc, type SandboxIpcDeps } from "./sandbox/sandboxIpc.js";
 import type { SandboxSetups } from "./sandbox/SandboxSetups.js";
 
 /**
@@ -106,8 +110,16 @@ export type MachineIpcExtras = {
   cloud?: CloudMachineManager;
   peerHost?: PeerHostManager;
   peerClient?: PeerClientManager;
+  nearby?: {
+    /** Other computers on this network that share themselves. */
+    find(): Promise<NearbyComputer[]>;
+    ask(key: string): Promise<{ machineId: string; view: unknown }>;
+    /** Keeps a computer the person disconnected from being connected again by itself. */
+    wanted(machineId: string, wanted: boolean): void;
+  };
   moves?: MoveCoordinator;
   setups?: SandboxSetups;
+  sandbox?: SandboxIpcDeps;
   previews?: RemotePreviews;
   /** The page of a machine's app, drawn over the window by the main process. */
   previewView?: {
@@ -170,10 +182,16 @@ export function registerMachineIpc(
   ipcMain.handle("zli:machine:unsupported", () => REMOTE_UNSUPPORTED);
   ipcMain.handle("zli:machine:add", (_event, input) => machines.add(RemoteMachineInput.parse(input)));
   ipcMain.handle("zli:machine:remove", (_event, input) => machines.remove(MachineIdInput.parse(input).machineId));
-  ipcMain.handle("zli:machine:connect", (_event, input) => machines.connect(MachineIdInput.parse(input).machineId));
-  ipcMain.handle("zli:machine:disconnect", (_event, input) =>
-    machines.disconnect(MachineIdInput.parse(input).machineId),
-  );
+  ipcMain.handle("zli:machine:connect", (_event, input) => {
+    const { machineId } = MachineIdInput.parse(input);
+    extras.nearby?.wanted(machineId, true);
+    return machines.connect(machineId);
+  });
+  ipcMain.handle("zli:machine:disconnect", (_event, input) => {
+    const { machineId } = MachineIdInput.parse(input);
+    extras.nearby?.wanted(machineId, false);
+    return machines.disconnect(machineId);
+  });
   ipcMain.handle("zli:machine:start", (_event, input) => machines.start(MachineIdInput.parse(input).machineId));
   ipcMain.handle("zli:machine:stop", (_event, input) => machines.stop(MachineIdInput.parse(input).machineId));
   ipcMain.handle("zli:machine:switch", (event, input) => {
@@ -277,6 +295,13 @@ export function registerMachineIpc(
       return setups.apply(machineId, repo, { anyWebsite: anyWebsite === true });
     });
   }
+  if (extras.sandbox) {
+    registerSandboxIpc(
+      (channel, handler) => ipcMain.handle(channel, handler),
+      extras.sandbox,
+      (event, arrival) => sendShow(event, arrival.machineId, frameArrivals, arrival),
+    );
+  }
   if (previews && previewView) {
     ipcMain.handle("zli:machine:preview:ports", (_event, input) =>
       previews.ports(MachineIdInput.parse(input).machineId),
@@ -368,6 +393,14 @@ export function registerMachineIpc(
     if (!extras.peerClient) throw new Error("Desktop peer joining is not available.");
     return extras.peerClient.join(PeerJoinInput.parse(input));
   });
+  const { nearby, peerClient } = extras;
+  if (nearby && peerClient) {
+    ipcMain.handle("zli:machine:peer:nearby", () => nearby.find());
+    ipcMain.handle("zli:machine:peer:ask", (_event, input) => nearby.ask(PeerAskInput.parse(input).key));
+    ipcMain.handle("zli:machine:peer:answer-code", (_event, input) =>
+      peerClient.answerCode(PeerCodeAnswer.parse(input).same),
+    );
+  }
   return {
     arrive: (machineId, arrival) => {
       if (arrival) frameArrivals.add(machineId, arrival);

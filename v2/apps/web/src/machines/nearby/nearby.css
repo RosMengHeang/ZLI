@@ -1,0 +1,29 @@
+/* Computers on the same network, and the code two of them compare. */
+.pair-code {
+  display: flex;
+  justify-content: center;
+  padding: var(--zli-space-4);
+  border-radius: var(--zli-radius-sm);
+  background: var(--zli-well);
+  color: var(--zli-text);
+  font-family: var(--zli-mono);
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  gap: var(--zli-space-4);
+  line-height: 1.2;
+  user-select: text;
+}
+
+.pair-steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding-left: var(--zli-space-4);
+  color: var(--zli-text);
+  font-size: var(--zli-text-sm);
+  gap: var(--zli-space-1-5);
+  line-height: var(--zli-leading-normal);
+}
+
+.peer-approval-card > .pair-code { font-size: 22px; padding: var(--zli-space-3); }

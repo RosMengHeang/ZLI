@@ -46,6 +46,7 @@ import type {
   MobileWifiResult,
   MoveArrival,
   MoveCheck,
+  NearbyComputer,
   MoveProgress,
   MoveRoute,
   MoveStart,
@@ -67,7 +68,15 @@ import type {
   RunPreview,
   RuntimeEventEnvelope,
   RuntimeProjection,
+  SandboxAgent,
+  SandboxConnections,
+  SandboxCopy,
+  SandboxPlan,
+  SandboxPlanSave,
   SandboxSetup,
+  SandboxSignInSave,
+  SandboxStart,
+  SandboxStartInput,
   SandboxSetupSave,
   SandboxStatus,
   SshDiscoveredHost,
@@ -365,8 +374,17 @@ export type MachineBridge = {
     previewInvite(inviteCode: string): Promise<PeerInvitePreview>;
     join(input: PeerJoinInput): Promise<{ machineId: RemoteMachineId; view: MachineView }>;
     onJoinState(
-      listener: (event: { state: "connecting" | "pending" | "approved" | "failed"; message: string }) => void,
+      listener: (event: {
+        state: "connecting" | "code" | "pending" | "approved" | "failed";
+        message: string;
+        code?: string | undefined;
+      }) => void,
     ): () => void;
+    /** Other computers on this network that run ZLI with sharing on. Missing on older shells. */
+    nearby?(): Promise<NearbyComputer[]>;
+    /** Asks one of them to let this computer in. `onJoinState` brings the code to compare. */
+    ask?(key: string): Promise<{ machineId: RemoteMachineId; view: MachineView }>;
+    answerCode?(same: boolean): Promise<void>;
   };
   /** Saved setups by repository, and running one on a machine. Missing on older shells. */
   setup?: {
@@ -379,6 +397,31 @@ export type MachineBridge = {
     want(machineId: string, wanted: boolean): Promise<void>;
     /** Settles once the setup ended, well or not; `onChange` tells how it goes. */
     apply(machineId: string, repo: string, options?: { anyWebsite?: boolean }): Promise<SandboxStatus>;
+  };
+  /** New chats on a sandbox that does not exist yet, and what is saved once for all of them. Missing on older shells. */
+  sandbox?: {
+    connections(): Promise<SandboxConnections>;
+    setProvider(provider: CloudProviderId): Promise<SandboxConnections>;
+    saveSignIn(input: SandboxSignInSave): Promise<SandboxConnections>;
+    removeSignIn(agent: SandboxAgent): Promise<SandboxConnections>;
+    /** Without a token the saved one is removed. */
+    saveGitHub(token?: string): Promise<SandboxConnections>;
+    setKeepCopies(keepCopies: boolean): Promise<SandboxConnections>;
+    /** Deletes the copy at the service too. */
+    deleteCopy(copy: Pick<SandboxCopy, "provider" | "copyId">): Promise<SandboxConnections>;
+    plan(worktreeId: string): Promise<SandboxPlan>;
+    savePlan(input: SandboxPlanSave): Promise<SandboxPlan>;
+    list(): Promise<SandboxStart[]>;
+    onChange(listener: (starts: SandboxStart[]) => void): () => void;
+    /** Settles once it is on its way; `onChange` tells how it goes. */
+    start(input: SandboxStartInput): Promise<SandboxStart>;
+    cancel(startId: string): Promise<void>;
+    retry(startId: string, options?: { skipSetup?: boolean }): Promise<void>;
+    dismiss(startId: string): Promise<void>;
+    /** The message as it was typed. */
+    text(startId: string): Promise<string | undefined>;
+    /** Shows the sandbox beside this computer's chats. */
+    open(startId: string): Promise<void>;
   };
   /** Apps running on a machine, opened on this computer over SSH. Missing on older shells. */
   preview?: {

@@ -14,6 +14,9 @@ import { CloudLogo } from "./CloudLogo.js";
 import { HostAgents } from "./HostAgents.js";
 import { requestHostFolder, useMachineControls } from "./MachineSwitcher.js";
 import { canShow, machineStatus } from "./machineStatus.js";
+import { NearbyComputers } from "./nearby/NearbyComputers.js";
+import { askApi } from "./nearby/nearby.js";
+import { NewSandboxSettings } from "./newSandbox/NewSandboxSettings.js";
 import { formatPeerGrant, PeerSharePanel } from "./PeerSharePanel.js";
 import "../forges/forges.css";
 import "../settings/providers.css";
@@ -27,6 +30,7 @@ export function MachinesSection() {
   const mobileAccess = useMobileAccess();
   const { view, identity, remotes, canAddMore, busy } = controls;
   const machine = bridge?.machine;
+  const nearby = askApi(machine?.peer);
   const sshRemotes = remotes.filter((entry) => entry.kind === "ssh" && !entry.cloud);
   const activeSsh = view?.machines.find(
     (entry) => entry.kind === "ssh" && !entry.cloud && entry.machineId === identity?.machineId,
@@ -87,9 +91,15 @@ export function MachinesSection() {
         ) : null}
       </SettingsGroup>
       <p className="forge-footnote">
-        ZLI remembers up to {MAX_REMOTE_MACHINES} remote machines. Every new desktop pairing needs a one-time invitation
-        and your approval on that desktop.
+        ZLI remembers up to {MAX_REMOTE_MACHINES} remote machines. A new computer needs your approval once, on that
+        computer.
       </p>
+
+      {identity?.kind === "local" && nearby ? <NearbyComputers peer={nearby} /> : null}
+
+      {identity?.kind === "local" && machine?.sandbox && machine.cloud ? (
+        <NewSandboxSettings sandbox={machine.sandbox} cloud={machine.cloud} />
+      ) : null}
 
       {machine && guidedTarget ? (
         <SettingsGroup title={`Setup status: ${guidedTarget.label}`} bare>

@@ -16,6 +16,7 @@ import {
   MachineView,
   MoveArrival,
   MoveCheck,
+  NearbyComputer,
   MoveProgress,
   type MoveRoute,
   type MoveStart,
@@ -32,8 +33,16 @@ import {
   RemotePreviewOpened,
   type RemotePreviewPage,
   type RpcResponse,
+  type SandboxAgent,
+  SandboxConnections,
+  type SandboxCopy,
+  SandboxPlan,
+  type SandboxPlanSave,
   SandboxSetup,
   type SandboxSetupSave,
+  type SandboxSignInSave,
+  SandboxStart,
+  type SandboxStartInput,
   SandboxStatus,
   SshDiscoveredHost,
   ThreadId,
@@ -55,8 +64,9 @@ const PeerJoinResult = z.object({
 });
 
 const PeerJoinStateEvent = z.object({
-  state: z.enum(["connecting", "pending", "approved", "failed"]),
+  state: z.enum(["connecting", "code", "pending", "approved", "failed"]),
   message: z.string(),
+  code: z.string().optional(),
 });
 
 import type { PreloadIpc } from "./mobile/dev/preloadIpc.js";
@@ -231,6 +241,13 @@ export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity, 
         PeerInvitePreview.parse(await ipc.invoke("zli:machine:peer:preview-invite", { inviteCode })),
       join: async (input: PeerJoinInput) =>
         PeerJoinResult.parse(await ipc.invoke("zli:machine:peer:join", PeerJoinInput.parse(input))),
+      /** Other computers on this network that run ZLI with sharing on. Takes about a second. */
+      nearby: async () => NearbyComputer.array().parse(await ipc.invoke("zli:machine:peer:nearby")),
+      /** Asks one of them to let this computer in. `onJoinState` brings the code to compare. */
+      ask: async (key: string) => PeerJoinResult.parse(await ipc.invoke("zli:machine:peer:ask", { key })),
+      answerCode: async (same: boolean) => {
+        await ipc.invoke("zli:machine:peer:answer-code", { same });
+      },
       onJoinState: (listener: (event: z.infer<typeof PeerJoinStateEvent>) => void) =>
         ipc.on("zli:machine:peer:join-state", (_event, value) => {
           const parsed = PeerJoinStateEvent.safeParse(value);
@@ -257,6 +274,56 @@ export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity, 
       /** Settles once the setup ended, well or not; `onChange` tells how it goes. */
       apply: async (machineId: string, repo: string, options: { anyWebsite?: boolean } = {}) =>
         SandboxStatus.parse(await ipc.invoke("zli:machine:setup:apply", { machineId, repo, ...options })),
+    },
+    /** New chats on a sandbox that does not exist yet, and what is saved once for all of them. */
+    sandbox: {
+      connections: async () => SandboxConnections.parse(await ipc.invoke("zli:machine:sandbox:connections")),
+      setProvider: async (provider: CloudProviderId) =>
+        SandboxConnections.parse(await ipc.invoke("zli:machine:sandbox:set-provider", { provider })),
+      saveSignIn: async (input: SandboxSignInSave) =>
+        SandboxConnections.parse(await ipc.invoke("zli:machine:sandbox:save-sign-in", input)),
+      removeSignIn: async (agent: SandboxAgent) =>
+        SandboxConnections.parse(await ipc.invoke("zli:machine:sandbox:remove-sign-in", { agent })),
+      /** Without a token the saved one is removed. */
+      saveGitHub: async (token?: string) =>
+        SandboxConnections.parse(await ipc.invoke("zli:machine:sandbox:save-github", token ? { token } : {})),
+      setKeepCopies: async (keepCopies: boolean) =>
+        SandboxConnections.parse(await ipc.invoke("zli:machine:sandbox:keep-copies", { keepCopies })),
+      /** Deletes the copy at the service too. */
+      deleteCopy: async (copy: Pick<SandboxCopy, "provider" | "copyId">) =>
+        SandboxConnections.parse(await ipc.invoke("zli:machine:sandbox:delete-copy", copy)),
+      plan: async (worktreeId: string) =>
+        SandboxPlan.parse(await ipc.invoke("zli:machine:sandbox:plan", { worktreeId })),
+      savePlan: async (input: SandboxPlanSave) =>
+        SandboxPlan.parse(await ipc.invoke("zli:machine:sandbox:save-plan", input)),
+      list: async () => SandboxStart.array().parse(await ipc.invoke("zli:machine:sandbox:list")),
+      onChange: (listener: (starts: SandboxStart[]) => void) =>
+        ipc.on("zli:machine:sandbox:changed", (_event, value) => {
+          const parsed = SandboxStart.array().safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }),
+      /** Settles once it is on its way; `onChange` tells how it goes. */
+      start: async (input: SandboxStartInput) =>
+        SandboxStart.parse(await ipc.invoke("zli:machine:sandbox:start", input)),
+      cancel: async (startId: string) => {
+        await ipc.invoke("zli:machine:sandbox:cancel", { startId });
+      },
+      retry: async (startId: string, options: { skipSetup?: boolean } = {}) => {
+        await ipc.invoke("zli:machine:sandbox:retry", { startId, ...options });
+      },
+      dismiss: async (startId: string) => {
+        await ipc.invoke("zli:machine:sandbox:dismiss", { startId });
+      },
+      /** The message as it was typed. */
+      text: async (startId: string) =>
+        z
+          .string()
+          .optional()
+          .parse(await ipc.invoke("zli:machine:sandbox:text", { startId })),
+      /** Shows the sandbox beside this computer's chats. */
+      open: async (startId: string) => {
+        await ipc.invoke("zli:machine:sandbox:open", { startId });
+      },
     },
     /** Apps running on a machine, opened on this computer over SSH. */
     preview: {

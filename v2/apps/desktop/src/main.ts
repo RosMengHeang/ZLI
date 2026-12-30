@@ -21,14 +21,17 @@ import {
   BrowserSetViewportInput,
   BrowserTabIdInput,
   BrowserWaitForNetworkIdleInput,
+  CLOUD_PROVIDER_PLANS,
   FreePortsInput,
   LOCAL_MACHINE_ID,
   MobileTestInput,
   MoveArrival,
+  type NearbyComputer,
   type OpenInApp,
   OpenInRequest,
   RpcRequest,
   RunPreviewReloadInput,
+  remoteMachineId,
   type RuntimeProjection,
   TerminalId,
   withoutPrivateEnv,
@@ -82,7 +85,7 @@ import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/W
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
 import { FreezeLog, type FreezeTarget, readFreezes } from "./diagnostics/FreezeLog.js";
 import { KeepAwake } from "./keepAwake.js";
-import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
+import { CloudMachineManager, type CloudOpenResult, cloudHostAlias } from "./machines/cloud/CloudMachineManager.js";
 import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { cloudProviders } from "./machines/cloud/providers.js";
@@ -94,16 +97,22 @@ import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIp
 import { MoveCoordinator } from "./machines/move/MoveCoordinator.js";
 import { MoveJournal } from "./machines/move/MoveJournal.js";
 import { localMoveMachine, remoteMoveMachine } from "./machines/move/moveMachines.js";
+import { findNearby, NEARBY_PORT } from "./machines/peer/nearby.js";
 import { PeerClientManager } from "./machines/peer/PeerClientManager.js";
 import { PeerHostManager } from "./machines/peer/PeerHostManager.js";
 import { PeerMachine } from "./machines/peer/PeerMachine.js";
+import { PeerReconnector } from "./machines/peer/PeerReconnector.js";
 import { PeerSecretStore } from "./machines/peer/PeerSecretStore.js";
 import { RemoteMachine } from "./machines/RemoteMachine.js";
 import { MachinePreviewPages } from "./machines/sandbox/MachinePreviewPages.js";
 import { RemotePreviews } from "./machines/sandbox/RemotePreviews.js";
+import { originOf } from "./machines/sandbox/gitOrigin.js";
+import { SandboxConnectionStore } from "./machines/sandbox/SandboxConnectionStore.js";
 import { SandboxKeeper } from "./machines/sandbox/SandboxKeeper.js";
+import { SandboxPlanner } from "./machines/sandbox/SandboxPlanner.js";
 import { SandboxSetupStore } from "./machines/sandbox/SandboxSetupStore.js";
-import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
+import { isWorking, SandboxSetups, type SetupMachineLink } from "./machines/sandbox/SandboxSetups.js";
+import { SandboxStarter, type StarterMachine } from "./machines/sandbox/SandboxStarter.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
 import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
@@ -1027,32 +1036,35 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     const remote = machines?.remote(machineId);
     return remote instanceof RemoteMachine && remote.summary().link === "connected" ? remote : undefined;
   };
+  const setupMachine = (machineId: string): SetupMachineLink | undefined => {
+    const remote = sshMachine(machineId);
+    if (!remote?.config.cloud) return undefined;
+    return {
+      provider: remote.config.cloud.provider,
+      label: remote.config.label,
+      runScript: (script, timeoutMs) => remote.runScript(script, timeoutMs),
+      command: (request) => remote.command(request),
+      projection: () => remote.projection(),
+      restart: async (whileStopped) => {
+        await remote.stop();
+        await whileStopped?.();
+        await remote.start();
+        await remote.connect();
+      },
+    };
+  };
+  const busy = (machineId: string, working: boolean) => {
+    if (working) settingUp.add(machineId);
+    else settingUp.delete(machineId);
+    watchAwake(machineId);
+  };
   const setups: SandboxSetups = new SandboxSetups({
     store: new SandboxSetupStore(join(dataDir, "sandbox-setups.json"), keychain),
     fetch: globalThis.fetch as unknown as CloudFetch,
-    machine: (machineId) => {
-      const remote = sshMachine(machineId);
-      if (!remote?.config.cloud) return undefined;
-      return {
-        provider: remote.config.cloud.provider,
-        label: remote.config.label,
-        runScript: (script, timeoutMs) => remote.runScript(script, timeoutMs),
-        command: (request) => remote.command(request),
-        projection: () => remote.projection(),
-        restart: async () => {
-          await remote.stop();
-          await remote.start();
-          await remote.connect();
-        },
-      };
-    },
+    machine: setupMachine,
     setWebsites: async (machineId, domains) => cloudManager?.setWebsites(machineId, domains),
     awake: (machineId) => keeper.state(machineId),
-    busy: (machineId, busy) => {
-      if (busy) settingUp.add(machineId);
-      else settingUp.delete(machineId);
-      watchAwake(machineId);
-    },
+    busy,
     changed: (status) => send("zli:machine:setup:changed", status),
   });
   const previews = new RemotePreviews({
@@ -1084,7 +1096,10 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
         ? runtime?.connected() === true
         : machines?.remote(machineId)?.summary().link === "connected",
     changed: (list) => send("zli:machine:moves", list),
-    folderChanged: (progress) => send("zli:machine:folder", progress),
+    folderChanged: (progress) => {
+      starter.folderProgress(progress);
+      send("zli:machine:folder", progress);
+    },
   });
   machines = new MachineSwitcher({
     store,
@@ -1116,6 +1131,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
       notifier?.forgetRemote(removed.machineId);
       keeper.forget(removed.machineId);
       previews.close(removed.machineId);
+      starter.forget(removed.machineId);
       await setups.forget(removed.machineId);
       if (removed.cloud) cloudManager?.forget(removed.host);
       if (removed.peer) await peerSecrets.removeCredential(removed.peer.peerId);
@@ -1193,8 +1209,67 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     hostKeys,
     log: (subject, text) => void machineLog.write(subject, text),
   });
+  const cloud = cloudManager;
+  const connections = new SandboxConnectionStore(join(dataDir, "sandbox-connections.json"), keychain);
+  const planner = new SandboxPlanner({
+    setups,
+    connections,
+    folder: (worktreeId) => {
+      const projection = runtime?.projection();
+      const worktree = projection?.worktrees.find((entry) => entry.worktreeId === worktreeId);
+      const project = projection?.projects.find((entry) => entry.projectId === worktree?.projectId);
+      return worktree && project && { projectId: project.projectId, name: project.name, path: worktree.path };
+    },
+    remote: originOf,
+  });
+  const opened = ({ sandbox, connected, problem, note }: CloudOpenResult): StarterMachine => ({
+    machineId: remoteMachineId(cloudHostAlias(sandbox.provider, sandbox.remoteId)),
+    ...(connected ? {} : { problem: problem ?? note ?? "The sandbox was made, but ZLI could not connect to it." }),
+  });
+  const starter: SandboxStarter = new SandboxStarter({
+    cloud: {
+      confirm: (provider, savesCopy) =>
+        cloud.confirmCreate(
+          { provider },
+          `ZLI asks this once for ${CLOUD_PROVIDER_PLANS[provider].displayName}. After that, New sandbox makes one as soon as you press Send.${
+            savesCopy
+              ? " It also saves a copy of the first sandbox with its tools, without your code or sign-ins, which the service may bill as storage."
+              : ""
+          }`,
+        ),
+      create: async ({ provider, name, copyId }) =>
+        opened(
+          await cloud.createAndOpen(
+            { provider, name, consentConfirmed: true },
+            { approved: true, ...(copyId ? { copyId } : {}) },
+          ),
+        ),
+      reopen: async (machineId) => {
+        const config = machines?.remote(machineId)?.config;
+        if (!config?.cloud) throw new Error("The sandbox is not in ZLI's list any more.");
+        const { provider, remoteId } = config.cloud;
+        return opened(await cloud.resumeAndOpen({ provider, remoteId, label: config.label }));
+      },
+      saveCopy: (machineId, name) => cloud.saveCopy(machineId, name),
+      copyIsGone: (error) => CloudMachineManager.copyIsGone(error),
+    },
+    connections,
+    planner,
+    setups,
+    machine: setupMachine,
+    sendFolder: (input) => moves.sendFolder(input),
+    cancelFolder: (moveId) => moves.cancelFolder(moveId),
+    setWebsites: async (machineId, domains) => cloud.setWebsites(machineId, domains),
+    busy,
+    fetch: globalThis.fetch as unknown as CloudFetch,
+    changed: (starts) => send("zli:machine:sandbox:changed", starts),
+    log: (subject, text) => void machineLog.write(subject, text),
+  });
+  // A test never speaks to the real network, and names its own port so tests side by side do not meet.
+  const mockNetwork = process.env.ZLI_TEST_PROVIDER === "mock";
+  const mockNearbyPort = { nearbyPort: Number(process.env.ZLI_TEST_NEARBY_PORT) || NEARBY_PORT };
   peerHost = new PeerHostManager({
-    ...(process.env.ZLI_TEST_PROVIDER === "mock" ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"] } : {}),
+    ...(mockNetwork ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"], ...mockNearbyPort } : {}),
     settingsPath: join(dataDir, "peer-host.json"),
     codec: peerCodec,
     upstream: () =>
@@ -1209,6 +1284,39 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     random: peerRandom,
     onJoinState: (event) => send("zli:machine:peer:join-state", event),
   });
+  const lookAround = () => findNearby(mockNetwork ? { targets: ["127.0.0.1"], port: mockNearbyPort.nearbyPort } : {});
+  /** Found last, so asking one needs only its key and the window cannot name an address. */
+  let nearbyNow: NearbyComputer[] = [];
+  const nearby = {
+    find: async () => {
+      const [found, own] = await Promise.all([lookAround(), peerHost?.ownKey()]);
+      const known = new Map(store.list().map((config) => [config.peer?.serverPublicKey, config.machineId]));
+      nearbyNow = found
+        .filter((computer) => computer.key !== own)
+        .map((computer) => {
+          const machineId = known.get(computer.key);
+          return machineId ? { ...computer, machineId } : computer;
+        });
+      return nearbyNow;
+    },
+    ask: async (key: string) => {
+      const computer = nearbyNow.find((entry) => entry.key === key);
+      if (!computer) throw new Error("That computer is not on this network any more.");
+      return peerClient.ask(computer);
+    },
+    wanted: (machineId: string, wanted: boolean) => reconnector.wanted(machineId, wanted),
+  };
+  const reconnector = new PeerReconnector({
+    peers: () =>
+      store.list().flatMap((config) => {
+        const summary = config.peer && machines?.view().machines.find((entry) => entry.machineId === config.machineId);
+        return summary ? [{ config, link: summary.link, revoked: summary.problem?.code === "revoked" }] : [];
+      }),
+    find: lookAround,
+    moved: async (config) => machines?.updatePeerConfig(config),
+    connect: async (machineId) => machines?.connect(machineId),
+  });
+  reconnector.start();
   const machineIpc = registerMachineIpc(
     ipcMain as unknown as Parameters<typeof registerMachineIpc>[0],
     machines,
@@ -1219,8 +1327,10 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
       cloud: cloudManager,
       peerHost,
       peerClient,
+      nearby,
       moves,
       setups,
+      sandbox: { starter, planner, connections, cloud, fetch: globalThis.fetch as unknown as CloudFetch },
       previews,
       previewView: {
         show: (machineId, preview) => machinePreviews?.show(machineId, preview),
@@ -1233,6 +1343,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   // Closing ZLI ends the SSH links only; runtimes on hosts keep running.
   app.once("will-quit", () => {
     keeper.dispose();
+    reconnector.stop();
     previews.closeAll();
     machines?.dispose();
   });

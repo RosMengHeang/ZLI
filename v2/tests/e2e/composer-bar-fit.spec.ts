@@ -52,7 +52,8 @@ test("the bar under the message box never overlaps, whatever the names and width
     };
     await page.locator(".sidebar-new-agent").click();
     await expect(page.locator(".composer-below .is-branch")).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator(".composer-below .is-machine")).toHaveCount(0);
+    const place = page.locator(".composer-below .is-machine");
+    await expect(place).toContainText("Local");
     // The longest permission name leaves the least room.
     await page.locator(".composer-permission").click();
     await page
@@ -61,7 +62,15 @@ test("the bar under the message box never overlaps, whatever the names and width
       .click();
     await check();
 
-    // Another machine puts one more button in the bar. The connection is declined, so nothing is reached.
+    // The longest name of a place. Closing the settings keeps the choice.
+    await place.click();
+    await page.getByRole("option", { name: /^New sandbox/u }).click();
+    const setup = page.getByRole("dialog", { name: "New sandbox settings" });
+    await setup.getByRole("button", { name: "Cancel" }).click();
+    await expect(place).toContainText("New sandbox");
+    await check();
+
+    // An added machine keeps the bar as it is. The connection is declined, so nothing is reached.
     await app.app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async (...args) => {
         const options = args.at(-1) as Electron.MessageBoxOptions;
@@ -77,7 +86,7 @@ test("the bar under the message box never overlaps, whatever the names and width
     await form.getByRole("button", { name: "Add and connect" }).click();
     await expect(form).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await expect(page.locator(".composer-below .is-machine")).toBeVisible();
+    await expect(place).toBeVisible();
     await check();
     if (process.env.ZLI_E2E_SHOT) {
       await collisions(page, 680);
