@@ -275,6 +275,63 @@ describe("sandbox services", () => {
   });
 });
 
+describe("saved copies", () => {
+  const input = { name: "zli-codex", copyId: "copy-1" };
+
+  it("E2B: saves without memory, starts from the copy, and deletes the template behind it", async () => {
+    const at = "https://api.e2b.app";
+    const service = api({
+      [`POST ${at}/sandboxes/box/snapshots`]: { snapshotID: "team/zli-codex:v1" },
+      [`POST ${at}/sandboxes`]: { sandboxID: "new" },
+      [`GET ${at}/sandboxes/new`]: { sandboxID: "new", state: "running" },
+      [`DELETE ${at}/templates`]: {},
+    });
+    const client = cloudProviders({ fetch: service.fetch }).e2b;
+    expect(await client.saveCopy?.("e2b_key", "box", "zli-codex")).toBe("team/zli-codex:v1");
+    expect(service.calls[0]?.body).toEqual({ name: "zli-codex", memory: false });
+    await client.createSandbox("e2b_key", input);
+    expect(service.calls[1]?.body).toMatchObject({ templateID: "copy-1" });
+    await client.deleteCopy?.("e2b_key", "team/zli-codex:v1");
+    expect(service.calls.at(-1)?.url).toBe(`${at}/templates/${encodeURIComponent("team/zli-codex")}`);
+  });
+
+  it("Morph: snapshots a machine and boots the next one from it", async () => {
+    const at = "https://cloud.morph.so/api";
+    const service = api({
+      [`POST ${at}/instance/box/snapshot`]: { id: "snapshot_1" },
+      [`POST ${at}/snapshot/copy-1/boot`]: { id: "new", status: "ready" },
+      [`GET ${at}/instance/new`]: { id: "new", status: "ready" },
+      [`DELETE ${at}/snapshot/copy-1`]: {},
+    });
+    const client = cloudProviders({ fetch: service.fetch }).morph;
+    expect(await client.saveCopy?.("morph_key", "box", "zli-codex")).toBe("snapshot_1");
+    await client.createSandbox("morph_key", input);
+    expect(service.sent(`POST ${at}/snapshot/copy-1/boot`)).toHaveLength(1);
+    await client.deleteCopy?.("morph_key", "copy-1");
+    expect(service.sent(`DELETE ${at}/snapshot/copy-1`)).toHaveLength(1);
+  });
+
+  it("InstaBox: waits until the snapshot can be used, and says why when it cannot", async () => {
+    const at = "https://api.instabox.sh/v1";
+    let status = "ready";
+    const service = api({
+      [`POST ${at}/machines/box/snapshots`]: { id: "snap_1", status: "pending" },
+      [`GET ${at}/snapshots/snap_1`]: () => ({ id: "snap_1", status, error: "The disk is full." }),
+      [`POST ${at}/machines`]: { id: "new", state: "running" },
+      [`GET ${at}/machines/new`]: { id: "new", state: "running" },
+      [`DELETE ${at}/snapshots/copy-1`]: {},
+    });
+    const client = cloudProviders({ fetch: service.fetch }).instabox;
+    expect(await client.saveCopy?.("ibk_key", "box", "zli-codex")).toBe("snap_1");
+    status = "failed";
+    await expect(client.saveCopy?.("ibk_key", "box", "zli-codex")).rejects.toThrow("The disk is full.");
+    await client.createSandbox("ibk_key", input);
+    expect(service.sent(`POST ${at}/machines`).at(-1)?.body).toEqual({ name: "zli-codex", snapshotId: "copy-1" });
+    await client.deleteCopy?.("ibk_key", "copy-1");
+    expect(service.calls.at(-1)?.headers["X-Confirm-Delete"]).toBe("copy-1");
+  }, 15_000);
+});
+
 describe("server hosts", () => {
   it("DigitalOcean: adds ZLI's key once, reads every page, and marks what ZLI made", async () => {
     const at = "https://api.digitalocean.com/v2";

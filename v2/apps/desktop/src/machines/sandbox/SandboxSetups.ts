@@ -21,7 +21,7 @@ import {
 import type { FetchLike } from "../cloud/CloudProvider.js";
 import type { RunResult } from "../sshProcess.js";
 import { checkGitHubAccess } from "./github.js";
-import type { SandboxSetupStore } from "./SandboxSetupStore.js";
+import type { SandboxSetupStore, SetupMachine, SetupSecrets } from "./SandboxSetupStore.js";
 import {
   cloneScript,
   commandsScript,
@@ -41,8 +41,8 @@ export type SetupMachineLink = {
   runScript(script: string, timeoutMs: number): Promise<RunResult>;
   command(request: RpcRequest): Promise<RpcResponse>;
   projection(): RuntimeProjection | undefined;
-  /** Stops ZLI on the machine, starts it, and connects again. */
-  restart(): Promise<void>;
+  /** Stops ZLI on the machine, does the work given, starts it, and connects again. */
+  restart(whileStopped?: () => Promise<void>): Promise<void>;
 };
 
 export type SandboxSetupsDeps = {
@@ -62,6 +62,22 @@ export class SandboxSetups {
   readonly #wanted = new Set<string>();
 
   constructor(private readonly deps: SandboxSetupsDeps) {}
+
+  setup(repo: string): SandboxSetup | undefined {
+    return this.deps.store.get(repo);
+  }
+
+  /** The opened secrets of a saved setup, for sending them to the person's machine. */
+  secrets(repo: string): Promise<SetupSecrets> {
+    return this.deps.store.secrets(repo);
+  }
+
+  /** Notes what a new sandbox got, so its status and a later setup know about it. */
+  async record(machineId: string, given: SetupMachine): Promise<void> {
+    await this.deps.store.setMachine(machineId, given);
+    if (given.outcome === "done") await this.deps.store.setWorked(given.repo);
+    this.refresh(machineId);
+  }
 
   list(): SandboxSetup[] {
     return this.deps.store.list();
@@ -162,23 +178,23 @@ export class SandboxSetups {
           // Written first, so a sign-in left by a run that was cut off is still known and can be removed.
           github = true;
           await this.deps.store.setMachine(machineId, { repo: setup.repo, ...before, github });
-          await run(machine, gitHubScript({ token: secrets.token, ...access }), 5 * MINUTE);
+          await runStep(machine, gitHubScript({ token: secrets.token, ...access }), 5 * MINUTE);
         } else if (step === "signout") {
-          await run(machine, gitHubSignOutScript(), 2 * MINUTE);
+          await runStep(machine, gitHubSignOutScript(), 2 * MINUTE);
           github = false;
         } else if (step === "project") {
-          folder = await run(machine, cloneScript(setup.repo), 20 * MINUTE);
+          folder = await runStep(machine, cloneScript(setup.repo), 20 * MINUTE);
           await register(machine, folder);
         } else if (step === "packages") {
-          await run(machine, packagesScript(setup.packages), 20 * MINUTE);
+          await runStep(machine, packagesScript(setup.packages), 20 * MINUTE);
         } else if (step === "secrets") {
-          const outcome = await run(machine, secretsScript(setup.repo, secrets.values), MINUTE);
+          const outcome = await runStep(machine, secretsScript(setup.repo, secrets.values), MINUTE);
           if (outcome === "changed") {
             if (isWorking(machine.projection())) restartNeeded = true;
             else await machine.restart();
           }
         } else if (step === "commands") {
-          await run(machine, commandsScript(setup.repo, folder, setup.commands), 45 * MINUTE);
+          await runStep(machine, commandsScript(setup.repo, folder, setup.commands), 45 * MINUTE);
         } else if (step === "websites") {
           await this.deps.setWebsites(machineId, websites && [...new Set([...SANDBOX_BASE_WEBSITES, ...websites])]);
         }
@@ -189,6 +205,7 @@ export class SandboxSetups {
         ...(github ? { github } : {}),
         outcome: "done",
       });
+      await this.deps.store.setWorked(setup.repo);
       report(step, "done");
     } catch (error) {
       const message = hide(error instanceof Error ? error.message : String(error), hidden);
@@ -218,7 +235,11 @@ export function isWorking(projection: RuntimeProjection | undefined): boolean {
   return (projection?.threads ?? []).some((thread) => thread.status === "working" || thread.status === "starting");
 }
 
-async function run(machine: SetupMachineLink, script: string, timeoutMs: number): Promise<string> {
+export async function runStep(
+  machine: Pick<SetupMachineLink, "label" | "runScript">,
+  script: string,
+  timeoutMs: number,
+): Promise<string> {
   const result = await machine.runScript(script, timeoutMs);
   const outcome = scriptOutcome(result.code, result.stdout);
   if (outcome.ok) return outcome.value;

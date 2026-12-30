@@ -153,6 +153,63 @@ echo ${OK}
 `;
 }
 
+/** Installs git and an agent. npm puts its commands in ~/.local when its own folder belongs to another user. */
+export function agentScript(command: string): string {
+  return `${HEAD}needgit
+command -v curl >/dev/null 2>&1 || install curl ca-certificates || fail "curl is missing and could not be installed."
+umask 022
+for bin in "$HOME"/.zli/node/*/bin; do [ -d "$bin" ] && PATH="$PATH:$bin"; done
+PATH="$HOME/.local/bin:$PATH"
+export PATH
+if command -v npm >/dev/null 2>&1; then
+  prefix="$(npm prefix -g 2>/dev/null)"
+  if [ -z "$prefix" ] || [ ! -w "$prefix/lib" ] || [ ! -w "$prefix/bin" ]; then
+    export NPM_CONFIG_PREFIX="$HOME/.local"
+  fi
+fi
+command -v bash >/dev/null 2>&1 || install bash || fail "bash is missing and could not be installed."
+bash -c ${quote(`set -o pipefail; ${command}`)} </dev/null >>"$log" 2>&1 || fail "Could not install the agent."
+echo ${OK}
+`;
+}
+
+/**
+ * Signs agents in for this machine only: variables in a file ZLI's launcher reads, and Codex's own file, since its
+ * app server takes no key from a variable. A sign-in Codex already has there stays.
+ */
+export function agentSignInScript(input: { env: Readonly<Record<string, string>>; codexKey?: string }): string {
+  const lines = Object.entries(input.env).map(([name, value]) => `${name}=${quote(value)}`);
+  const codex = input.codexKey === undefined ? "" : JSON.stringify({ OPENAI_API_KEY: input.codexKey });
+  return `${HEAD}mkdir -p "$HOME/.zli/env.d" || fail "Could not create a folder for the sign-in."
+file="$HOME/.zli/env.d/agents.env"
+next="$file.tmp"
+state=same
+: > "$next" || fail "Could not write the sign-in."
+${lines.map((line) => `printf '%s\\n' ${quote(line)} >> "$next"`).join("\n")}
+if [ ! -s "$next" ] || cmp -s "$next" "$file" 2>/dev/null; then rm -f "$next"
+else mv "$next" "$file" || fail "Could not write the sign-in."; state=changed
+fi
+${
+  codex
+    ? `if [ ! -e "$HOME/.codex/auth.json" ]; then
+  mkdir -p "$HOME/.codex" && printf '%s\\n' ${quote(codex)} > "$HOME/.codex/auth.json" || fail "Could not write the sign-in."
+  state=changed
+fi`
+    : ""
+}
+echo "${OK} $state"
+`;
+}
+
+/** Takes away what makes this machine itself, so machines made from its copy do not share an identity or history. */
+export function forgetMachineScript(): string {
+  return `${HEAD}rm -rf "\${XDG_DATA_HOME:-$HOME/.local/share}/zli-remote" || fail "Could not clear ZLI's data."
+rm -rf "$HOME/.zli/env.d" "$HOME/.zli/git" || fail "Could not clear ZLI's sign-ins."
+sync
+echo ${OK}
+`;
+}
+
 export type ScriptOutcome = { ok: true; value: string } | { ok: false; reason: string | undefined };
 
 /** The script's own report, read past any login banner. */

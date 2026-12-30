@@ -130,7 +130,11 @@ export class CloudMachineManager {
     return this.options.providers[provider].listSandboxes(apiKey);
   }
 
-  async createAndOpen(input: CloudCreateInput): Promise<CloudOpenResult> {
+  /** `approved` is for a caller that asked the person itself, so they are not asked twice. */
+  async createAndOpen(
+    input: CloudCreateInput,
+    options: { approved?: boolean; copyId?: string } = {},
+  ): Promise<CloudOpenResult> {
     if (!input.consentConfirmed) {
       throw new Error("Confirm provisioning consent before creating a cloud machine.");
     }
@@ -143,7 +147,7 @@ export class CloudMachineManager {
     }
     this.#creating.add(input.provider);
     try {
-      const result = await this.#create(input);
+      const result = await this.#create(input, options);
       if (result.problem) this.options.log?.(`create ${input.provider}`, result.problem);
       return result;
     } catch (error) {
@@ -154,12 +158,12 @@ export class CloudMachineManager {
     }
   }
 
-  async #create(input: CloudCreateInput): Promise<CloudOpenResult> {
+  /** Asks the person to agree to machines being made on their account with this service. */
+  confirmCreate(input: Omit<CloudCreateInput, "consentConfirmed">, more?: string): Promise<boolean> {
     const plan = CLOUD_PROVIDER_PLANS[input.provider];
-    const client = this.options.providers[input.provider];
-    const approved = await this.options.confirm({
+    return this.options.confirm({
       title: `Create a ${plan.kind} on ${plan.displayName}?`,
-      message: `${plan.specsSummary}. ${plan.idleSummary} It runs on your ${plan.displayName} account and may be billed there. ${setupSummary(input.provider)}`,
+      message: `${plan.specsSummary}. ${plan.idleSummary} It runs on your ${plan.displayName} account and may be billed there. ${setupSummary(input.provider)}${more ? ` ${more}` : ""}`,
       detail: [
         `Service: ${plan.displayName} (${this.options.providers[input.provider].apiUrl})`,
         ...(input.name ? [`Name: ${input.name}`] : []),
@@ -167,7 +171,33 @@ export class CloudMachineManager {
       ].join("\n"),
       confirmLabel: "Create and connect",
     });
-    if (!approved) {
+  }
+
+  /** Whether a saved copy is what stopped a create, so making the machine without it can still work. */
+  static copyIsGone(error: unknown): boolean {
+    return error instanceof CloudProviderError && [400, 404, 410, 422].includes(error.status ?? 0);
+  }
+
+  /** Saves a machine as a copy for new ones. The caller stops ZLI on it first. */
+  async saveCopy(machineId: string, name: string): Promise<string | undefined> {
+    const at = await this.#client(machineId);
+    return at?.client.saveCopy?.(at.apiKey, at.remoteId, name);
+  }
+
+  async deleteCopy(provider: CloudProviderId, copyId: string): Promise<void> {
+    const client = this.options.providers[provider];
+    if (!client.deleteCopy) return;
+    try {
+      await client.deleteCopy(await this.#requireKey(provider), copyId);
+    } catch (error) {
+      if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
+    }
+  }
+
+  async #create(input: CloudCreateInput, options: { approved?: boolean; copyId?: string }): Promise<CloudOpenResult> {
+    const plan = CLOUD_PROVIDER_PLANS[input.provider];
+    const client = this.options.providers[input.provider];
+    if (!options.approved && !(await this.confirmCreate(input))) {
       throw new Error("Cloud machine creation was cancelled.");
     }
     const apiKey = await this.#requireKey(input.provider);
@@ -177,6 +207,7 @@ export class CloudMachineManager {
       sandbox = await client.createSandbox(apiKey, {
         ...(input.name ? { name: input.name } : {}),
         ...(input.templateId ? { templateId: input.templateId } : {}),
+        ...(options.copyId ? { copyId: options.copyId } : {}),
         ...(plan.kind === "server" ? { publicKey: await this.options.zliSsh.publicKey() } : {}),
       });
     } catch (error) {

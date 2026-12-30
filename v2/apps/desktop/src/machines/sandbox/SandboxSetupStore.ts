@@ -23,6 +23,7 @@ const StoredSetup = z.object({
   websites: z.array(SandboxWebsite).optional(),
   secrets: z.record(SandboxSecretName, Sealed),
   token: Sealed.optional(),
+  worked: z.boolean().optional(),
 });
 type StoredSetup = z.infer<typeof StoredSetup>;
 
@@ -97,6 +98,15 @@ export class SandboxSetupStore {
       return { ...file, setups: [...others, next].sort((a, b) => a.repo.localeCompare(b.repo)) };
     });
     return shown(next);
+  }
+
+  /** Notes that a setup ran to the end. */
+  async setWorked(repo: string): Promise<void> {
+    if (!this.#find(repo) || this.#find(repo)?.worked) return;
+    await this.#change((file) => ({
+      ...file,
+      setups: file.setups.map((setup) => (same(setup.repo, repo) ? { ...setup, worked: true } : setup)),
+    }));
   }
 
   async remove(repo: string): Promise<void> {

@@ -7,8 +7,10 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  agentSignInScript,
   cloneScript,
   commandsScript,
+  forgetMachineScript,
   gitHubScript,
   gitHubSignOutScript,
   quote,
@@ -61,6 +63,21 @@ describe("scriptOutcome", () => {
 });
 
 describe.skipIf(!shell)("setup scripts in a real shell", { timeout: 60_000 }, () => {
+  it("signs an agent in once, keeps a sign-in Codex already has, and forgets it all before a copy", () => {
+    const script = agentSignInScript({ env: { ANTHROPIC_API_KEY: "it's a key" }, codexKey: "sk-1" });
+    expect(run(script)).toEqual({ ok: true, value: "changed" });
+    expect(run(script)).toEqual({ ok: true, value: "same" });
+    const codex = join(home, ".codex", "auth.json");
+    expect(JSON.parse(readFileSync(codex, "utf8"))).toEqual({ OPENAI_API_KEY: "sk-1" });
+    run(agentSignInScript({ env: {}, codexKey: "sk-2" }));
+    expect(readFileSync(codex, "utf8")).toContain("sk-1");
+    const data = join(home, "data", "zli-remote");
+    mkdirSync(data, { recursive: true });
+    const env = { XDG_DATA_HOME: join(home, "data").replaceAll("\\", "/") };
+    expect(run(forgetMachineScript(), env).ok).toBe(true);
+    expect([existsSync(data), existsSync(join(home, ".zli", "env.d"))]).toEqual([false, false]);
+  });
+
   it("writes secrets exactly as typed and says whether anything changed", () => {
     const value = `it's "two" $HOME \`date\` \\ end`;
     const script = secretsScript("Octo/App", { KEY: value, OTHER: "x" });
