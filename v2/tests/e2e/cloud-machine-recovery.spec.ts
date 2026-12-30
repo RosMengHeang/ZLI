@@ -40,8 +40,16 @@ test("a machine that cannot be reached stays in the list, and trying again does 
   const { repo, root } = await createGitFixture();
   const app = await launchDesktop(repo, root, { env: { BOAT_API_BASE: boat.url } });
   try {
-    await app.app.evaluate(({ dialog }) => {
+    await app.app.evaluate(({ dialog, safeStorage }) => {
       dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+      // CI's Linux has no keychain, and ZLI refuses to save an API key without one.
+      safeStorage.isAsyncEncryptionAvailable = async () => true;
+      safeStorage.getSelectedStorageBackend = () => "gnome_libsecret";
+      safeStorage.encryptStringAsync = async (text) => Buffer.from(`sealed:${text}`);
+      safeStorage.decryptStringAsync = async (sealed) => ({
+        result: sealed.toString().slice("sealed:".length),
+        shouldReEncrypt: false,
+      });
     });
     const page = app.page;
     await page.getByRole("button", { name: "Settings" }).click();

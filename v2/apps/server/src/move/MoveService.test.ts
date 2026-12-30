@@ -403,8 +403,9 @@ describe("moving a chat", () => {
     });
     await transfer(here, there, MOVE, info);
     const path = join(there.moves, MOVE, "chat.zlimove");
-    await truncate(path, info.bytes - 1);
-    await writeFile(path, "x", { flag: "a" });
+    const damaged = await readFile(path);
+    damaged[damaged.length - 1] = (damaged.at(-1) ?? 0) ^ 0xff;
+    await writeFile(path, damaged);
     await expect(there.call({ type: "machine.move.prepare", moveId: MOVE })).rejects.toThrow("damaged");
     expect((await there.projection()).projects).toEqual([]);
   });
