@@ -342,6 +342,8 @@ function WorkspaceApp() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [worktreeDialogProject, setWorktreeDialogProject] = useState<ProjectProjection>();
   const [cloneOpen, setCloneOpen] = useState(false);
+  // Text typed on the first screen before cloning, for the chat that opens in the clone.
+  const cloneTyped = useRef<string>(undefined);
   const [newAgentProject, setNewAgentProject] = useState<ProjectProjection | "default">();
   const [issuesProject, setIssuesProject] = useState<ProjectProjection | "default">();
   // A chat that asked for an issue to attach, set while the picker is open for it.
@@ -1564,7 +1566,7 @@ function WorkspaceApp() {
     [bridge, scratchProjectId],
   );
   /** A chat outside any project, in a folder of its own that ZLI keeps for quick questions. */
-  const startScratchChat = async () => {
+  const startScratchChat = async (typed?: string) => {
     setPaletteOpen(false);
     if (!bridge?.scratch) {
       showError("The desktop bridge is unavailable. Start ZLI from Electron.");
@@ -1610,6 +1612,7 @@ function WorkspaceApp() {
         ...(accountId ? { accountId } : {}),
         createdAt: new Date().toISOString(),
       };
+      if (typed) seedComposerDraft(launch.sessionId, typed);
       updateWorkbench((state) => ({
         ...state,
         pending: [...state.pending, launch],
@@ -4157,7 +4160,11 @@ function WorkspaceApp() {
                         agent={firstChatAgent}
                         onPickFolder={pickChatFolder}
                         onOpenChat={openFirstChat}
-                        onScratchChat={bridge.scratch ? () => void startScratchChat() : undefined}
+                        onCloneProject={(typed) => {
+                          cloneTyped.current = typed;
+                          setCloneOpen(true);
+                        }}
+                        onScratchChat={bridge.scratch ? (typed) => void startScratchChat(typed) : undefined}
                       />
                     ) : visibleTiles.length === 0 ? (
                       <GridEmptyState
@@ -4658,9 +4665,18 @@ function WorkspaceApp() {
               {cloneOpen ? (
                 <CloneDialog
                   nearProject={(contextProject ?? projection?.projects[0])?.path}
-                  onClose={() => setCloneOpen(false)}
+                  onClose={() => {
+                    cloneTyped.current = undefined;
+                    setCloneOpen(false);
+                  }}
                   onCloned={async (path) => {
                     setCloneOpen(false);
+                    const typed = cloneTyped.current;
+                    cloneTyped.current = undefined;
+                    if (typed) {
+                      await openFirstChat({ path, name: path.split(/[\\/]/u).at(-1) ?? path }, typed);
+                      return;
+                    }
                     const added = await registerProjectPath(path);
                     if ("error" in added) {
                       if (!added.late) showError(added.error);

@@ -268,7 +268,6 @@ export function Composer({
   active = false,
   draftKey,
   peopleItems,
-  issueRequest,
   clearRequest,
   worktreeId,
   commands = NO_COMMANDS,
@@ -374,8 +373,6 @@ export function Composer({
   active?: boolean | undefined;
   /** Keeps the unsent text for this chat when its message box is replaced. */
   draftKey?: string | undefined;
-  /** Changes to a new number to open the issue picker, as the new-chat screen's "Start from an issue" does. */
-  issueRequest?: number | undefined;
   /** Changes to a new number to empty the text, as when it went on with the chat to another machine. */
   clearRequest?: number | undefined;
   /**
@@ -885,11 +882,6 @@ export function Composer({
       projectId,
       onPick: (issue) => addPastedText(issuePrompt(issue), `${issue.reference}.md`),
     });
-  const issueNonce = issueRequest;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new nonce is the request; pickIssue changes every render.
-  useEffect(() => {
-    if (issueNonce) pickIssue();
-  }, [issueNonce]);
 
   const effortShown = reasoningLevels.length > 0 && onReasoningEffortChange !== undefined;
   // One "+" holds what the footer used to spread out: files, a picture of an open window, an issue, the other

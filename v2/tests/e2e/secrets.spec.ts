@@ -91,7 +91,12 @@ test("asks for a secret on a card, and lets commands use it without showing it o
     const zli = (...args: string[]) =>
       promisify(execFile)(process.execPath, [join(V2_ROOT, "apps/desktop/dist/zli.js"), ...args], {
         cwd: folder,
-        env: { ...process.env, ZLI_BROWSER_CONTROL_FILE: controlFile, ZLI_WORKTREE_ID: undefined },
+        env: {
+          ...process.env,
+          ZLI_BROWSER_CONTROL_FILE: controlFile,
+          ZLI_WORKTREE_ID: undefined,
+          ZLI_AGENT_PROOF: undefined,
+        },
       });
     const print = "console.log(process.env.STRIPE_API_KEY.length + ' ' + process.env.STRIPE_API_KEY)";
     const ran = await zli("secret", "run", ref, "--", process.execPath, "-e", print);
