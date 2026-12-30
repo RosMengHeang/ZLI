@@ -3,20 +3,25 @@ import {
   type BuddyGroup,
   type BuddyProjection,
   buddyNamed,
+  buddyWorkRule,
   dependentsOf,
   findBuddy,
   firstSentence,
   type GoalProjection,
   groupTargets,
   isBuddyHome,
+  isBusyTask,
   isOpenTask,
   isTeam,
+  MANAGE,
   MAX_BUDDIES,
   MAX_GOAL,
   MAX_GROUPS,
   MAX_HANDOFF_DEPTH,
   MAX_OPEN_JOBS,
   MAX_TEAM_TASKS,
+  mutedAs,
+  ownChat,
   type RuntimeProjection,
   screenNote,
   type TaskProjection,
@@ -26,6 +31,7 @@ import {
   taskSpend,
   teamDefaults,
   teamTargets,
+  WATCH,
 } from "@zli-v2/contracts";
 
 import { type DomainDecision, DomainError } from "./decider.js";
@@ -82,6 +88,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
             messageId: command.messageId,
             text: command.text,
             from: sender.buddyId,
+            ...(command.helps ? { helps: command.helps } : {}),
           },
         ];
       }
@@ -110,10 +117,12 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
           text: command.text,
           ...(command.from ? { from: command.from } : {}),
           ...(command.to ? { to: command.to } : {}),
+          ...(command.helps ? { helps: command.helps } : {}),
           ...(command.unanswered ? { unanswered: true } : {}),
           ...(command.progress ? { progress: true } : {}),
           ...(command.team ? { team: command.team } : {}),
           ...(command.asks ? { asks: command.asks } : {}),
+          ...(command.signIn ? { signIn: command.signIn } : {}),
         },
       ];
     }
@@ -274,8 +283,92 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       return projection.buddySettings?.paused ? [] : [{ type: "buddies.paused" }];
     case "buddies.resume":
       return projection.buddySettings?.paused ? [{ type: "buddies.resumed" }] : [];
+    case "buddies.jobs.set": {
+      const { type: _, ...change } = command;
+      return [{ type: "buddies.jobs.changed", ...change }];
+    }
     case "buddies.quality":
       return [{ type: "buddies.quality.changed", quality: command.quality }];
+    case "buddies.watch.set":
+      return (projection.buddySettings?.watch?.on ?? false) === command.on
+        ? []
+        : [{ type: "buddies.watch.changed", on: command.on }];
+    case "buddies.watch.offered":
+      return projection.buddySettings?.watch?.offered ? [] : [{ type: "buddies.watch.offer.made" }];
+    case "buddies.watch.mute": {
+      const thread = projection.threads.find((entry) => [entry.threadId, mutedAs(entry)].includes(command.threadId));
+      if (command.muted && !thread) throw new DomainError("thread_missing", "That chat no longer exists.");
+      const threadId = thread ? mutedAs(thread) : command.threadId;
+      const muted = projection.buddySettings?.watch?.muted.includes(threadId) ?? false;
+      if (muted === command.muted) return [];
+      const given = command.muted && (projection.managed ?? []).some(({ chat }) => chat === threadId);
+      return [
+        ...(given ? [{ type: "buddies.manage.removed" as const, chat: threadId }] : []),
+        { type: "buddies.watch.muted", threadId, muted: command.muted },
+      ];
+    }
+    case "buddies.follow.set": {
+      const { follow } = command;
+      requireChat(projection, follow.watch);
+      if (follow.to !== undefined) {
+        requireChat(projection, follow.to);
+        if (follow.to === follow.watch) throw new DomainError("follow_target", "A chat cannot follow up on itself.");
+      }
+      const others = (projection.follows ?? []).filter((entry) => entry.followId !== follow.followId);
+      if (others.length >= WATCH.follows)
+        throw new DomainError("follow_limit", `You have ${WATCH.follows} follow-ups already. Remove one first.`);
+      return [{ type: "buddies.follow.added", follow }];
+    }
+    case "buddies.follow.remove":
+      return (projection.follows ?? []).some((follow) => follow.followId === command.followId)
+        ? [{ type: "buddies.follow.removed", followId: command.followId }]
+        : [];
+    case "buddies.manage.set": {
+      const thread = projection.threads.find((entry) => [entry.threadId, mutedAs(entry)].includes(command.threadId));
+      if (!thread) throw new DomainError("thread_missing", "That chat no longer exists.");
+      const primary = (projection.buddies ?? []).find((buddy) => buddy.role === "primary" && !buddy.archived);
+      if (!primary) throw new DomainError("buddy_missing", "You have no Primary buddy to give it to.");
+      if (!ownChat(thread) || buddyWorkRule(projection)(thread))
+        throw new DomainError("manage_chat", "Another agent or buddy already looks after this chat.");
+      const chat = mutedAs(thread);
+      if ((projection.managed ?? []).filter((entry) => entry.chat !== chat).length >= MANAGE.chats)
+        throw new DomainError(
+          "manage_limit",
+          `${primary.name} has ${MANAGE.chats} chats already. Take one back first.`,
+        );
+      const muted = projection.buddySettings?.watch?.muted.includes(chat);
+      return [
+        ...(muted ? [{ type: "buddies.watch.muted" as const, threadId: chat, muted: false }] : []),
+        { type: "buddies.manage.added", managed: { chat, ...(command.goal ? { goal: command.goal } : {}) } },
+      ];
+    }
+    case "buddies.manage.remove": {
+      const thread = projection.threads.find((entry) => entry.threadId === command.threadId);
+      const chat = thread ? mutedAs(thread) : command.threadId;
+      return (projection.managed ?? []).some((entry) => entry.chat === chat)
+        ? [{ type: "buddies.manage.removed", chat }]
+        : [];
+    }
+    case "buddies.manage.stop":
+      throw new DomainError("unsupported_command", "This is decided with the chats it stops.");
+    case "buddies.manage.step": {
+      const { type: _type, ...step } = command;
+      return (projection.managed ?? []).some((entry) => entry.chat === command.chat)
+        ? [{ type: "buddies.manage.stepped", ...step }]
+        : [];
+    }
+    case "buddy.report.post": {
+      requireBuddy(projection, command.buddyId);
+      if ((projection.buddyMessages ?? []).some((message) => message.messageId === command.messageId)) return [];
+      return [{ ...command, type: "buddy.report.posted" }];
+    }
+    case "buddy.report.settle": {
+      const report = projection.buddyMessages?.find((message) => message.messageId === command.messageId)?.report;
+      const item = report?.items.find((entry) => entry.itemId === command.itemId);
+      return item && !item.settled ? [{ ...command, type: "buddy.report.settled" }] : [];
+    }
+    case "buddy.report.pass":
+      throw new DomainError("unsupported_command", "This is decided with the chat it goes to.");
     case "buddies.about.add": {
       // Every buddy reads these, so they get the same check as a buddy's own notes.
       const clean = safeNote(command.note.text);
@@ -311,7 +404,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
         );
       if (parent && parent.buddyId === buddy.buddyId && command.task.origin.kind === "agent")
         throw new DomainError("handoff_invalid", "Hand this to another buddy, not yourself.");
-      const open = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId && isOpenTask(task)).length;
+      const open = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId && isBusyTask(task)).length;
       if (open >= MAX_OPEN_JOBS)
         throw new DomainError(
           "job_limit",
@@ -341,6 +434,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
           status: command.status,
           ...(command.needs ? { needs: command.needs } : {}),
           ...(command.nudged ? { nudged: true as const } : {}),
+          ...(command.fresh ? { fresh: true as const } : {}),
         },
       ];
     }
@@ -398,6 +492,22 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       if (!task.threadId || !["ready", "working", "needs_you", "failed", "stopped"].includes(task.status))
         throw new DomainError("task_closed", "This job can no longer be changed. Give a new job instead.");
       return [{ type: "task.revised", taskId: task.taskId, note: command.note }];
+    }
+    case "task.continue": {
+      const task = requireTask(projection, command.taskId);
+      if (task.status !== "working") return [];
+      return [
+        {
+          type: "task.continued",
+          taskId: task.taskId,
+          note: command.note,
+        },
+      ];
+    }
+    case "task.wait": {
+      const task = requireTask(projection, command.taskId);
+      if (task.status !== "working" || task.waitsUntil === command.until) return [];
+      return [{ type: "task.waiting", taskId: task.taskId, ...(command.until ? { until: command.until } : {}) }];
     }
     case "task.ship": {
       const task = requireTask(projection, command.taskId);
@@ -902,6 +1012,11 @@ function requireBuddy(projection: RuntimeProjection, buddyId: string): BuddyProj
   const buddy = findBuddy(projection, buddyId);
   if (!buddy) throw new DomainError("buddy_missing", `No buddy with id ${buddyId}.`);
   return buddy;
+}
+
+function requireChat(projection: RuntimeProjection, threadId: string): void {
+  if (!projection.threads.some((thread) => thread.threadId === threadId))
+    throw new DomainError("thread_missing", "That chat no longer exists.");
 }
 
 function findTask(projection: RuntimeProjection, taskId: string): TaskProjection | undefined {

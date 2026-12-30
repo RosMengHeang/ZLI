@@ -219,6 +219,53 @@ describe("Cursor and Droid chats", () => {
     expect(writes[1]).toContain("ZLI_AGENT_PROOF");
   });
 
+  it("starts a judging chat without ZLI's servers, the person's, or a way to reach either", async () => {
+    const cwd = await fakeClis(["claude", "codex"]);
+    const asked = vi.fn(async () => [spec]);
+    const writeMcpConfig = vi.fn(async () => join(cwd, "test.json"));
+    const registry = createProviderRegistry(
+      { CODEX_HOME: cwd },
+      {
+        browserTool: {
+          command: "/zli",
+          script: "/browser.js",
+          agentScript: "/agent.js",
+          controlFile: "/control",
+          shimDir: "/bin",
+          mcpConfigDir: cwd,
+          callerProof: () => "proof",
+        },
+        mcpServers: asked,
+        writeMcpConfig,
+        instructionsDir: cwd,
+      },
+    );
+    await writeFile(join(cwd, "config.toml"), '[mcp_servers.linear]\nurl = "https://example.com"\n');
+    const claude = vi.spyOn(ClaudeCodeClient, "start").mockResolvedValue(client as never);
+    const startSession = vi.fn(async (_input: { config?: unknown }) => ({ providerThreadId: "t" }));
+    vi.spyOn(CodexAppServerClient, "connect").mockResolvedValue({ ...client, startSession } as never);
+    const input = {
+      threadId: ThreadId.parse("33333333-3333-4333-8333-333333333333"),
+      cwd,
+      worktreeId: "wt",
+      permissionMode: "read-only" as const,
+      unattended: true,
+      judging: true,
+    };
+    await registry.get("claude-code")?.startSession(input);
+    await registry.get("codex")?.startSession(input);
+    expect(asked).not.toHaveBeenCalled();
+    expect(writeMcpConfig).not.toHaveBeenCalled();
+    const started = claude.mock.lastCall?.[0];
+    expect(started).toMatchObject({ judging: true, unattended: true, permissionMode: "read-only" });
+    for (const key of ["mcpConfig", "env", "appendSystemPromptFile"]) expect(started).not.toHaveProperty(key);
+    expect(startSession.mock.lastCall?.[0]?.config).toMatchObject({
+      "features.shell_tool": false,
+      "mcp_servers.linear.enabled": false,
+    });
+    expect(JSON.stringify(startSession.mock.lastCall)).not.toContain("proof");
+  });
+
   it("gives a Grok Build chat its own proof", async () => {
     const cwd = await fakeClis([]);
     const registry = createProviderRegistry(

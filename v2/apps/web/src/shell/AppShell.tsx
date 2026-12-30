@@ -1,6 +1,7 @@
 import { buddyPageOf, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
   type Account,
+  buddyChatRule,
   buddyWorkRule,
   isBuddyHome,
   isWorktreeSetupBlocking,
@@ -541,9 +542,9 @@ function WorkspaceApp() {
   // Side questions belong to the chat that asked them, so they are neither tiles nor sidebar rows.
   const sideChatIds = useSideChatIds();
   // A buddy's chat with the person lives on the buddy's page, not in the project lists.
-  const buddyChatIds = useMemo(
-    () => new Set((projection?.buddies ?? []).flatMap((buddy) => (buddy.chatThreadId ? [buddy.chatThreadId] : []))),
-    [projection?.buddies],
+  const isBuddyChat = useMemo(
+    () => buddyChatRule({ buddies: projection?.buddies, tasks: projection?.tasks }),
+    [projection?.buddies, projection?.tasks],
   );
   const sessions = useMemo(
     () =>
@@ -553,10 +554,10 @@ function WorkspaceApp() {
               !sideChatIds.has(session.sessionId) &&
               // A side chat the person opened on their phone.
               !session.thread?.forkOf &&
-              !(session.thread && buddyChatIds.has(session.thread.threadId)),
+              !(session.thread && isBuddyChat(session.thread)),
           )
         : [],
-    [projection, workbench.pending, workbench.chats, sideChatIds, buddyChatIds],
+    [projection, workbench.pending, workbench.chats, sideChatIds, isBuddyChat],
   );
   /** Asks one tile to open its New chat menu, so the person picks blank or recent context each time. */
   const readyWorktreeIds = useMemo(() => {
@@ -600,7 +601,7 @@ function WorkspaceApp() {
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
   const listed = useMemo(() => {
     const parents = sessionParents(sessions);
-    const isBuddyWork = buddyWorkRule(projection?.buddies);
+    const isBuddyWork = buddyWorkRule({ buddies: projection?.buddies, tasks: projection?.tasks });
     return sessions.filter(
       (session) =>
         session.sessionId === workbench.activeSessionId ||
@@ -610,7 +611,7 @@ function WorkspaceApp() {
           (session.mode === "chat" && parents.has(session.sessionId))
         ),
     );
-  }, [sessions, workbench.activeSessionId, projection?.buddies]);
+  }, [sessions, workbench.activeSessionId, projection?.buddies, projection?.tasks]);
   const tiles = useMemo(() => {
     const closed = new Set(workbench.closed);
     return listed.filter((session) => !closed.has(session.sessionId));
@@ -4023,6 +4024,10 @@ function WorkspaceApp() {
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
               onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
               onMoveToMachine={moveApi ? askMove : undefined}
+              onMuteChat={(threadId, muted) => void send({ type: "buddies.watch.mute", threadId, muted })}
+              onManageChat={(threadId, given) =>
+                void send({ type: given ? "buddies.manage.set" : "buddies.manage.remove", threadId })
+              }
               onSelectWorktree={(worktree) => {
                 machineFrames.back();
                 setNotice(undefined);

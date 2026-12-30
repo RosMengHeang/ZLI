@@ -14,12 +14,14 @@ import { relativeTime } from "../sessions/sessions.js";
 
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
-import { IconButton } from "../ui/Button.js";
+import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { Menu, type MenuRequest } from "../ui/Menu.js";
 import { buddyStatus, buddyStyle, statusMood, TeamSettingsDialog } from "./BuddiesPane.js";
+import { BoardLine } from "./ChatBoard.js";
 import { ConnectedAppsDialog } from "./ConnectedAppsDialog.js";
-import { GroupDialog, GroupMark, groupPageId, groupStatus, memberLine } from "./Groups.js";
+import { GroupMark } from "./GroupMark.js";
+import { GroupDialog, groupPageId, groupStatus, memberLine } from "./Groups.js";
 import { NewBuddyDialog } from "./NewBuddyDialog.js";
 import { teamPageId, teamStatus } from "./TeamView.js";
 import { moveBuddy } from "./team.js";
@@ -47,7 +49,6 @@ export function BuddyList({
   run: Run;
   onSelect(buddyId: string | undefined): void;
 }) {
-  const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
   const [grouping, setGrouping] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -103,12 +104,8 @@ export function BuddyList({
   };
   const waiting = needsYou(projection);
   const paused = projection.buddySettings?.paused ?? false;
-  const needle = query.trim().toLowerCase();
-  const shown = needle
-    ? team.filter((buddy) => `${buddy.name} ${buddy.title ?? ""}`.toLowerCase().includes(needle))
-    : team;
-  const primary = !needle ? shown.find((buddy) => buddy.role === "primary") : undefined;
-  const mates = primary ? shown.filter((buddy) => buddy.buddyId !== primary.buddyId) : shown;
+  const primary = team.find((buddy) => buddy.role === "primary");
+  const mates = team.filter((buddy) => buddy !== primary);
   const groups = groupsOf(projection);
   // Teams started before groups, or outside one, stay reachable while they run and for a while after.
   const loose = teamsOf(projection).filter((entry) => !entry.groupId);
@@ -140,24 +137,12 @@ export function BuddyList({
       {/* Paused says so where the team is listed, with the way back one click away. */}
       {paused ? (
         <div className="buddy-list-paused" role="status">
-          <Icon name="pause" size={13} />
-          <span>Paused. Nothing new starts.</span>
-          <button type="button" onClick={() => void run({ type: "buddies.resume" })}>
+          <Icon name="pause" size={14} />
+          <span title="Nothing new starts until you resume">Buddies are paused</span>
+          <Button size="xs" onClick={() => void run({ type: "buddies.resume" })}>
             Resume
-          </button>
+          </Button>
         </div>
-      ) : null}
-      {team.length > 4 ? (
-        <label className="buddy-list-find">
-          <Icon name="search" size={14} />
-          <input
-            type="search"
-            placeholder="Find a buddy"
-            aria-label="Find a buddy"
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-          />
-        </label>
       ) : null}
       <div className="buddy-list-scroll">
         {primary
@@ -197,6 +182,7 @@ export function BuddyList({
                     <span className="buddy-primary-name buddies-row-name">
                       <span className="buddy-list-person">{primary.name}</span>
                     </span>
+                    <BoardLine projection={projection} />
                     {primary.lastLine?.text ? <span className="sr-only">{primary.lastLine.text}</span> : null}
                     {status.tone === "is-warn" ? (
                       <span className="sr-only">
@@ -229,7 +215,7 @@ export function BuddyList({
                   <li
                     key={buddy.buddyId}
                     className={`buddies-row${dragged === buddy.buddyId ? " is-dragging" : ""}`}
-                    draggable={buddy.role !== "primary" && !needle}
+                    draggable={buddy.role !== "primary"}
                     onDragStart={() => setDragged(buddy.buddyId)}
                     onDragEnd={() => setDragged(undefined)}
                     onDragOver={(event) => {
@@ -278,55 +264,52 @@ export function BuddyList({
               })}
             </ul>
           ) : null}
-          {shown.length === 0 ? <p className="buddy-list-empty">No buddy by that name.</p> : null}
         </section>
 
-        {!needle ? (
-          <section className="buddy-list-section" aria-label="Groups">
-            <h3 className="buddy-list-heading buddy-label">
-              Groups {groups.length > 0 ? <span>· {groups.length}</span> : null}
-            </h3>
-            <ul className="buddy-list-items">
-              {groups.map((group) => {
-                const page = groupPageId(group.groupId);
-                const members = groupMembers(projection, group);
-                const status = groupStatus(projection, group);
-                const active = selectedId === page;
-                return (
-                  <li key={group.groupId}>
-                    <button
-                      type="button"
-                      className={`buddy-list-row buddies-row-main is-group${active ? " is-active" : ""}`}
-                      aria-current={active ? "page" : undefined}
-                      title={memberLine(members)}
-                      onClick={() => onSelect(page)}
-                    >
-                      <GroupMark members={members} projection={projection} />
-                      <span className="buddy-list-text">
-                        <span className="buddy-list-name buddies-row-name">
-                          <span className="buddy-list-group-name">{group.name}</span>
-                          {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
-                        </span>
+        <section className="buddy-list-section" aria-label="Groups">
+          <h3 className="buddy-list-heading buddy-label">
+            Groups {groups.length > 0 ? <span>· {groups.length}</span> : null}
+          </h3>
+          <ul className="buddy-list-items">
+            {groups.map((group) => {
+              const page = groupPageId(group.groupId);
+              const members = groupMembers(projection, group);
+              const status = groupStatus(projection, group);
+              const active = selectedId === page;
+              return (
+                <li key={group.groupId}>
+                  <button
+                    type="button"
+                    className={`buddy-list-row buddies-row-main is-group${active ? " is-active" : ""}`}
+                    aria-current={active ? "page" : undefined}
+                    title={memberLine(members)}
+                    onClick={() => onSelect(page)}
+                  >
+                    <GroupMark members={members} leadId={group.leadId} projection={projection} />
+                    <span className="buddy-list-text">
+                      <span className="buddy-list-name buddies-row-name">
+                        <span className="buddy-list-group-name">{group.name}</span>
+                        {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
                       </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            <button
-              type="button"
-              className="buddy-list-row buddies-row-main is-new-group"
-              onClick={() => setGrouping(true)}
-            >
-              <span className="group-mark is-new" aria-hidden="true">
-                <Icon name="plus" size={16} />
-              </span>
-              <span>New group</span>
-            </button>
-          </section>
-        ) : null}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <button
+            type="button"
+            className="buddy-list-row buddies-row-main is-new-group"
+            onClick={() => setGrouping(true)}
+          >
+            <span className="group-mark is-new" aria-hidden="true">
+              <Icon name="plus" size={16} />
+            </span>
+            <span>New group</span>
+          </button>
+        </section>
 
-        {!needle && teams.length > 0 ? (
+        {teams.length > 0 ? (
           <section className="buddy-list-section" aria-label="Other work">
             <h3 className="buddy-list-heading buddy-label">
               Other work <span>· {teams.length}</span>

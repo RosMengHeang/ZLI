@@ -167,6 +167,24 @@ describe("demo desktop", () => {
     await link.settled();
   });
 
+  it("gives a chat to the Primary, takes it back, and stops them all", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().projection !== undefined);
+    const managed = () => link.getSnapshot().projection?.managed ?? [];
+    await link.command({ type: "buddies.manage.set", threadId: ids.working, goal: "Ready for review" });
+    await until(() => managed().length === 1);
+    expect(managed()[0]).toMatchObject({ goal: "Ready for review" });
+    await link.command({ type: "buddies.manage.remove", threadId: ids.working });
+    await until(() => managed().length === 0);
+    await link.command({ type: "buddies.manage.set", threadId: ids.working });
+    await until(() => managed().length === 1);
+    await link.command({ type: "buddies.manage.stop" });
+    await until(() => managed().length === 0);
+    link.pause();
+    await link.settled();
+  });
+
   it("offers Push after a commit that was not pushed", async () => {
     const link = demoLink();
     link.start();

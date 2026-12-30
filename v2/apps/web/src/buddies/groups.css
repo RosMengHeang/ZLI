@@ -1,18 +1,16 @@
-/* Groups: the mark that pictures a group, the group's chat, and its work and members beside it. */
+/* Groups: the mark that pictures a group, the group's chat, and what each member is doing beside it. */
 
-/* One square tile, --mark wide, whatever the member count. Its places are a 2 by 2 grid; nothing overlaps. */
-.group-mark { display: inline-grid; width: var(--mark, 42px); height: var(--mark, 42px); flex: 0 0 auto; grid-template: repeat(2, var(--place)) / repeat(2, var(--place)); gap: var(--gap); place-content: center; place-items: center; border-radius: calc(var(--mark, 42px) * .28); background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); }
-.group-mark:is(.is-0, .is-1, .is-new) { grid-template: none; }
-.group-mark.is-2 > :first-child { place-self: start; }
-.group-mark.is-2 > :last-child { grid-area: 2 / 2; place-self: end; }
-.group-mark.is-3 > :first-child { grid-column: 1 / -1; }
-.group-mark-more { color: var(--zli-muted); font-weight: 600; letter-spacing: -.04em; line-height: 1; }
+/* Members stand together in a square --mark wide. A line in the color behind the mark keeps bodies apart where they overlap. */
+.group-mark { position: relative; display: inline-grid; width: var(--mark, 42px); height: var(--mark, 42px); flex: 0 0 auto; place-items: center; }
+.group-mark-face { --behind: var(--zli-group-behind, var(--zli-surface)); position: absolute; display: block; filter: drop-shadow(1.5px 0 var(--behind)) drop-shadow(-1.5px 0 var(--behind)) drop-shadow(0 -1.5px var(--behind)) drop-shadow(0 1.5px var(--behind)); }
+.group-mark-face > .buddy-avatar { display: block; }
+.group-mark-more { position: absolute; right: -5px; bottom: -4px; padding: 0 3px; border-radius: 6px; background: var(--zli-group-behind, var(--zli-surface)); color: var(--zli-muted); font-size: var(--zli-text-2xs); font-weight: 600; line-height: 14px; }
 .group-mark-vacant { color: var(--zli-dim); }
-.group-mark.is-new { background: none; box-shadow: inset 0 0 0 1px var(--zli-border-strong); }
-/* A picture as light or as dark as the tile keeps an edge. */
-.group-mark .buddy-avatar-image { outline: 1px solid var(--zli-border-strong); outline-offset: -1px; }
+.group-mark.is-new { border-radius: 12px; box-shadow: inset 0 0 0 1px var(--zli-border-strong); }
+/* The hover color is see-through, so the line takes what it looks like over the page. */
+.buddy-list-row.is-group:is(:hover, .is-active) { --zli-group-behind: color-mix(in srgb, var(--zli-text) 5%, var(--zli-surface)); }
 /* A face in a mark is too small for a flag with a sign in it, so its flag is a plain dot that leaves the face clear. */
-.group-mark .buddy-avatar .buddy-avatar-flag { top: -1px; right: -1px; width: var(--dot); height: var(--dot); border-radius: 50%; box-shadow: 0 0 0 1px var(--zli-raised); }
+.group-mark .buddy-avatar .buddy-avatar-flag { top: 0; right: 0; width: var(--dot); height: var(--dot); border-radius: 50%; box-shadow: 0 0 0 1px var(--behind); }
 .group-mark .buddy-avatar .buddy-avatar-flag.is-busy { background: var(--zli-working); }
 .group-mark .buddy-avatar-flag > svg { display: none; }
 
@@ -20,18 +18,74 @@
 .buddy-list-row.is-new-group { color: var(--zli-muted); font-size: 12.5px; }
 
 .group-view { --buddy: var(--zli-accent); }
-.group-info-hero { gap: 8px; }
-.group-info-name { margin: 4px 0 0; color: var(--zli-text); font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
-/* The icon sits in the text line, so a long project name still ends in an ellipsis. */
-.group-info-hero .buddy-info-pill > svg { margin-right: 1px; vertical-align: -2px; }
-.group-info-section { display: flex; flex-direction: column; gap: 6px; }
-.group-info-section h4 { margin: 8px 0 0; }
-.group-info-empty { margin: 4px 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 1.45; }
-.group-info-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
-/* A piece of work: a card in the chat where it started, and a row in the details. */
+/* One frame around a job in the group's chat, and a moment of light when the details point at it. */
+.group-view .buddy-chat-card { padding: 0; background: none; box-shadow: none; }
+.group-view .buddy-chat-card .job-card { gap: 10px; padding: 14px 16px; border-radius: 14px; }
+.group-view .buddy-chat-card.is-shown .job-card { animation: group-card-shown 1.6s ease-out; }
+@keyframes group-card-shown { 0%, 40% { outline: 2px solid var(--zli-accent-line); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 2px; } }
+
+/* The window's own buttons lie over the top right corner on Windows and Linux: the details start under them. */
+.group-view .buddy-view-info-inner { padding-top: calc(14px + min(env(titlebar-area-height, 0px), (100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) * 100)); }
+.group-panel-close.btn { display: none; }
+@container buddy-view (max-width: 700px) { .group-panel-close.btn { display: inline-flex; } }
+
+/* Beside the chat: what each member is doing, then what got done. Text and space only; color is for state. */
+.group-panel-head { display: flex; min-height: 40px; flex: 0 0 auto; align-items: center; gap: 4px; }
+.group-panel-head > .group-mark { margin-right: 8px; }
+.group-panel-title { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.group-panel-name { min-width: 0; flex: 1; margin: 0; overflow: hidden; color: var(--zli-text); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.group-panel-sub { overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.group-panel-head > .btn { flex: 0 0 auto; color: var(--zli-muted); }
+.group-panel-empty { margin: 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 1.45; }
+
+/* A group's settings: one plain list of rows, what each does under its name, and its value on the right. */
+.gset { display: flex; flex-direction: column; }
+.gset-row { display: flex; width: calc(100% + 16px); min-height: 52px; align-items: center; gap: 12px; margin: 0 -8px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; }
+button.gset-row:hover { background: var(--zli-hover); }
+button.gset-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.gset-text { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 1px; line-height: 1.4; }
+.gset-label { color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
+.gset-hint { color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.gset-hint.is-warn { color: var(--zli-amber-ink); }
+.gset-value { min-width: 0; flex: 0 1000 auto; margin-left: auto; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-sm); text-overflow: ellipsis; white-space: nowrap; }
+.gset-go { flex: 0 0 auto; margin-left: -6px; color: var(--zli-dim); }
+.gset-row > .bset-value { flex: 0 0 auto; max-width: 60%; margin-left: auto; }
+.gset-row > .bset-value:has(.bset-picker) { margin-right: calc(-1 * var(--zli-space-1-5)); }
+.gset-end { display: flex; gap: 4px; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--zli-border); }
+.gset-end > .btn { margin-left: -8px; color: var(--zli-muted); }
+.gset-end > .btn + .btn { margin-left: 0; }
+.gset-end > .gset-delete:hover { color: var(--zli-red-ink); }
+
+.group-doing, .group-panel-section ul { display: flex; flex: 0 0 auto; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.group-doing { gap: 2px; }
+.group-doing-row { display: flex; width: calc(100% + 16px); align-items: flex-start; gap: 10px; margin: 0 -8px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: default; font: inherit; font-size: var(--zli-text-sm); line-height: 1.4; text-align: left; }
+.group-doing-row:enabled:hover, button.group-panel-line:hover { background: var(--zli-hover); }
+.group-doing-row:focus-visible, button.group-panel-line:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.group-doing-text { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.group-doing-top { display: flex; min-width: 0; align-items: baseline; gap: 6px; }
+.group-doing-name { min-width: 0; overflow: hidden; color: var(--zli-text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.group-doing-lead { flex: 0 0 auto; color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.group-doing-aside { flex: 0 0 auto; margin-left: auto; color: var(--zli-muted); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
+.group-doing-line { overflow: hidden; color: var(--zli-text); text-overflow: ellipsis; white-space: nowrap; }
+.group-doing-step { overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.group-doing-row.is-warn .group-doing-aside { color: var(--zli-amber-ink); font-weight: 600; }
+.group-doing-row.is-bad .group-doing-aside { color: var(--zli-red-ink); font-weight: 600; }
+/* A question is read whole, up to three lines. */
+.group-doing-row.is-warn .group-doing-line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; }
+.group-doing-row.is-idle .group-doing-line { color: var(--zli-muted); }
+.group-panel-section .group-doing-row { align-items: center; }
+.group-panel-section .group-doing { margin: 0 0 -4px; }
+
+.group-panel-section { flex: 0 0 auto; padding-top: var(--zli-space-3); border-top: 1px solid var(--zli-border); }
+.group-panel-section h4 { margin: 0 0 4px; color: var(--zli-muted); font-size: var(--zli-text-xs); font-weight: 500; }
+.group-panel-line { display: flex; width: calc(100% + 16px); align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 -8px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--zli-text); cursor: default; font: inherit; font-size: var(--zli-text-sm); text-align: left; }
+.group-panel-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-panel-line > small { max-width: 45%; flex: 0 0 auto; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.group-panel-line.is-needs_you > small { color: var(--zli-amber-ink); }
+
+/* A piece of work: a card in the chat where it started, opening its page. */
 .group-work-card { display: flex; width: 100%; min-width: 0; align-items: center; gap: 10px; margin: 10px 0; padding: 10px 12px; border: 0; border-radius: 14px; background: var(--zli-card); box-shadow: inset 0 0 0 1px var(--zli-border); color: inherit; cursor: default; font: inherit; text-align: left; transition: box-shadow var(--zli-duration-fast) var(--zli-ease); }
-.group-info-section .group-work-card { margin: 0; }
 .group-work-card:hover { box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
 .group-work-card:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .group-work-icon { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border-radius: 9px; background: var(--zli-accent-soft); color: var(--zli-accent); }
@@ -43,12 +97,6 @@
 .group-work-card.is-needs_you .group-work-line { color: var(--zli-amber-ink); }
 .group-work-go { flex: 0 0 auto; color: var(--zli-dim); }
 
-/* Members: one row each, a click opens their own chat. */
-.group-members { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
-.group-member { display: flex; width: 100%; align-items: center; gap: 10px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; }
-.group-member:hover { background: var(--zli-hover); }
-.group-member:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
-
 /* The New group dialog: a member list to tick, then lead and project side by side. */
 .group-pick { display: flex; max-height: 248px; flex-direction: column; gap: 2px; margin: 0; padding: 4px; overflow-y: auto; border-radius: 12px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); list-style: none; }
 .group-pick-row { display: flex; width: 100%; align-items: center; gap: 10px; padding: 6px 8px; border: 0; border-radius: 9px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; }
@@ -57,7 +105,6 @@
 .group-pick-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .group-pick-tile { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border-radius: 9px; background: color-mix(in srgb, var(--buddy) 18%, var(--zli-card)); }
 .group-pick-name { color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
-.group-member .zli-pill { margin-left: auto; height: 20px; padding: 0 8px; font-size: var(--zli-text-2xs); }
 .group-pick-role { min-width: 0; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .group-pick-check { display: grid; width: 18px; height: 18px; flex: 0 0 auto; margin-left: auto; place-items: center; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--zli-border-strong); color: var(--zli-accent-ink); }
 .group-pick-row.is-on .group-pick-check { background: var(--zli-accent); box-shadow: none; }
@@ -70,14 +117,7 @@
 .buddy-needs { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; margin-left: auto; color: var(--zli-amber-ink); font-size: var(--zli-text-2xs); font-weight: 600; white-space: nowrap; }
 .buddy-needs::before { width: 6px; height: 6px; border-radius: 50%; background: var(--zli-amber); content: ""; }
 .buddy-view-chip .buddy-needs { margin-left: 2px; }
-
-/* What each member is on, pinned under the header as the chat scrolls. It shares the page's own color. */
-.group-pulse { position: sticky; top: 110px; z-index: 1; display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 0 8px; padding: 6px 2px 8px; background: var(--zli-surface); list-style: none; }
-.group-pulse-row { display: flex; max-width: 260px; align-items: center; gap: 6px; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: default; font: inherit; font-size: var(--zli-text-xs); }
-.group-pulse-row:hover { background: var(--zli-hover); }
-.group-pulse-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
-.group-pulse-name { flex: 0 0 auto; color: var(--zli-text); font-weight: 600; }
-.group-pulse-line { min-width: 0; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
-.group-pulse-row.is-working .group-pulse-line { color: var(--zli-text); }
-.group-pulse-row.is-warn .group-pulse-line { color: var(--zli-amber-ink); }
-.group-pulse-row.is-idle .group-pulse-line { color: var(--zli-dim); }
+/* "Needs you in" a group with a long name gives way to the buddy's own name. */
+.buddy-list-name > .buddy-list-person:not(:last-child) { max-width: 60%; flex: 0 0 auto; }
+.buddy-list-name > .buddy-needs { display: block; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.buddy-list-name > .buddy-needs::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
