@@ -56,6 +56,7 @@ import {
   ThreadRequestProjection,
   ThreadSuggestion,
   ThreadVisual,
+  ThreadVisualReadCommand,
   TurnUsage,
   UsageLimitStop,
 } from "./provider.js";
@@ -433,6 +434,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     activityId: z.string().min(1).max(200),
   }),
   ThreadAttachmentReadCommand,
+  ThreadVisualReadCommand,
   ...FileCommand.options,
   ...PullRequestCommand.options,
   ...GitChangesCommand.options,

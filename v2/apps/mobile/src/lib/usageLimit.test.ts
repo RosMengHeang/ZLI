@@ -20,7 +20,7 @@ describe("formatResetIn", () => {
 describe("usageLimitCopy", () => {
   it("offers to resume at reset while the reset is ahead", () => {
     expect(usageLimitCopy({ resetsAt: later(90) }, now)).toEqual({
-      short: "Resets in 1h 30m",
+      short: "Limit reached, resets in 1h 30m",
       detail: "Resets in 1h 30m.",
       action: "resume",
     });

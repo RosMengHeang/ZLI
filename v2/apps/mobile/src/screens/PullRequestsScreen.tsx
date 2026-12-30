@@ -1,17 +1,22 @@
 import type { PullRequestInfo, PullRequestStatusResult, WorktreeProjection } from "@zli-v2/contracts";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
-import { type PullRequestRead, pullRequestWorktrees, readPullRequest, timeAgo } from "../lib/pullRequests.js";
-import type { Tone } from "../lib/views.js";
+import {
+  POINTS_SHOWN,
+  type PullRequestRead,
+  pullRequestPoints,
+  pullRequestWorktrees,
+  readPullRequest,
+  timeAgo,
+} from "../lib/pullRequests.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
-import { AuthorAvatar, type AvatarStatus } from "../ui/AuthorAvatar.js";
-import { CheckTicks } from "../ui/CheckTicks.js";
-import { Button, EmptyState, Header, Segmented, Tappable } from "../ui/components.js";
+import { GUTTER, mono, radius, space, type, usePalette } from "../theme.js";
+import { AuthorAvatar } from "../ui/AuthorAvatar.js";
+import { Button, EmptyState, Header, SearchField, Section, Segmented, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
@@ -21,35 +26,6 @@ type Row = { worktree: WorktreeProjection; status: PullRequestStatusResult; pull
 type Ready = { worktree: WorktreeProjection; status: PullRequestStatusResult; ahead: number };
 
 const SILENT_PROBLEMS = new Set(["no_origin", "unknown_forge", "detached"]);
-
-/** Where a pull request stands, as the desktop's list words and colors it. `worded` states show their word. */
-function standing(pullRequest: PullRequestInfo): {
-  label: string;
-  tone: Tone;
-  worded: boolean;
-  avatarStatus: AvatarStatus;
-} {
-  if (pullRequest.state === "MERGED") {
-    return { label: "Merged", tone: "blue", worded: false, avatarStatus: "merged" };
-  }
-  if (pullRequest.state === "CLOSED") {
-    return { label: "Closed", tone: "neutral", worded: false, avatarStatus: "closed" };
-  }
-  const checks = pullRequest.checks ?? [];
-  if (checks.some((check) => check.state === "failed")) {
-    return { label: "Checks failed", tone: "red", worded: true, avatarStatus: "failed" };
-  }
-  if (checks.some((check) => check.state === "pending")) {
-    return { label: "Checks running", tone: "amber", worded: false, avatarStatus: "open" };
-  }
-  if (pullRequest.isDraft) {
-    return { label: "Draft", tone: "neutral", worded: true, avatarStatus: "draft" };
-  }
-  if (pullRequest.reviewDecision === "APPROVED") {
-    return { label: "Approved", tone: "green", worded: true, avatarStatus: "open" };
-  }
-  return { label: "Open", tone: "green", worded: false, avatarStatus: "open" };
-}
 
 function inFilter(pullRequest: PullRequestInfo, filter: Filter): boolean {
   if (filter === "open") return pullRequest.state === "OPEN";
@@ -79,11 +55,11 @@ const byUpdate = (left: Row, right: Row) =>
 
 /**
  * The pull requests of every branch: Open, Merged, and Closed tabs with counts, instant search,
- * and individually spaced cards with author avatars, checks, and diff stats.
+ * and cards that say in words what each one waits for.
  */
 export function PullRequestsScreen() {
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const online = snapshot.state.kind === "online";
@@ -180,31 +156,12 @@ export function PullRequestsScreen() {
         >
           {rows.length > 0 ? (
             <View style={local.controls}>
-              <View style={[local.searchWrap, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-                <Icon name="search" size={16} color={palette.dim} />
-                <TextInput
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder="Search title, #number, @author, branch"
-                  placeholderTextColor={palette.dim}
-                  returnKeyType="search"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[local.searchInput, { color: palette.text }]}
-                  accessibilityLabel="Search pull requests"
-                />
-                {query.length > 0 ? (
-                  <Tappable
-                    accessibilityRole="button"
-                    accessibilityLabel="Clear search"
-                    onPress={() => setQuery("")}
-                    focusRadius={radius.round}
-                    style={local.clearBtn}
-                  >
-                    <Icon name="x" size={14} color={palette.muted} />
-                  </Tappable>
-                ) : null}
-              </View>
+              <SearchField
+                label="Search pull requests"
+                placeholder="Title, #number, @author, branch"
+                value={query}
+                onChangeText={setQuery}
+              />
               <Segmented<Filter>
                 label="Filter pull requests"
                 value={filter}
@@ -234,17 +191,17 @@ export function PullRequestsScreen() {
           ) : null}
 
           {shown.length > 0 ? (
-            <View style={local.cards}>
+            <Section>
               {shown.map((row) => (
-                <PullCard key={row.worktree.worktreeId} row={row} project={projectName(row.worktree)} />
+                <PullRow key={row.worktree.worktreeId} row={row} project={projectName(row.worktree)} />
               ))}
-            </View>
+            </Section>
           ) : null}
 
           {filteredReady.length > 0 && filter === "open" ? (
-            <Group label="Ready to open" count={filteredReady.length}>
+            <Section title={`Ready to open  ${filteredReady.length}`}>
               {filteredReady.map((entry) => (
-                <ReadyCard
+                <ReadyRow
                   key={entry.worktree.worktreeId}
                   entry={entry}
                   project={projectName(entry.worktree)}
@@ -252,7 +209,7 @@ export function PullRequestsScreen() {
                   onOpened={() => void read()}
                 />
               ))}
-            </Group>
+            </Section>
           ) : null}
         </ScrollView>
       )}
@@ -260,143 +217,60 @@ export function PullRequestsScreen() {
   );
 }
 
-function Group({ label, count, children }: { label: string; count: number; children: ReactNode }) {
-  const palette = usePalette();
-  return (
-    <View style={local.group}>
-      <Text accessibilityRole="header" style={[local.heading, { color: palette.dim }]}>
-        {label}
-        <Text style={local.headingCount}>{`  ${count}`}</Text>
-      </Text>
-      <View style={local.cards}>{children}</View>
-    </View>
-  );
-}
-
-function DiffStatBar({ additions, deletions }: { additions: number; deletions: number }) {
-  const palette = usePalette();
-  const total = additions + deletions;
-  if (total === 0) return null;
-  const blocks = 5;
-  const addBlocks = additions === 0 ? 0 : Math.max(1, Math.round((additions / total) * blocks));
-  const delBlocks =
-    deletions === 0 ? 0 : Math.max(1, Math.min(blocks - addBlocks, Math.round((deletions / total) * blocks)));
-  const neutralBlocks = Math.max(0, blocks - addBlocks - delBlocks);
-  return (
-    <View style={local.diffStat}>
-      <Text style={local.diffText}>
-        <Text style={{ color: palette.tones.green.ink }}>{`+${additions}`}</Text>
-        <Text style={{ color: palette.tones.red.ink }}>{` −${deletions}`}</Text>
-      </Text>
-      <View style={local.diffBlocks}>
-        {Array.from({ length: addBlocks }).map((_, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: fixed 5-segment diffstat indicator.
-          <View key={`a-${i}`} style={[local.diffBlock, { backgroundColor: palette.tones.green.ink }]} />
-        ))}
-        {Array.from({ length: delBlocks }).map((_, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: fixed 5-segment diffstat indicator.
-          <View key={`d-${i}`} style={[local.diffBlock, { backgroundColor: palette.tones.red.ink }]} />
-        ))}
-        {Array.from({ length: neutralBlocks }).map((_, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: fixed 5-segment diffstat indicator.
-          <View key={`n-${i}`} style={[local.diffBlock, { backgroundColor: palette.border }]} />
-        ))}
-      </View>
-    </View>
-  );
-}
-
-function PullCard({ row, project }: { row: Row; project: string | undefined }) {
+function PullRow({ row, project }: { row: Row; project: string | undefined }) {
   const navigation = useNavigation();
   const palette = usePalette();
   const { pullRequest, worktree } = row;
-  const state = standing(pullRequest);
-  const tone = palette.tones[state.tone];
-  const checks = pullRequest.state === "CLOSED" ? [] : (pullRequest.checks ?? []);
-  const passed = checks.filter((check) => check.state === "passed").length;
+  const points = pullRequestPoints(pullRequest).slice(0, POINTS_SHOWN);
   const title = pullRequest.title ?? worktree.branch;
   const age = timeAgo(pullRequest.updatedAt)?.replace(" ago", "");
-  const branch = pullRequest.headRefName ?? worktree.branch;
   const author = pullRequest.author?.login;
-  const hasDiff = pullRequest.additions !== undefined && pullRequest.deletions !== undefined;
+  const { additions, deletions } = pullRequest;
 
   return (
     <Tappable
       accessibilityRole="button"
       accessibilityLabel={[
         title,
-        state.label,
+        ...(points.length > 0 ? points.map((point) => point.text) : [pullRequest.state.toLowerCase()]),
         `number ${pullRequest.number}`,
         author ? `by ${author}` : undefined,
         project,
-        checks.length > 0 ? `${passed} of ${checks.length} checks passed` : undefined,
       ]
         .filter(Boolean)
         .join(", ")}
       accessibilityHint="Shows its summary, checks and code"
       onPress={() => navigation.push({ name: "pull", worktreeId: worktree.worktreeId })}
-      focusRadius={radius.island}
-      style={({ pressed }) => [
-        local.card,
-        {
-          backgroundColor: pressed ? palette.raised : palette.surface,
-          borderColor: palette.border,
-        },
-      ]}
+      focusRadius={0}
+      style={({ pressed }) => [local.row, local.pull, pressed ? { backgroundColor: palette.raised } : null]}
     >
-      <View style={local.cardTop}>
-        <AuthorAvatar
-          login={author ?? project ?? `pr-${pullRequest.number}`}
-          size={36}
-          status={state.avatarStatus}
-          badgeBorderColor={palette.surface}
-        />
-        <View style={local.cardBody}>
-          <View style={local.titleLine}>
-            <Text style={[local.title, { color: palette.text }]} numberOfLines={2}>
-              {title}
-            </Text>
-            {age ? <Text style={[local.time, { color: palette.dim }]}>{age}</Text> : null}
-          </View>
-          <View style={local.meta}>
-            {state.worded ? (
-              <View style={[local.pill, { backgroundColor: tone.soft }]}>
-                <Text style={[local.pillText, { color: tone.ink }]}>{state.label}</Text>
-              </View>
-            ) : null}
-            <Text style={[local.metaMono, { color: palette.dim }]}>{`#${pullRequest.number}`}</Text>
-            {author ? (
-              <Text style={[local.metaText, { color: palette.muted }]} numberOfLines={1}>
-                {`@${author}`}
-              </Text>
-            ) : null}
-            {project ? (
-              <Text style={[local.metaText, local.project, { color: palette.dim }]} numberOfLines={1}>
-                {project}
-              </Text>
-            ) : null}
-          </View>
-        </View>
-      </View>
-
-      <View style={[local.cardFoot, { borderTopColor: palette.separator }]}>
-        <View style={local.branchWrap}>
-          <Icon name="branch" size={12} color={palette.dim} />
-          <Text style={[local.branchMono, { color: palette.muted }]} numberOfLines={1}>
-            {branch}
+      <AuthorAvatar login={author ?? project ?? `pr-${pullRequest.number}`} size={32} />
+      <View style={local.cardBody}>
+        <View style={local.titleLine}>
+          <Text style={[local.title, { color: palette.text }]} numberOfLines={2}>
+            {title}
           </Text>
+          {age ? <Text style={[local.time, { color: palette.dim }]}>{age}</Text> : null}
         </View>
-        <View style={local.footRight}>
-          {hasDiff ? (
-            <DiffStatBar additions={pullRequest.additions ?? 0} deletions={pullRequest.deletions ?? 0} />
-          ) : null}
-          {checks.length > 0 ? (
-            <View style={local.checks}>
-              <View style={local.ticks}>
-                <CheckTicks checks={checks} height={8} />
-              </View>
-              <Text style={[local.metaMono, { color: palette.dim }]}>{`${passed}/${checks.length}`}</Text>
-            </View>
+        {points.length > 0 ? (
+          <Text style={[local.points, { color: palette.dim }]} numberOfLines={1}>
+            {points.map((point, index) => (
+              <Text key={point.text} style={{ color: palette.tones[point.tone].ink }}>
+                {index > 0 ? <Text style={{ color: palette.dim }}>{"  ·  "}</Text> : null}
+                {point.text}
+              </Text>
+            ))}
+          </Text>
+        ) : null}
+        <View style={local.metaLine}>
+          <Text style={[local.metaText, local.grow, { color: palette.dim }]} numberOfLines={1}>
+            {[`#${pullRequest.number}`, author, project].filter(Boolean).join("  ·  ")}
+          </Text>
+          {additions !== undefined && deletions !== undefined ? (
+            <Text style={local.lines}>
+              <Text style={{ color: palette.tones.green.ink }}>{`+${additions}`}</Text>
+              <Text style={{ color: palette.tones.red.ink }}>{` −${deletions}`}</Text>
+            </Text>
           ) : null}
         </View>
       </View>
@@ -405,7 +279,7 @@ function PullCard({ row, project }: { row: Row; project: string | undefined }) {
 }
 
 /** A branch with commits and no pull request: what it is, and the two ways to open one. */
-function ReadyCard({
+function ReadyRow({
   entry,
   project,
   online,
@@ -457,7 +331,7 @@ function ReadyCard({
   };
 
   return (
-    <View style={[local.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+    <View style={local.row}>
       <View style={local.readyHead}>
         <View style={[local.tile, { backgroundColor: palette.well }]}>
           <Icon name="branch" size={17} color={palette.muted} strokeWidth={2} />
@@ -494,58 +368,20 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: space.lg, paddingTop: space.xs, gap: space.md },
   controls: { gap: space.sm + 2 },
-  searchWrap: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-    minHeight: 42,
-    paddingHorizontal: space.md,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  searchInput: { flex: 1, ...type.footnote, paddingVertical: space.xs },
-  clearBtn: { width: 24, height: 24, alignItems: "center", justifyContent: "center" },
-  empty: { ...type.footnote, paddingHorizontal: space.xs, paddingTop: space.sm },
-  group: { gap: space.sm },
-  heading: { ...type.caption, fontWeight: "600", paddingHorizontal: space.xs, paddingTop: space.xs },
-  headingCount: { fontWeight: "400", fontVariant: ["tabular-nums"] },
-  cards: { gap: space.md },
-  card: {
-    borderRadius: radius.island,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: space.md + 2,
-    gap: space.sm + 2,
-  },
-  cardTop: { flexDirection: "row", alignItems: "flex-start", gap: space.md },
-  cardBody: { flex: 1, minWidth: 0, gap: 4 },
+  empty: { ...type.footnote, paddingTop: space.sm },
+  row: { paddingHorizontal: GUTTER, paddingVertical: space.md, gap: space.sm + 2 },
+  pull: { flexDirection: "row", alignItems: "flex-start", gap: space.md },
+  grow: { flex: 1 },
+  cardBody: { flex: 1, minWidth: 0, gap: 2 },
   titleLine: { flexDirection: "row", alignItems: "flex-start", gap: space.sm },
-  title: { ...type.footnote, fontWeight: "600", flex: 1 },
-  time: { fontSize: 11, lineHeight: 16, fontVariant: ["tabular-nums"], paddingTop: 1 },
-  meta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, minWidth: 0 },
-  pill: { paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.round },
-  pillText: { fontSize: 11, lineHeight: 15, fontWeight: "600" },
+  title: { ...type.body, fontWeight: "500", flex: 1 },
+  time: { ...type.caption, fontVariant: ["tabular-nums"], paddingTop: 3 },
+  points: { ...type.footnote },
   metaText: { ...type.caption },
-  metaMono: { ...type.caption, fontFamily: mono, fontVariant: ["tabular-nums"] },
-  project: { flexShrink: 1 },
-  cardFoot: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
-    paddingTop: space.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  branchWrap: { flexDirection: "row", alignItems: "center", gap: 5, flex: 1, minWidth: 0 },
-  branchMono: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, flexShrink: 1 },
-  footRight: { flexDirection: "row", alignItems: "center", gap: space.sm, flexShrink: 0 },
-  diffStat: { flexDirection: "row", alignItems: "center", gap: 5 },
-  diffText: { fontFamily: mono, fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums"] },
-  diffBlocks: { flexDirection: "row", gap: 1.5 },
-  diffBlock: { width: 5, height: 5, borderRadius: 1.5 },
-  checks: { flexDirection: "row", alignItems: "center", gap: 5 },
-  ticks: { width: 44 },
-  tile: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
+  metaLine: { flexDirection: "row", alignItems: "center", gap: space.md, marginTop: 2 },
+  lines: { ...type.caption, fontFamily: mono, fontVariant: ["tabular-nums"] },
+  tile: { width: 32, height: 32, borderRadius: radius.round, alignItems: "center", justifyContent: "center" },
   readyHead: { flexDirection: "row", alignItems: "center", gap: space.md },
-  branchTitle: { ...type.footnote, fontWeight: "600" },
-  actions: { flexDirection: "row", gap: space.sm, paddingLeft: 36 + space.md },
+  branchTitle: { ...type.footnote, fontFamily: mono },
+  actions: { flexDirection: "row", gap: space.sm, paddingLeft: 32 + space.md },
 });

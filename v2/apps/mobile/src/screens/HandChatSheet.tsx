@@ -2,7 +2,7 @@ import { handChatText } from "@zli-v2/contracts";
 import { useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { buddyRows } from "../lib/buddies.js";
 import { groupRows } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
@@ -26,7 +26,7 @@ export function HandChatSheet({
   onClose: () => void;
 }) {
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const navigation = useNavigation();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState<string>();

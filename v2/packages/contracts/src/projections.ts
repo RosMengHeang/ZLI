@@ -359,12 +359,16 @@ export function upsertThreadActivity(
   };
   if (!previous) return trimThread([...activities, stamped], activity.threadId, MAX_ACTIVITIES_PER_THREAD);
   const { completedAt: _previousCompletedAt, ...kept } = previous;
+  const movedTurn = activity.turnId !== undefined && activity.turnId !== previous.turnId;
   const merged: ThreadActivityProjection = {
     ...(activity.status === "running" ? kept : previous),
     ...stamped,
     ...(activity.files || previous.files ? { files: activity.files ?? previous.files } : {}),
-    // A call keeps its place in the reply when later updates report it again.
-    ...(previous.textOffset !== undefined ? { textOffset: previous.textOffset } : {}),
+    // A call keeps its place when later updates report it again. The place counts characters in one turn's reply,
+    // so a call reported under another turn, as after a restart, takes its place there instead.
+    ...(previous.textOffset === undefined
+      ? {}
+      : { textOffset: movedTurn ? (activity.textOffset ?? 0) : previous.textOffset }),
   };
   return replaceAt(activities, index, merged);
 }

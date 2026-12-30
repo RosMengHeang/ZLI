@@ -3,7 +3,7 @@ import * as Notifications from "expo-notifications";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
-import { useLink } from "./LinkContext.js";
+import { quietProjection, useLink } from "./LinkContext.js";
 import {
   type AgentAlert,
   type AlertContext,
@@ -12,7 +12,8 @@ import {
   isUrgentAlert,
   shouldShowAlert,
 } from "./lib/alerts.js";
-import type { Target } from "./lib/liveStatus.js";
+import { type Target, targetOfData } from "./lib/liveStatus.js";
+import { machineAlerts } from "./lib/machineAlerts.js";
 import { mayShow, noticeContent } from "./lib/notices.js";
 import { alertWanted } from "./lib/prefs.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
@@ -78,45 +79,56 @@ export async function showNotice(notice: { title: string; body: string }, thread
   });
 }
 
-/** Turns changes in the desktop's projection into notifications for as long as it is mounted. */
-export function useAgentAlerts(shown: () => Pick<AlertContext, "openThreadId" | "openPage">): void {
+/** Turns changes in the desktop's projection, and in its list of other machines, into notifications for as long as it is mounted. */
+export function useAgentAlerts(shown: () => Pick<AlertContext, "openThreadId" | "openPage" | "openMachineId">): void {
   const link = useLink();
   const open = useRef(shown);
   open.current = shown;
   const { alerts, notificationContent: mode } = usePrefs().prefs;
-  const previousMode = useRef(mode);
+  // The desktop follows these choices for the alerts it pushes.
+  const choice = `${mode}:${alerts.needsYou}:${alerts.finished}:${alerts.failed}`;
+  const previousChoice = useRef(choice);
   useEffect(() => {
-    if (previousMode.current === mode) return;
-    previousMode.current = mode;
+    if (previousChoice.current === choice) return;
+    previousChoice.current = choice;
     link.refreshPush();
-  }, [link, mode]);
+  }, [link, choice]);
   const wanted = useRef(alerts);
   wanted.current = alerts;
 
   useEffect(() => {
-    let previous = link.getSnapshot().projection;
-    return link.subscribe(() => {
-      const next = link.getSnapshot().projection;
-      if (!next || next === previous) return;
-      const before = previous;
-      previous = next;
-      for (const key of answeredAlertKeys(before, next)) {
-        void Notifications.dismissNotificationAsync(key).catch(() => {});
-      }
+    const announce = (news: readonly AgentAlert[], answered: readonly string[]) => {
+      for (const key of answered) void Notifications.dismissNotificationAsync(key).catch(() => {});
       const context = { active: AppState.currentState === "active", ...open.current() };
-      for (const alert of agentAlerts(before, next)) {
+      for (const alert of news) {
         // A refused permission makes scheduling fail; the app works the same without alerts.
         if (shouldShowAlert(alert, context) && alertWanted(alert.kind, wanted.current)) {
           void show(alert).catch(() => {});
         }
       }
+    };
+    let previous = quietProjection(link);
+    let machines = link.getMachines();
+    return link.subscribe(() => {
+      const listed = link.getMachines();
+      if (listed !== machines) {
+        const news = machineAlerts(machines, listed);
+        machines = listed;
+        announce(news.alerts, news.answered);
+      }
+      // Alerts come from a chat's status and requests, which the quiet projection always has up to date.
+      const quiet = quietProjection(link);
+      const next = link.getSnapshot().projection;
+      if (!next || quiet === previous) return;
+      const before = previous;
+      previous = quiet;
+      announce(agentAlerts(before, next), answeredAlertKeys(before, next));
     });
   }, [link]);
 }
 
 function tappedOf(response: Notifications.NotificationResponse | null): Target | undefined {
-  const { threadId, page } = response?.notification.request.content.data ?? {};
-  return typeof threadId === "string" ? { threadId, page: typeof page === "string" ? page : undefined } : undefined;
+  return targetOfData(response?.notification.request.content.data);
 }
 
 /** Calls `onOpen` with what a tapped notification is about, including the one that launched the app. */

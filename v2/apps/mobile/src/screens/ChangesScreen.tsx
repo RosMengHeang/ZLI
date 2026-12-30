@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, KeyboardAvoidingView, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import {
   type ChangeTotals,
   type CommitPlan,
@@ -22,9 +22,9 @@ import {
   reviewFor,
   splitPath,
 } from "../lib/changes.js";
-import { agentTitle } from "../lib/views.js";
+import { chatName } from "../lib/chatName.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
+import { GUTTER, mono, radius, space, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Field, Header, IconButton, Notice, Row, Section } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
@@ -51,7 +51,7 @@ function Totals({ totals }: { totals: ChangeTotals }) {
 export function ChangesScreen({ worktreeId, threadId }: { worktreeId: string; threadId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const projection = snapshot.projection;
@@ -146,7 +146,7 @@ export function ChangesScreen({ worktreeId, threadId }: { worktreeId: string; th
   const header = (
     <>
       <Header
-        title={thread && projection ? agentTitle(thread, projection.providers) : "Changes"}
+        title={thread && projection ? chatName(projection, thread) : "Changes"}
         {...(branchName ? { subtitle: branchName, subtitleMono: true } : {})}
         onBack={navigation.back}
         actions={
@@ -367,11 +367,11 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   grow: { flex: 1 },
   totals: { ...type.meta, fontVariant: ["tabular-nums"], flexShrink: 1 },
-  content: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.lg, flexGrow: 1 },
+  content: { paddingHorizontal: GUTTER, paddingTop: space.xs, gap: space.lg, flexGrow: 1 },
   counts: { ...type.meta, fontFamily: mono, fontVariant: ["tabular-nums"] },
   badge: { width: 24, height: 24, borderRadius: radius.sm - 2, alignItems: "center", justifyContent: "center" },
   badgeLetter: { fontFamily: mono, ...type.caption, fontWeight: "700" },
-  commit: { padding: space.md, gap: space.md },
+  commit: { paddingHorizontal: GUTTER, paddingVertical: space.xs, gap: space.md },
   done: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.xs },
   doneText: { ...type.footnote, flex: 1 },
 });

@@ -68,12 +68,14 @@ import {
   type TerminalReadResult,
   type ThreadId,
   type ThreadProjection,
+  type ThreadVisualData,
   USAGE_COMMAND_TYPES,
   type UsageCommand,
   type UsageRange,
   type UsageReport,
   type UsageSettings,
   type UseResetResult,
+  VideoChunkResult,
 } from "@zli-v2/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
@@ -1185,6 +1187,8 @@ export class RpcServer {
         return FileDataResult.parse(await this.fileService.readData(root, command.path));
       case "files.readImage":
         return FileDataResult.parse(await this.fileService.readImage(root, command.path));
+      case "files.readVideo":
+        return VideoChunkResult.parse(await this.fileService.readVideo(root, command.path, command.offset));
       case "files.diff":
         return FileDiffResult.parse(await this.fileService.diff(root, command.path));
       case "files.write":
@@ -1234,6 +1238,27 @@ export class RpcServer {
         },
       });
     }
+    return true;
+  }
+
+  /** The page an agent showed, for a phone, whose copy of the message leaves it out. */
+  private async handleVisualRead(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.visual.read") return false;
+    const visual = (await this.engine.projection()).messages?.find(
+      (message) => message.threadId === command.threadId && message.messageId === command.messageId,
+    )?.visual;
+    const { commandId } = request;
+    if (visual?.kind === "html") {
+      const result: ThreadVisualData = { html: visual.html };
+      send(client, { type: "response", response: { commandId, accepted: true, result } });
+      return true;
+    }
+    const message = "That page is not part of the conversation.";
+    send(client, {
+      type: "response",
+      response: { commandId, accepted: false, error: { code: "invalid_request", message, retryable: false } },
+    });
     return true;
   }
 
@@ -1601,6 +1626,7 @@ export class RpcServer {
         if (await this.handleAgentServers(client, message.data.request)) return;
         if (await this.handleFileCommand(client, message.data.request)) return;
         if (await this.handleAttachmentRead(client, message.data.request)) return;
+        if (await this.handleVisualRead(client, message.data.request)) return;
         if (await this.handlePullRequestCommand(client, message.data.request)) return;
         if (await this.handleGitChangesCommand(client, message.data.request)) return;
         if (await this.handleIssueCommand(client, message.data.request)) return;
@@ -1941,7 +1967,10 @@ function fileErrorMessage(command: FileCommand, error: unknown): string {
   const action =
     command.type === "files.write"
       ? "save"
-      : command.type === "files.read" || command.type === "files.readData" || command.type === "files.readImage"
+      : command.type === "files.read" ||
+          command.type === "files.readData" ||
+          command.type === "files.readImage" ||
+          command.type === "files.readVideo"
         ? "open"
         : command.type === "files.diff"
           ? "read the diff of"

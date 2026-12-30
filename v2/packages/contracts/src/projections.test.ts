@@ -148,6 +148,31 @@ describe("upsertThreadActivity", () => {
     expect(activities[0]).toMatchObject({ startedAt: "2026-01-01T00:00:00.000Z", idleMs: 25_000 });
   });
 
+  it("keeps a step's place within its turn, and takes a new place when another turn reports it", () => {
+    const step: ThreadActivityProjection = {
+      activityId: "a",
+      threadId: busy,
+      turnId: "before-restart",
+      kind: "command",
+      title: "pnpm test",
+      status: "running",
+      textOffset: 40,
+    };
+    let activities = upsertThreadActivity([], step);
+    activities = upsertThreadActivity(activities, { ...step, textOffset: 90 });
+    expect(activities[0]).toMatchObject({ turnId: "before-restart", textOffset: 40 });
+    const { turnId: _turnId, textOffset: _textOffset, ...unplaced } = step;
+    activities = upsertThreadActivity(activities, unplaced);
+    expect(activities[0]).toMatchObject({ turnId: "before-restart", textOffset: 40 });
+    activities = upsertThreadActivity(activities, {
+      ...step,
+      turnId: "after-restart",
+      status: "failed",
+      textOffset: 0,
+    });
+    expect(activities[0]).toMatchObject({ turnId: "after-restart", textOffset: 0 });
+  });
+
   it("extends a reasoning step's text with each update and keeps the start of long thinking", () => {
     const part = (text: string, status: ThreadActivityProjection["status"] = "running"): ThreadActivityProjection => ({
       activityId: "r",
