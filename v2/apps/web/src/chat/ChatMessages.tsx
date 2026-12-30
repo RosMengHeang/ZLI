@@ -10,6 +10,7 @@ import { AttachedContextTags } from "./AttachedContextTags.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import { ChatImage, isImagePath } from "./ChatImage.js";
+import { mentionedSkills } from "./composerTriggers.js";
 import { FileBadge } from "./FileBadge.js";
 import { liveness } from "./liveStatus.js";
 import { Markdown } from "./Markdown.js";
@@ -130,6 +131,8 @@ export const UserMessage = memo(function UserMessage({
   // What "#", "@", and "$" chips added shows as tags, not as typed words. Copy still takes all of it.
   const attached = splitAttachedContext(typed.text);
   const said = attached.body;
+  const skills = new Set(attached.skills);
+  const named = mentionedSkills(said, skills);
   const uploads = message.attachments ?? [];
   const [copyState, copy] = useCopyFeedback();
   const [expanded, setExpanded] = useState(false);
@@ -227,7 +230,7 @@ export const UserMessage = memo(function UserMessage({
       ) : null}
       {said ? (
         <p className={long && !expanded ? "is-clamped" : undefined}>
-          <MessageText text={said} />
+          <MessageText text={said} skills={skills} />
         </p>
       ) : null}
       {long ? (
@@ -242,7 +245,7 @@ export const UserMessage = memo(function UserMessage({
       ) : null}
       <AttachedContextTags
         attachments={attached.attachments}
-        skills={attached.skills}
+        skills={attached.skills.filter((name) => !named.includes(name))}
         onJumpToMessage={onJumpToMessage}
       />
     </article>

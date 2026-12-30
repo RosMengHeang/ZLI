@@ -11,6 +11,7 @@ export {
   replaceTrigger,
   type SkillChoice,
   skillChoices,
+  skillSpans,
   withChips,
   withSkillRequests,
 } from "@zli-v2/client-runtime";
@@ -40,7 +41,6 @@ export type MentionOption = {
 export type ComposerChip =
   | { kind: "person"; key: string; label: string; option: MentionOption }
   | { kind: "file"; key: string; label: string; path: string }
-  | { kind: "skill"; key: string; label: string; name: string }
   | { kind: "context"; key: string; label: string; choice: ContextChoice }
   | { kind: "quote"; key: string; label: string; quote: ChatQuote };
 

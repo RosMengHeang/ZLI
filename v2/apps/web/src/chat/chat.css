@@ -450,7 +450,7 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .markdown button.md-link:hover, .chat-message-user button.md-link:hover { text-decoration-thickness: 2px; }
 .markdown button.md-link:focus-visible, .chat-message-user button.md-link:focus-visible { border-radius: var(--zli-radius-xs); outline-width: 1px; }
 /* In a link the site's icon keeps its own colors, so the site is recognizable at a glance. */
-.md-link .site-icon, .composer-chip .site-icon { filter: none; opacity: 1; }
+.md-link .site-icon, .model-mention-slot .site-icon { filter: none; opacity: 1; }
 .md-link .site-icon { display: inline-block; width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 .md-link .site-icon.is-letter { display: inline-grid; user-select: none; }
 /* The logo alone, without the tile it sits on in Settings. */

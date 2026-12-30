@@ -105,7 +105,7 @@ export type DroidSpawnOptions = {
 
 export type DroidClientOptions = {
   /** Tools that run without asking the person, by the name the agent gives them: ZLI's own trusted tools. */
-  approveTool?: (name: string) => boolean;
+  approveTool?: (name: string, mode: DroidPermissionMode) => boolean;
   /** ZLI's data folder: a permission request that reads or writes ZLI's own files there is refused. */
   privateDir?: string;
   cwd: string;
@@ -222,7 +222,7 @@ export class DroidClient {
     return client;
   }
 
-  private approveTool?: (name: string) => boolean;
+  private approveTool?: (name: string, mode: DroidPermissionMode) => boolean;
   private privateDir?: string;
 
   subscribe(listener: (event: DroidProviderEvent) => void): () => void {
@@ -629,7 +629,9 @@ export class DroidClient {
       this.permissionMode === "full-access" ||
       (toolNames.length > 0 &&
         toolNames.every(
-          (name) => name !== "" && (this.sessionAllowedTools.has(name) || this.approveTool?.(name) === true),
+          (name) =>
+            name !== "" &&
+            (this.sessionAllowedTools.has(name) || this.approveTool?.(name, this.permissionMode) === true),
         ));
     if (allowed) {
       this.respond(id, { selectedOption: approveOption(request.options) });

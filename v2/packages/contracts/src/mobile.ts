@@ -327,6 +327,15 @@ export const MobilePanelInput = z.discriminatedUnion("type", [
     x: z.number().min(0).max(100_000),
     y: z.number().min(0).max(100_000),
   }),
+  /** A mouse wheel over the live Android screen, in wheel notches: positive dy moves down the page, dx right. */
+  z.object({
+    type: z.literal("scroll"),
+    deviceId: z.string().min(1).max(300),
+    x: z.number().min(0).max(100_000),
+    y: z.number().min(0).max(100_000),
+    dx: z.number().min(-16).max(16),
+    dy: z.number().min(-16).max(16),
+  }),
   z.object({ type: z.literal("text"), deviceId: z.string().min(1).max(300), text: z.string().min(1).max(300) }),
   z.object({ type: z.literal("button"), deviceId: z.string().min(1).max(300), button: MobileButton }),
   z.object({ type: z.literal("rotate"), deviceId: z.string().min(1).max(300) }),

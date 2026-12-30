@@ -288,6 +288,14 @@ not cover, add it to the primitives instead of styling it locally.
   screen's box has the same @ list, for models only. The text box stays a real text box
   with the names drawn over it, so in the box the logo has only the width of
   the "@" and must not grow past it.
+- A skill picked with $ and a web address read the same way, in the line of
+  text and never as a chip above the box. A skill is the puzzle icon and its
+  bold name in the text color, since no maker stands behind it. An address is
+  the site's icon and the address without "https://", in the link blue. Ctrl+click
+  opens it from the box. In the sent message a pull request or issue
+  shortens to its number, and a skill the sentence names is not repeated as a
+  tag under it. Typing, pasting, undo, copy, and the caret work as if the
+  text were plain. Files, "#" items, people, and quotes stay chips.
 - In a narrow tile the row keeps every control and drops words: the
   reasoning level under 560px, and the model name, the rule, and the
   context meter under 360px. Only the model name truncates before that.

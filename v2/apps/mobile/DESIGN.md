@@ -194,6 +194,16 @@ The number is always written next to its bar.
 
 The details behind the screens, moved here from the desktop guide.
 
+- The browser has one row above the page: close, back when there is
+  somewhere to go back to, the address with reload inside it, the number of
+  tabs, and "...". Everything else is in the two sheets, so the page gets the
+  rest of the screen. A tab opened from the phone is laid out for the phone. A
+  tab from the desktop keeps its size, with "Fit to phone" above the page while
+  it is too wide to read, and gets its size back when the phone leaves.
+- A drag moves the page as far as the finger went and a flick keeps going. A
+  tap in a field opens the keyboard, and each letter goes straight to the page.
+  The page keeps its size behind the keyboard and moves the field into view.
+  A page that does not load says why in words, with one button to try again.
 - A chat's header is its name, then one line: the status dot and branch on
   the left, and on the right the branch's pull request as a small chip in
   its state's color ("#42"), with "+2" stacked on it when the chat's
@@ -249,6 +259,11 @@ The details behind the screens, moved here from the desktop guide.
   is ink, never red. It opens the Context sheet, where Compact now is the one
   primary button. From the share the desktop calls low, a strip above the text
   says so in one sentence, with Compact and a way to dismiss it.
+- A command or file change an agent asks for is a card on the `attention`
+  ground, at the top of Chats and above the message box of the chats in that
+  worktree. Run opens the terminal the command runs in. While part of a long
+  command is out of sight, the button says Show more instead of Run.
+  It hides while the person types.
 - A Read only chat that ended on a reply asks "Go ahead with this plan?" on the
   `attention` ground, says what approving does to its permissions, and offers
   Approve plan and Change plan. The question goes away once the person types.

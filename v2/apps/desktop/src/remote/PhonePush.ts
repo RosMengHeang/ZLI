@@ -1,5 +1,5 @@
-import { type AgentAlert, agentAlerts, isUrgentAlert, machineAlert } from "@zli-v2/client-runtime";
-import type { RuntimeProjection } from "@zli-v2/contracts";
+import { type AgentAlert, agentAlerts, isUrgentAlert, machineAlert, proposalAlerts } from "@zli-v2/client-runtime";
+import type { MobileProposal, RuntimeProjection } from "@zli-v2/contracts";
 import { alertWanted, type NotificationContent, notificationPreview } from "@zli-v2/remote-protocol";
 
 import type { DevicePush, MobileAccessStore } from "./MobileAccessStore.js";
@@ -74,6 +74,7 @@ export class PhonePush {
   #previous: RuntimeProjection | undefined;
   /** Each other machine's last projection, by the id phones know it by. */
   readonly #machines = new Map<string, RuntimeProjection>();
+  #proposals: readonly MobileProposal[] = [];
   #sending: Promise<void> = Promise.resolve();
 
   constructor(options: PhonePushOptions) {
@@ -102,6 +103,13 @@ export class PhonePush {
           .map((alert) => machineAlert(alert, { id, name })),
       );
     }
+  }
+
+  /** What agents ask to run, each time the list changes. */
+  updateProposals(proposals: readonly MobileProposal[]): void {
+    const previous = this.#proposals;
+    this.#proposals = proposals;
+    if (this.#previous && this.#options.store.enabled) this.#push(proposalAlerts(previous, proposals, this.#previous));
   }
 
   #push(alerts: readonly AgentAlert[]): void {
