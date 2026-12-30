@@ -52,6 +52,16 @@ describe("bytes", () => {
     for (const bytes of malformed) expect(utf8Decode(bytes)).toBe(new TextDecoder().decode(bytes));
   });
 
+  it("decodes runs of ASCII next to other scripts, at every length around a run and a chunk", () => {
+    for (const length of [0, 1, 15, 16, 17, 8_191, 8_192, 8_193, 20_000]) {
+      const ascii = "a".repeat(length);
+      for (const text of [ascii, `ខ្មែរ${ascii}😀`, `${ascii}é${ascii}`, `\ufeff${ascii}`])
+        expect(portableBytes.utf8Decode(new TextEncoder().encode(text))).toBe(text);
+    }
+    const cut = Uint8Array.of(...new TextEncoder().encode("a".repeat(20)), 0xe1, 0x9e, 0x61);
+    expect(portableBytes.utf8Decode(cut)).toBe(new TextDecoder().decode(cut));
+  });
+
   it("decodes long text without overflowing the call stack", () => {
     const text = "x".repeat(200_000);
     expect(utf8Decode(utf8Encode(text))).toBe(text);

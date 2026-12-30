@@ -63,6 +63,7 @@ export * from "./skills.js";
 export * from "./teamWork.js";
 export * from "./terminal.js";
 export * from "./threadMove.js";
+export * from "./trustedTools.js";
 export * from "./updates.js";
 export * from "./usage.js";
 export * from "./watch.js";
