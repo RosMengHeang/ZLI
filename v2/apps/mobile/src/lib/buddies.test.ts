@@ -1,7 +1,7 @@
 import type { BuddyMessage, BuddyProjection, RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { buddyInbox, inboxPreview, listTime } from "./buddies.js";
+import { buddyInbox, buddyIsAnswering, inboxPreview, listTime } from "./buddies.js";
 
 function buddy(buddyId: string, name: string, role: "primary" | "teammate", order: number): BuddyProjection {
   return { buddyId, name, role, order, color: "sky" } as unknown as BuddyProjection;
@@ -24,6 +24,7 @@ const projection = {
     message("p", "buddy", "All done", "2026-11-30T09:00:00Z"),
   ],
   tasks: [],
+  threads: [],
 } as unknown as RuntimeProjection;
 
 describe("buddyInbox", () => {
@@ -36,6 +37,16 @@ describe("buddyInbox", () => {
     expect(inboxPreview(rows[1] as (typeof rows)[number])).toBe("You: Can you check the build?");
     expect(inboxPreview(rows[0] as (typeof rows)[number])).toBe("All done");
     expect(inboxPreview(rows[3] as (typeof rows)[number])).toBeUndefined();
+  });
+});
+
+describe("buddyIsAnswering", () => {
+  it("looks past a report that lands while the buddy still works on an answer", () => {
+    const asked = message("p", "you", "Hi", "2026-12-01T08:00:00Z");
+    const report = { ...message("p", "buddy", "Search finished", "2026-12-01T08:01:00Z"), report: { items: [] } };
+    expect(buddyIsAnswering([asked, report])).toBe(true);
+    expect(buddyIsAnswering([asked, message("p", "buddy", "Hello", "2026-12-01T08:00:30Z"), report])).toBe(false);
+    expect(buddyIsAnswering([report])).toBe(false);
   });
 });
 

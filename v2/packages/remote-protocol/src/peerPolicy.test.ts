@@ -302,6 +302,38 @@ describe("checkPeerMessage", () => {
     ).toMatchObject({ kind: "reject", commandId: CMD_5 });
   });
 
+  it("keeps the Primary's watch over the host's chats to the host", () => {
+    const commands = [
+      { type: "buddies.watch.set", on: true },
+      { type: "buddies.watch.offered" },
+      { type: "buddies.watch.mute", threadId: THREAD_A, muted: true },
+      { type: "buddies.follow.set", follow: { followId: "f", watch: THREAD_A, note: "" } },
+      { type: "buddies.follow.remove", followId: "f" },
+      { type: "buddies.manage.set", threadId: THREAD_A },
+      { type: "buddies.manage.remove", threadId: THREAD_A },
+      { type: "buddies.manage.stop" },
+      { type: "buddies.manage.step", chat: THREAD_A, step: "turn:1" },
+      { type: "buddy.report.post", buddyId: "p", messageId: "m", text: "x", report: { items: [] } },
+      { type: "buddy.report.settle", messageId: "m", itemId: "i", settled: "Done" },
+      { type: "buddy.report.pass", messageId: "m", itemId: "i", send: true },
+    ];
+    const grants: PeerGrant[] = [{ mode: "projects", projectIds: [PROJ_A], permission: "collaborate" }];
+    for (const grant of [...grants, { mode: "full" as const }])
+      for (const command of commands) {
+        const message = { type: "command", request: { protocolVersion: 1, commandId: CMD_1, command } };
+        expect(checkPeerMessage(message, grant, proj).kind, command.type).toBe("reject");
+      }
+    const follows = [{ followId: "f", watch: THREAD_A, note: "", at: "2026-12-28T09:00:00Z" }];
+    const managed = [{ chat: THREAD_A, at: "2026-12-28T09:00:00Z" }];
+    for (const grant of [...grants, { mode: "full" as const }])
+      expect(filterProjectionForGrant({ ...proj, follows, managed }, grant)).toMatchObject(
+        grant.mode === "full" ? { follows: [], managed: [] } : {},
+      );
+    expect(filterProjectionForGrant({ ...proj, follows, managed }, grants[0] as PeerGrant)).not.toHaveProperty(
+      "managed",
+    );
+  });
+
   it("reads steps only of chats the grant covers, and refuses a list that names any other", () => {
     const message = (threadIds: string[]) => ({
       type: "command",
@@ -457,6 +489,8 @@ describe("checkPeerMessage", () => {
         for (const id of [BUDDY, HELPER, THREAD_B]) expect(send({ ...start, [link]: id }), link).toBe("reject");
       expect(send({ ...start, joins: THREAD_A })).toBe("forward");
       expect(send({ ...start, unattended: true })).toBe("reject");
+      expect(send({ ...start, buddyChat: "b" })).toBe("reject");
+      expect(send({ ...start, judging: true })).toBe("reject");
       // Switching a chat's model names the agent that started it again, and that can be a terminal agent.
       const terminals = host.terminals.map((entry) => ({ ...entry, startedBy: undefined }));
       expect(send({ ...start, startedBy: HELPER_TERM }, shared, { ...host, terminals })).toBe("forward");

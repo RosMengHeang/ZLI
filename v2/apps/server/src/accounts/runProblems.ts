@@ -30,6 +30,7 @@ const SIGNED_OUT = [
   /\binvalid (?:x-)?api[ _-]?key\b/iu,
   /\bauthentication[_ ](?:failed|error)\b/iu,
   /\b401\b.*\bunauthori[sz]ed\b|\bunauthori[sz]ed\b.*\b401\b/iu,
+  /\b(?:oauth|sign-?in|login) session (?:has )?expired\b/iu,
   /\b(?:oauth )?token (?:has )?(?:expired|been revoked|revoked)\b/iu,
   /\btoken_expired\b/iu,
   /\brefresh[_ ]token\b.*\b(?:expired|invalid|reused)\b/iu,

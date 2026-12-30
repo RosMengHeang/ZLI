@@ -139,7 +139,7 @@ describe("Run on", () => {
       }),
     );
     const onSent = await show();
-    await press("This computer");
+    await press("Local");
     await press("Box");
     expect(document.body.textContent).toContain("Box is reached over SSH as box.");
     await press("Use folder on Box");
@@ -157,7 +157,7 @@ describe("Run on", () => {
   it("sends the folder and opens the chat there with what was typed, asking nothing for the same account", async () => {
     const made = setup([local, machineOf("ssh:box", "Box")]);
     const onSent = await show();
-    await press("This computer");
+    await press("Local");
     await press("Box");
     expect(document.body.textContent).toContain("Codex goes on with the same account, me@example.com.");
     expect(made.move.sendFolder).not.toHaveBeenCalled();
@@ -187,7 +187,7 @@ describe("Run on", () => {
   it("asks for the agent when another account is signed in there", async () => {
     setup([local, machineOf("ssh:box", "Box")], checkOf("work@example.com"));
     await show();
-    await press("This computer");
+    await press("Local");
     await press("Box");
     expect(document.body.textContent).toContain("is signed in as work@example.com on Box, not me@example.com");
     expect((button("Continue on Box") as HTMLButtonElement).disabled).toBe(true);
@@ -196,7 +196,7 @@ describe("Run on", () => {
   it("keeps what was typed when the person says no, and when sending fails", async () => {
     const made = setup([local, machineOf("ssh:box", "Box")]);
     const onSent = await show();
-    await press("This computer");
+    await press("Local");
     await press("Box");
     made.move.sendFolder.mockResolvedValueOnce(undefined);
     await press("Continue on Box");
@@ -212,7 +212,7 @@ describe("Run on", () => {
     let fail: (error: Error) => void = () => undefined;
     made.move.sendFolder.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
     await show();
-    await press("This computer");
+    await press("Local");
     await press("Box");
     await press("Continue on Box");
     const [sent] = made.move.sendFolder.mock.calls.map(([input]) => input as FolderSend);
@@ -226,19 +226,10 @@ describe("Run on", () => {
     expect(button("Continue on Box")).toBeDefined();
   });
 
-  it("wakes a machine that is away, and says how to add one when there is none", async () => {
-    const made = setup([local, machineOf("ssh:box", "Box", { link: "idle" })]);
-    await show();
-    await press("This computer");
-    await press("Box");
-    expect(made.machine.connect).toHaveBeenCalledWith("ssh:box");
-    expect(made.move.checkFolder).not.toHaveBeenCalled();
-    act(() => root.unmount());
-    root = createRoot(host);
+  it("shows nothing until a sandbox or another computer is added", async () => {
     setup([local]);
     await show();
-    await press("This computer");
-    expect(button("Add a sandbox or computer")).toBeDefined();
+    expect(document.querySelectorAll("button")).toHaveLength(0);
   });
 
   it("says why when the folder here cannot be used", async () => {
@@ -246,7 +237,7 @@ describe("Run on", () => {
     await show(vi.fn(), async () => {
       throw new Error("The project could not be opened.");
     });
-    await press("This computer");
+    await press("Local");
     await press("Box");
     expect(document.body.textContent).toContain("The project could not be opened.");
     expect(made.move.checkFolder).not.toHaveBeenCalled();

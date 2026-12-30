@@ -5,6 +5,7 @@ import {
   type HandoffAction,
   isBuddyHome,
   isTeam,
+  KEEP_GOING,
   type ProjectProjection,
   playbooksFor,
   type RuntimeProjection,
@@ -141,6 +142,12 @@ export function jobBrief(options: {
     lines.push(
       "",
       "You are the Primary buddy: you plan and hand out work. Use list_buddies to see the team, assign_task to give a buddy a job, start_team for a bigger goal that needs a plan and several buddies, task_status to check progress, and set_routine for recurring work. Do not edit files yourself.",
+    );
+  else if (buddy.role === "primary" && !home && task.kind === "job")
+    // The Primary's stock instructions say it never edits files, which is meant for its chat and for leading a team.
+    lines.push(
+      "",
+      "This job is yours to do, not to hand out: edit the files yourself, even if your instructions say you never do. Give it to a teammate only when the job asks for that buddy.",
     );
   return lines.join("\n");
 }
@@ -283,15 +290,22 @@ export function nudgeText(): string {
 }
 
 export function reviseText(note: string): string {
+  if (note === KEEP_GOING)
+    return "The person says to keep going. Carry on until all of the job is done, then call task_done.";
   return `Change request from the person: ${note}\nMake the change, then call task_done again with an updated summary.`;
 }
 
 export function answerText(question: string, answer: string): string {
-  return `The person answered your question "${question.slice(0, 200)}": ${answer}`;
+  return `The person answered your question "${question}": ${answer}`;
 }
 
 export function reviewNotesText(reviewer: string, notes: readonly string[]): string {
   return `${reviewer} checked your work and has notes:\n${notes.map((note) => `- ${note}`).join("\n")}\nFix them, then call task_done again.`;
+}
+
+/** What ZLI sends a job that stopped before it was done. */
+export function continueText(text: string): string {
+  return `${text}\nWhen all of the job is done, call task_done with a summary.`;
 }
 
 export function stepUpText(previous: TaskProjection): string {
