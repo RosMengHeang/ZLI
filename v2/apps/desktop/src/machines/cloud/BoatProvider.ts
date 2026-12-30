@@ -120,9 +120,9 @@ export class BoatProvider implements CloudProviderClient {
       body,
       idempotent: true,
     });
-    const id = created.sandbox?.id;
-    if (!id) throw new CloudProviderError("boat", "invalid_response", "Boat.dev did not return a sandbox ID.");
-    return this.#waitUntilReady(apiKey, id, created.sandbox);
+    const sandbox = created.sandbox && mapBoatSandbox(created.sandbox);
+    if (!sandbox) throw new CloudProviderError("boat", "invalid_response", "Boat.dev did not return a sandbox ID.");
+    return sandbox;
   }
 
   async resumeSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {

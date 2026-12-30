@@ -11,7 +11,7 @@ import { type CloudProviderClient, CloudProviderError, type CloudSshAccess, type
 import { type JsonRequest, jsonRequest, positiveNumber } from "./jsonRequest.js";
 
 export type ApiProviderOptions = { apiUrl?: string; fetch?: FetchLike };
-type CallOptions = Pick<JsonRequest, "body" | "auth" | "raw" | "onHeaders">;
+type CallOptions = Pick<JsonRequest, "body" | "auth" | "raw" | "onHeaders" | "timeoutMs">;
 
 /** What the clients of plain JSON APIs share: one key in a header, and one error format for every answer. */
 export abstract class ApiProvider implements CloudProviderClient {

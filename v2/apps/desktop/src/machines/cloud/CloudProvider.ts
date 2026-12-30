@@ -61,6 +61,8 @@ export interface CloudProviderClient {
   getUsage(apiKey: string): Promise<CloudProviderUsage>;
   listSandboxes(apiKey: string): Promise<CloudSandboxInfo[]>;
   getSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo>;
+  /** Runs before a sandbox is made, on services where a key added later takes minutes to reach it. */
+  prepareAccess?(apiKey: string, publicKey: string): Promise<void>;
   /** May return while the sandbox still boots; the manager waits for it. A server takes ZLI's key only here. */
   createSandbox(
     apiKey: string,
@@ -106,6 +108,8 @@ const SETTLING_CODES = new Set([
   "no_ready_machine",
   "state_change_in_progress",
   "host_busy",
+  "try_again",
+  "sandbox_pausing",
 ]);
 
 export function isSettling(error: unknown): boolean {

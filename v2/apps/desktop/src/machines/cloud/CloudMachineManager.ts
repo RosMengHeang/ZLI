@@ -7,6 +7,7 @@ import {
   type CloudSandboxActionInput,
   type CloudSandboxInfo,
   DEFAULT_REMOTE_LAUNCHER,
+  MAX_REMOTE_MACHINES,
   type MachineView,
   type RemoteMachineConfig,
   remoteMachineId,
@@ -28,8 +29,11 @@ const DEFAULT_CERT_REFRESH_SKEW_MS = 120_000;
 const FRESH_STATE_MS = 20_000;
 const WAKE_TIMEOUT_MS = 5 * 60_000;
 const WAKE_POLL_MS = 2_000;
-/** How often to look for an SSH server that is still starting, about a minute in all. */
+/** How long to look for an SSH server that is still starting. */
 const SSH_START_TRIES = 30;
+const SSH_START_TIMEOUT_MS = 90_000;
+/** Failed looks at a sandbox that ZLI waits for. A service that answers 503 once still starts it. */
+const READ_FAILURES = 5;
 
 export type CloudMachineManagerOptions = {
   secrets: CloudSecretStore;
@@ -41,6 +45,8 @@ export type CloudMachineManagerOptions = {
   /** Checks and pins the SSH gateway's key when the provider's API does not state it. */
   hostKeys?: Pick<HostKeyTrust, "isKnown" | "scan" | "trust" | "pin">;
   tunnels?: CloudTunnels;
+  /** Records a failed create or open, whose message is gone once its window closes. */
+  log?(subject: string, text: string): void;
   now?: () => number;
   certRefreshSkewMs?: number;
   wakePollMs?: number;
@@ -51,6 +57,8 @@ export type CloudOpenResult = {
   view: MachineView;
   connected?: boolean;
   note?: string;
+  /** Why a machine that was just made is not connected. It is in ZLI's list, so it can be opened or deleted. */
+  problem?: string;
 };
 
 /**
@@ -63,6 +71,8 @@ export class CloudMachineManager {
   readonly #now: () => number;
   readonly #certRefreshSkewMs: number;
   readonly #readyAt = new Map<string, number>();
+  /** Services a machine is being made on, so a second press or window does not make another. */
+  readonly #creating = new Set<CloudProviderId>();
   readonly #tunnels: CloudTunnels;
 
   constructor(private readonly options: CloudMachineManagerOptions) {
@@ -125,6 +135,28 @@ export class CloudMachineManager {
       throw new Error("Confirm provisioning consent before creating a cloud machine.");
     }
     const plan = CLOUD_PROVIDER_PLANS[input.provider];
+    if (this.#creating.has(input.provider)) {
+      throw new Error(`ZLI is still creating a machine on ${plan.displayName}. Wait for it before you make another.`);
+    }
+    if (this.options.switcher.listConfigs().length >= MAX_REMOTE_MACHINES) {
+      throw new Error(`ZLI remembers up to ${MAX_REMOTE_MACHINES} machines. Remove one first.`);
+    }
+    this.#creating.add(input.provider);
+    try {
+      const result = await this.#create(input);
+      if (result.problem) this.options.log?.(`create ${input.provider}`, result.problem);
+      return result;
+    } catch (error) {
+      this.options.log?.(`create ${input.provider}`, error instanceof Error ? error.message : String(error));
+      throw error;
+    } finally {
+      this.#creating.delete(input.provider);
+    }
+  }
+
+  async #create(input: CloudCreateInput): Promise<CloudOpenResult> {
+    const plan = CLOUD_PROVIDER_PLANS[input.provider];
+    const client = this.options.providers[input.provider];
     const approved = await this.options.confirm({
       title: `Create a ${plan.kind} on ${plan.displayName}?`,
       message: `${plan.specsSummary}. ${plan.idleSummary} It runs on your ${plan.displayName} account and may be billed there. ${setupSummary(input.provider)}`,
@@ -139,13 +171,43 @@ export class CloudMachineManager {
       throw new Error("Cloud machine creation was cancelled.");
     }
     const apiKey = await this.#requireKey(input.provider);
-    const sandbox = await this.options.providers[input.provider].createSandbox(apiKey, {
-      ...(input.name ? { name: input.name } : {}),
-      ...(input.templateId ? { templateId: input.templateId } : {}),
-      ...(plan.kind === "server" ? { publicKey: await this.options.zliSsh.publicKey() } : {}),
-    });
-    const ready = await this.#wake(this.options.providers[input.provider], apiKey, sandbox.remoteId, sandbox);
-    return this.#attachAndConnect(apiKey, ready, input.name);
+    if (client.prepareAccess) await client.prepareAccess(apiKey, await this.options.zliSsh.publicKey());
+    let sandbox: CloudSandboxInfo;
+    try {
+      sandbox = await client.createSandbox(apiKey, {
+        ...(input.name ? { name: input.name } : {}),
+        ...(input.templateId ? { templateId: input.templateId } : {}),
+        ...(plan.kind === "server" ? { publicKey: await this.options.zliSsh.publicKey() } : {}),
+      });
+    } catch (error) {
+      if (!mayHaveMade(error)) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `ZLI does not know if ${plan.displayName} made the machine. Check the list before you create another. ${reason}`,
+      );
+    }
+    // It exists and may cost money from here on, so ZLI lists it whatever happens next.
+    const saved = machineConfig(sandbox, input.name);
+    await this.options.switcher.upsertCloudMachine(saved);
+    this.options.switcher.approveSetup(saved.machineId);
+    const remote = () => {
+      const found = this.options.switcher.remote(saved.machineId);
+      return found?.kind === "ssh" ? found : undefined;
+    };
+    try {
+      remote()?.waking();
+      const ready = await this.#wake(client, apiKey, sandbox.remoteId, sandbox);
+      return await this.#attachAndConnect(apiKey, ready, input.name);
+    } catch (error) {
+      const reason = redactCloudSecrets(error instanceof Error ? error.message : String(error));
+      if (remote() && !remote()?.summary().problem) remote()?.wakeFailed(reason);
+      return {
+        sandbox,
+        view: this.options.switcher.view(),
+        connected: false,
+        problem: `${saved.label} was created, but ZLI could not connect to it. It may cost money. Open it to try again, or delete it. ${reason}`,
+      };
+    }
   }
 
   /** Wakes a sandbox when needed, sets ZLI up on it the first time, and connects. */
@@ -188,6 +250,11 @@ export class CloudMachineManager {
     const asleep = sandbox.state !== "running" && sandbox.state !== "unknown";
     if (asleep && options.wake === false) {
       await this.#updateCloudState(cloud.provider, cloud.remoteId, sandbox.state);
+      const name = CLOUD_PROVIDER_PLANS[cloud.provider].displayName;
+      if (sandbox.state === "error")
+        throw new Error(`${name} reports an error for ${config.label}. Open it to try again.`);
+      if (sandbox.state === "creating") throw new Error(`${config.label} is still starting. Open it in a moment.`);
+      if (sandbox.state === "deleting") throw new Error(`${name} is deleting ${config.label}.`);
       throw new Error(`${config.label} is asleep. Open it to continue.`);
     }
     if (asleep) sandbox = await this.#wake(client, apiKey, cloud.remoteId, sandbox);
@@ -310,6 +377,18 @@ export class CloudMachineManager {
   ): Promise<CloudSandboxInfo> {
     let sandbox = known ?? (await this.#read(client, apiKey, remoteId));
     const deadline = Date.now() + WAKE_TIMEOUT_MS;
+    let failures = 0;
+    if (sandbox.state === "error" && client.provider === "boat") {
+      const approved = await this.options.confirm({
+        title: `Restart ${sandbox.name}?`,
+        message:
+          "Boat.dev lost this sandbox's machine. ZLI can start it again from its last snapshot. Work written after that snapshot is lost.",
+        detail: `Boat.dev sandbox: ${remoteId}`,
+        confirmLabel: "Restart sandbox",
+      });
+      if (!approved) throw new Error("Opening was cancelled.");
+      sandbox = await client.resumeSandbox(apiKey, remoteId, sandbox.state);
+    }
     for (;;) {
       if (sandbox.state === "running" || sandbox.state === "unknown") return sandbox;
       if (sandbox.state === "error" || sandbox.state === "deleting") {
@@ -330,7 +409,13 @@ export class CloudMachineManager {
         }
       }
       await this.#pause();
-      sandbox = await this.#read(client, apiKey, remoteId);
+      try {
+        sandbox = await this.#read(client, apiKey, remoteId);
+        failures = 0;
+      } catch (error) {
+        failures += 1;
+        if (!(error instanceof CloudProviderError && error.retryable) || failures >= READ_FAILURES) throw error;
+      }
     }
   }
 
@@ -370,12 +455,16 @@ export class CloudMachineManager {
 
   /** Repeats a look at the machine's SSH server while it starts. */
   async #untilSshAnswers<T>(host: SshHostAlias, look: () => Promise<T>): Promise<T> {
+    const deadline = Date.now() + SSH_START_TIMEOUT_MS;
     for (let attempt = 1; ; attempt++) {
       try {
         return await look();
       } catch (error) {
         const refused = this.#tunnels.problem(host);
-        if (attempt >= SSH_START_TRIES) throw refused ? new Error(redactCloudSecrets(refused)) : error;
+        // A rejected key or an unpaid account does not pass by waiting.
+        const final = refused !== undefined && /\(HTTP 40[123]\)/u.test(refused);
+        if (final || attempt >= SSH_START_TRIES || Date.now() > deadline)
+          throw refused ? new Error(redactCloudSecrets(refused)) : error;
         await this.#pause();
       }
     }
@@ -466,23 +555,15 @@ export class CloudMachineManager {
       alias,
       this.#configOf(sandbox.provider, sandbox.remoteId)?.cloud?.accessId,
     );
-    const cloud: CloudMachineMeta = {
-      provider: sandbox.provider,
-      remoteId: sandbox.remoteId,
-      state: sandbox.state,
-      ...(sandbox.templateId ? { templateId: sandbox.templateId } : {}),
-      ...(sandbox.specs ? { specs: sandbox.specs } : {}),
-      ...(sandbox.autoPauseMinutes ? { autoPauseMinutes: sandbox.autoPauseMinutes } : {}),
-      ...(access.expiresAt ? { sshCertExpiresAt: access.expiresAt } : {}),
-      ...(access.accessId ? { accessId: access.accessId } : {}),
-    };
+    const base = machineConfig(sandbox, customLabel);
     const config: RemoteMachineConfig = {
-      machineId: remoteMachineId(alias),
-      host: alias,
-      label: (customLabel?.trim() || sandbox.name).slice(0, 60),
-      launcher: DEFAULT_REMOTE_LAUNCHER,
+      ...base,
       direct: directTarget(sandbox.provider, access),
-      cloud,
+      cloud: {
+        ...base.cloud,
+        ...(access.expiresAt ? { sshCertExpiresAt: access.expiresAt } : {}),
+        ...(access.accessId ? { accessId: access.accessId } : {}),
+      },
     };
     const { switcher } = this.options;
     // The machine being shown keeps its object, so the window does not lose the view it has.
@@ -537,6 +618,40 @@ export class CloudMachineManager {
     }
     return key;
   }
+}
+
+/** A sandbox as ZLI saves it, before it has SSH access. */
+function machineConfig(
+  sandbox: CloudSandboxInfo,
+  label: string | undefined,
+): RemoteMachineConfig & { cloud: CloudMachineMeta } {
+  const alias = cloudHostAlias(sandbox.provider, sandbox.remoteId);
+  return {
+    machineId: remoteMachineId(alias),
+    host: alias,
+    label: (label?.trim() || sandbox.name).slice(0, 60),
+    launcher: DEFAULT_REMOTE_LAUNCHER,
+    cloud: {
+      provider: sandbox.provider,
+      remoteId: sandbox.remoteId,
+      state: sandbox.state,
+      ...(sandbox.templateId ? { templateId: sandbox.templateId } : {}),
+      ...(sandbox.specs ? { specs: sandbox.specs } : {}),
+      ...(sandbox.autoPauseMinutes ? { autoPauseMinutes: sandbox.autoPauseMinutes } : {}),
+    },
+  };
+}
+
+/** Whether a failed create may still have made a machine: the answer was lost, or the machine is only slow. */
+function mayHaveMade(error: unknown): boolean {
+  if (!(error instanceof CloudProviderError)) return false;
+  return (
+    error.code === "network_error" ||
+    error.code === "invalid_response" ||
+    error.code === "sandbox_error" ||
+    isSettling(error) ||
+    (error.status ?? 0) >= 500
+  );
 }
 
 /** What opening a sandbox does on it, said once before the first time. */

@@ -83,6 +83,7 @@ import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js"
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { cloudProviders } from "./machines/cloud/providers.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
+import { MachineLog } from "./machines/MachineLog.js";
 import { MachineStore } from "./machines/MachineStore.js";
 import { localMachineLabel, MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
@@ -1135,6 +1136,8 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  const machineLog = new MachineLog(join(dataDir, "machines.log"));
+  machines.onView((view) => machineLog.view(view));
   machines.onView((view) => {
     for (const machine of view.machines) {
       if (machine.kind === "local") continue;
@@ -1168,6 +1171,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     zliKnownHostsPath: zliKnownHosts,
     confirm: confirmAction,
     hostKeys,
+    log: (subject, text) => void machineLog.write(subject, text),
   });
   peerHost = new PeerHostManager({
     ...(process.env.ZLI_TEST_PROVIDER === "mock" ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"] } : {}),

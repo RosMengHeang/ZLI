@@ -42,8 +42,11 @@ type InstaboxMachineRaw = {
   state?: string;
   status?: string;
   templateId?: string;
+  template?: string;
   vcpus?: number;
   memMiB?: number;
+  spec?: { vcpus?: number; memMiB?: number; persistentDiskGiB?: number } | null;
+  autoSuspendAfterSeconds?: number | null;
   persistentDiskGiB?: number;
   idleSuspendSeconds?: number;
   createdAt?: string;
@@ -107,13 +110,20 @@ export class InstaboxProvider implements CloudProviderClient {
   }
 
   async listSandboxes(apiKey: string): Promise<CloudSandboxInfo[]> {
-    const data = await this.#request<{ machines?: InstaboxMachineRaw[]; items?: InstaboxMachineRaw[] }>(
-      apiKey,
-      "GET",
-      "/v1/machines",
-    );
-    const items = Array.isArray(data.machines) ? data.machines : Array.isArray(data.items) ? data.items : [];
-    return items.map((item) => mapMachine(item)).filter((item): item is CloudSandboxInfo => item !== undefined);
+    const found: CloudSandboxInfo[] = [];
+    const seen = new Set<string>();
+    for (let cursor = ""; ; ) {
+      const data = await this.#request<{
+        machines?: InstaboxMachineRaw[];
+        items?: InstaboxMachineRaw[];
+        nextCursor?: string | null;
+      }>(apiKey, "GET", `/v1/machines${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`);
+      const items = Array.isArray(data.machines) ? data.machines : Array.isArray(data.items) ? data.items : [];
+      found.push(...items.map(mapMachine).filter((item): item is CloudSandboxInfo => item !== undefined));
+      if (!data.nextCursor || seen.has(data.nextCursor)) return found;
+      cursor = data.nextCursor;
+      seen.add(cursor);
+    }
   }
 
   async createSandbox(apiKey: string, input: { name?: string; templateId?: string }): Promise<CloudSandboxInfo> {
@@ -125,7 +135,20 @@ export class InstaboxProvider implements CloudProviderClient {
       body,
       idempotent: true,
     });
-    const op = await this.#awaitOperationIfNeeded(apiKey, response);
+    let op: InstaboxOperationRaw;
+    try {
+      op = await this.#awaitOperationIfNeeded(apiKey, response);
+    } catch (error) {
+      // The machine is on its way, so it is returned to be waited for instead of being lost.
+      const passing = error instanceof CloudProviderError && error.retryable;
+      if (!passing || !response.machineId) throw error;
+      return {
+        provider: "instabox",
+        remoteId: response.machineId,
+        name: input.name ?? response.machineId,
+        state: "creating",
+      };
+    }
     const machineId = op.machine?.id ?? op.machineId ?? response.machineId ?? response.id;
     if (op.machine) {
       const mapped = mapMachine(op.machine);
@@ -374,24 +397,26 @@ function leasePath(remoteId: string): string {
 function mapMachine(raw: InstaboxMachineRaw): CloudSandboxInfo | undefined {
   const remoteId = raw.id ?? raw.machineId;
   if (!remoteId) return undefined;
-  const memGiB =
-    typeof raw.memMiB === "number" && raw.memMiB > 0 ? Math.round((raw.memMiB / 1024) * 10) / 10 : undefined;
+  const memMiB = raw.spec?.memMiB ?? raw.memMiB;
+  const vcpus = positiveInt(raw.spec?.vcpus ?? raw.vcpus);
+  const diskGiB = positiveInt(raw.spec?.persistentDiskGiB ?? raw.persistentDiskGiB);
+  const templateId = raw.template ?? raw.templateId;
+  const memGiB = typeof memMiB === "number" && memMiB > 0 ? Math.round((memMiB / 1024) * 10) / 10 : undefined;
+  const idleSeconds = raw.autoSuspendAfterSeconds ?? raw.idleSuspendSeconds;
   const autoPauseMinutes =
-    typeof raw.idleSuspendSeconds === "number" && raw.idleSuspendSeconds > 0
-      ? Math.max(1, Math.round(raw.idleSuspendSeconds / 60))
-      : 30;
+    typeof idleSeconds === "number" && idleSeconds > 0 ? Math.max(1, Math.round(idleSeconds / 60)) : undefined;
   return {
     provider: "instabox",
     remoteId,
     name: raw.name?.trim() || remoteId,
     state: normalizeState(raw.state ?? raw.status),
-    ...(raw.templateId ? { templateId: raw.templateId } : {}),
+    ...(templateId ? { templateId } : {}),
     specs: {
-      ...(positiveInt(raw.vcpus) ? { vcpus: positiveInt(raw.vcpus) } : {}),
+      ...(vcpus ? { vcpus } : {}),
       ...(memGiB ? { memGiB } : {}),
-      ...(positiveInt(raw.persistentDiskGiB) ? { diskGiB: positiveInt(raw.persistentDiskGiB) } : {}),
+      ...(diskGiB ? { diskGiB } : {}),
     },
-    autoPauseMinutes,
+    ...(autoPauseMinutes ? { autoPauseMinutes } : {}),
     ...(raw.createdAt ? { createdAt: raw.createdAt } : {}),
   };
 }
@@ -438,7 +463,7 @@ function friendlyInstaboxError(code: string, status: number, message?: string, h
     case "limit_exceeded":
     case "quota_exceeded":
     case "sandbox_limit_reached":
-      return "Your InstaBox plan limit is reached (the free plan allows 1 sandbox in any state). Resume or delete your existing sandbox first.";
+      return [message, hint].filter(Boolean).join(" ").trim() || "Your InstaBox plan limit is reached.";
     case "operation_conflict":
       return "Another lifecycle change is already running on this InstaBox sandbox. Wait a moment and try again.";
     case "no_capacity":

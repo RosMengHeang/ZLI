@@ -15,10 +15,10 @@ import { ZliSsh } from "../zliSsh.js";
 import { BoatProvider } from "./BoatProvider.js";
 import { CloudMachineManager } from "./CloudMachineManager.js";
 import type { FetchLike } from "./CloudProvider.js";
+import { CloudSecretStore } from "./CloudSecretStore.js";
 import { DaytonaProvider } from "./DaytonaProvider.js";
 import { ExeProvider } from "./ExeProvider.js";
 import { FreestyleProvider } from "./FreestyleProvider.js";
-import { CloudSecretStore } from "./CloudSecretStore.js";
 import { InstaboxProvider } from "./InstaboxProvider.js";
 import { cloudProviders } from "./providers.js";
 import { redactCloudSecrets, safeKeyHint } from "./redact.js";
@@ -57,16 +57,21 @@ function makeFakeRemote(
   onConnect: (config: RemoteMachineConfig) => void,
 ): RemoteMachine {
   let currentConfig = initialConfig;
-  let link: "idle" | "connected" = "idle";
+  let link: "idle" | "connected" | "failed" = "idle";
+  let problem: { code: "other"; message: string } | undefined;
   let runtime: "unknown" | "running" = "unknown";
   const listeners = new Set<() => void>();
   const remote = {
+    kind: "ssh",
     get config() {
       return currentConfig;
     },
     managed: false,
     waking: () => undefined,
-    wakeFailed: () => undefined,
+    wakeFailed: (message: string) => {
+      link = "failed";
+      problem = { code: "other", message };
+    },
     start: async () => {
       runtime = "running";
     },
@@ -82,9 +87,11 @@ function makeFakeRemote(
       ...(currentConfig.cloud ? { cloud: currentConfig.cloud } : {}),
       link,
       runtime,
+      ...(problem ? { problem } : {}),
     }),
     connect: async () => {
       onConnect(currentConfig);
+      problem = undefined;
       link = "connected";
       runtime = "running";
       for (const listener of listeners) listener();
@@ -1007,12 +1014,12 @@ describe("sandboxes that go to sleep", () => {
       pollIntervalMs: 0,
       fetch: async () => reply({ sandbox: { id: "bx_1", name: "vm", state: states.shift() ?? "ready" } }),
     });
-    expect((await boat.createSandbox("boat_key", {})).state).toBe("running");
+    expect((await boat.resumeSandbox("boat_key", "bx_1")).state).toBe("running");
     const stuck = new BoatProvider({
       pollIntervalMs: 0,
       fetch: async () => reply({ sandbox: { id: "bx_1", name: "vm", state: "creating" } }),
     });
-    await expect(stuck.createSandbox("boat_key", {})).rejects.toThrow(/still starting/u);
+    await expect(stuck.resumeSandbox("boat_key", "bx_1")).rejects.toThrow(/still starting/u);
   });
 });
 
@@ -1107,12 +1114,16 @@ describe("Boat", () => {
   });
 
   it("says a new sandbox failed when Boat could not get a machine for it", async () => {
-    const provider = new BoatProvider({
-      pollIntervalMs: 0,
-      fetch: async (_input, init) =>
-        reply({ sandbox: { id, name: "dev", state: init?.method === "POST" ? "provisioning" : "cancelled" } }),
-    });
-    await expect(provider.createSandbox("boat_key_1", {})).rejects.toThrow(/error state/u);
+    const f = await sandboxFixture(unexpectedFetch, async (_input, init) =>
+      reply({ sandbox: { id, name: "dev", state: init?.method === "POST" ? "provisioning" : "cancelled" } }),
+    );
+    try {
+      const created = await f.manager.createAndOpen({ provider: "boat", name: "dev", consentConfirmed: true });
+      expect(created.problem).toMatch(/Boat.dev reports an error for dev/u);
+      expect(f.switcher.listConfigs()).toHaveLength(1);
+    } finally {
+      await f.cleanUp();
+    }
   });
 });
 
@@ -1398,5 +1409,168 @@ describe("cloud servers", () => {
     } finally {
       await f.cleanUp();
     }
+  });
+});
+
+describe("a new machine that cannot be reached yet", () => {
+  function agent37() {
+    const requests: string[] = [];
+    let failReads = 0;
+    let status = "running";
+    const fetch: FetchLike = async (input, init) => {
+      const path = `${init?.method} ${String(input).replace("https://api.agent37.com/v1", "")}`;
+      requests.push(path);
+      if (path === "POST /ssh-keys") return reply({ id: "key-1" });
+      if (init?.method === "GET" && failReads > 0) {
+        failReads -= 1;
+        return reply({ error: { code: "internal", message: "Try later" } }, 503);
+      }
+      const answer = { id: "i-1", name: "dev", status };
+      if (init?.method === "GET") status = "running";
+      return reply(answer);
+    };
+    return {
+      fetch,
+      requests,
+      failReads: (count: number) => {
+        failReads = count;
+      },
+      startAs: (next: string) => {
+        status = next;
+      },
+    };
+  }
+  const input = { provider: "agent37", name: "dev", consentConfirmed: true } as const;
+
+  it("stays in ZLI with its reason, and opening it makes no second one", async () => {
+    const service = agent37();
+    const f = await sandboxFixture(service.fetch);
+    try {
+      f.hostKeys.pin.mockRejectedValue(new Error("The host did not offer a key."));
+      const created = await f.manager.createAndOpen(input);
+      expect(created).toMatchObject({ connected: false, sandbox: { remoteId: "i-1" } });
+      expect(created.problem).toMatch(/dev was created, but ZLI could not connect to it.*did not offer a key/u);
+      expect(f.switcher.listConfigs()).toMatchObject([{ label: "dev", cloud: { remoteId: "i-1" } }]);
+      const shown = f.switcher.view().machines[1];
+      expect(shown).toMatchObject({ link: "failed", problem: { message: expect.stringContaining("offer a key") } });
+
+      f.hostKeys.pin.mockResolvedValue(undefined);
+      const opened = await f.manager.resumeAndOpen({ provider: "agent37", remoteId: "i-1" });
+      expect(opened.connected).toBe(true);
+      expect(service.requests.filter((request) => request === "POST /instances")).toHaveLength(1);
+    } finally {
+      f.manager.forget("agent37-i-1");
+      await f.cleanUp();
+    }
+  });
+
+  it("has ZLI's key from its first start", async () => {
+    const service = agent37();
+    const f = await sandboxFixture(service.fetch);
+    try {
+      await f.manager.createAndOpen(input);
+      expect(service.requests.indexOf("POST /ssh-keys")).toBeLessThan(service.requests.indexOf("POST /instances"));
+    } finally {
+      f.manager.forget("agent37-i-1");
+      await f.cleanUp();
+    }
+  });
+
+  it("survives a service that fails for a moment while the machine starts", async () => {
+    const service = agent37();
+    service.startAs("provisioning");
+    service.failReads(2);
+    const f = await sandboxFixture(service.fetch);
+    try {
+      expect((await f.manager.createAndOpen(input)).connected).toBe(true);
+    } finally {
+      f.manager.forget("agent37-i-1");
+      await f.cleanUp();
+    }
+  });
+
+  it("is not made twice while the first one is still being made", async () => {
+    const service = agent37();
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const f = await sandboxFixture(async (url, init) => {
+      if (init?.method === "POST" && String(url).endsWith("/instances")) await held;
+      return service.fetch(url, init);
+    });
+    try {
+      const first = f.manager.createAndOpen(input);
+      await expect(f.manager.createAndOpen(input)).rejects.toThrow(/still creating a machine on Agent37/u);
+      answer();
+      expect((await first).connected).toBe(true);
+      expect(service.requests.filter((request) => request === "POST /instances")).toHaveLength(1);
+    } finally {
+      f.manager.forget("agent37-i-1");
+      await f.cleanUp();
+    }
+  });
+
+  it("may exist when the service never answered, and ZLI says so", async () => {
+    const f = await sandboxFixture(async (url) => {
+      if (String(url).endsWith("/ssh-keys")) return reply({ id: "key-1" });
+      throw new Error("The operation was aborted due to timeout");
+    });
+    try {
+      await expect(f.manager.createAndOpen(input)).rejects.toThrow(/does not know if Agent37 made the machine/u);
+    } finally {
+      await f.cleanUp();
+    }
+  });
+});
+
+describe("a Boat sandbox in an error state", () => {
+  it("is started again after asking, since Boat can restore it from its last snapshot", async () => {
+    let state = "error";
+    const requests: string[] = [];
+    const f = await sandboxFixture(unexpectedFetch, async (url, init) => {
+      requests.push(`${init?.method} ${String(url)}`);
+      if (String(url).endsWith("/resume")) state = "ready";
+      if (String(url).includes("/sshkey")) {
+        return reply({ machineIp: "203.0.113.5", sshUser: "user", hostKey: "ssh-ed25519 AAAAone" });
+      }
+      return reply({ sandbox: { id: "bx_1", name: "dev", state } });
+    });
+    try {
+      const opened = await f.manager.resumeAndOpen({ provider: "boat", remoteId: "bx_1" });
+      expect(opened.connected).toBe(true);
+      expect(f.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "Restart dev?" }));
+      expect(requests.filter((request) => request.endsWith("/resume"))).toHaveLength(1);
+    } finally {
+      await f.cleanUp();
+    }
+  });
+});
+
+describe("InstaBox's current answers", () => {
+  it("reads every page, and the size, template, and pause time", async () => {
+    const machine = (id: string) => ({
+      id,
+      state: "running",
+      template: "devbox",
+      spec: { vcpus: 4, memMiB: 8192 },
+      autoSuspendAfterSeconds: 3600,
+    });
+    const provider = new InstaboxProvider({
+      fetch: async (url) =>
+        String(url).includes("cursor=two")
+          ? reply({ machines: [machine("m_2")], nextCursor: null })
+          : reply({ machines: [machine("m_1")], nextCursor: "two" }),
+    });
+    const boxes = await provider.listSandboxes("ibk_key");
+    expect(boxes.map((box) => box.remoteId)).toEqual(["m_1", "m_2"]);
+    expect(boxes[0]).toMatchObject({ templateId: "devbox", specs: { vcpus: 4, memGiB: 8 }, autoPauseMinutes: 60 });
+  });
+
+  it("says which limit was reached in InstaBox's own words", async () => {
+    const provider = new InstaboxProvider({
+      fetch: async () => reply({ error: { code: "quota_exceeded", message: "Snapshot storage is full." } }, 403),
+    });
+    await expect(provider.listSandboxes("ibk_key")).rejects.toThrow("Snapshot storage is full.");
   });
 });
