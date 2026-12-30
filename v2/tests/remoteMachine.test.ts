@@ -71,6 +71,12 @@ async function runtime(id: string, label: string, token: string): Promise<Runtim
  */
 function fakeHost(host: { runtime: Runtime; running: boolean; installed?: string }) {
   const links: SpawnCall[] = [];
+  const launcherStatus = () =>
+    JSON.stringify(
+      host.running
+        ? { zliRemote: 1, state: "running", environmentId: HOST_ENV, startedAt: "2026-12-08T00:00:00Z" }
+        : { zliRemote: 1, state: "stopped" },
+    );
   const fake = fakeSpawner((call) => {
     const verb = remoteVerb(call);
     if (verb === "-s") {
@@ -78,7 +84,7 @@ function fakeHost(host: { runtime: Runtime; running: boolean; installed?: string
       void remoteScript(call).then((script) => {
         if (script.includes("zli-probe-v1")) {
           const lines = ["zli-probe-v1", "os Linux", "machine x86_64", "node 24.1.0 /usr/bin/node"];
-          if (host.installed) lines.push(`installed ${host.installed}`);
+          if (host.installed) lines.push(`installed ${host.installed}`, `runtime ${launcherStatus()}`);
           call.child.output.write(`${[...lines, "zli-probe-end"].join("\n")}\n`);
         } else {
           host.installed = /version='([0-9a-f]{16})'/u.exec(script)?.[1];
@@ -97,13 +103,7 @@ function fakeHost(host: { runtime: Runtime; running: boolean; installed?: string
       return;
     }
     if (verb === "status") {
-      call.child.output.write(
-        `Welcome to the lab host\n${JSON.stringify(
-          host.running
-            ? { zliRemote: 1, state: "running", environmentId: HOST_ENV, startedAt: "2026-12-08T00:00:00Z" }
-            : { zliRemote: 1, state: "stopped" },
-        )}\n`,
-      );
+      call.child.output.write(`Welcome to the lab host\n${launcherStatus()}\n`);
       call.child.exit(0);
       return;
     }
@@ -331,7 +331,8 @@ describe("remote machine over a stand-in for ssh", () => {
     switcher.disconnect("ssh:devbox");
     const before = host.calls.length;
     await switcher.connect("ssh:devbox");
-    expect(host.calls.slice(before).map(remoteVerb)).toEqual(["-s", "status", "connect"]);
+    // The check already says whether ZLI runs there, so no second sign-in asks for it.
+    expect(host.calls.slice(before).map(remoteVerb)).toEqual(["-s", "connect"]);
   });
 
   it("refuses to switch to a host it never reached", async () => {

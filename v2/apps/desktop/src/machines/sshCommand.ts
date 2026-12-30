@@ -220,6 +220,10 @@ export function sshEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export function classifySshFailure(exitCode: number | null, stderr: string): MachineProblem | undefined {
   const text = stderr.trim();
   const detail = text.split(/\r?\n/u).filter(Boolean).slice(-3).join(" ").slice(0, 600);
+  // ssh itself fails with 255. Any other code is the host's own command, whose words only look like ssh's.
+  if (exitCode !== null && exitCode !== 0 && exitCode !== 255 && exitCode !== 127) {
+    return { code: "other", message: detail || `The host's launcher exited with code ${String(exitCode)}.` };
+  }
   if (/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed|host key mismatch/iu.test(text)) {
     return {
       code: "host-key-changed",

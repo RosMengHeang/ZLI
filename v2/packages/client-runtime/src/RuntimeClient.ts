@@ -67,6 +67,8 @@ export interface RuntimeClientOptions {
   readonly connectTransport: () => Promise<RuntimeTransport>;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly reconnectDelaysMs?: readonly number[];
+  /** Keeps trying after the last of `reconnectDelaysMs`, at that same pace, until the client is closed. */
+  readonly keepReconnecting?: boolean;
   readonly handshakeTimeoutMs?: number;
   readonly commandTimeoutMs?: number;
   /** Leaves quiet chats' steps out of the projection. Whoever shows such a chat reads them with `thread.steps`. */
@@ -105,6 +107,7 @@ export class RuntimeClient {
   readonly #connectTransport;
   readonly #sleep;
   readonly #reconnectDelaysMs;
+  readonly #lastDelayMs: number;
   readonly #keepReconnecting;
   readonly #handshakeTimeoutMs;
   readonly #commandTimeoutMs;
@@ -134,7 +137,8 @@ export class RuntimeClient {
     this.#connectTransport = options.connectTransport;
     this.#sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     this.#reconnectDelaysMs = options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
-    this.#keepReconnecting = options.reconnectDelaysMs === undefined;
+    this.#keepReconnecting = options.keepReconnecting ?? options.reconnectDelaysMs === undefined;
+    this.#lastDelayMs = options.reconnectDelaysMs?.at(-1) ?? MAX_RECONNECT_DELAY_MS;
     this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     this.#parkedSteps = options.parkedSteps === true;
     this.#commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
@@ -395,7 +399,7 @@ export class RuntimeClient {
           attempt < this.#reconnectDelaysMs.length
             ? this.#reconnectDelaysMs[attempt]
             : this.#keepReconnecting
-              ? MAX_RECONNECT_DELAY_MS
+              ? this.#lastDelayMs
               : undefined;
         if (delay === undefined) return;
         await this.#sleep(delay);
