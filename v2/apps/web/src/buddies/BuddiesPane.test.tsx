@@ -187,6 +187,53 @@ describe("BuddiesPane", () => {
     });
   });
 
+  it("shows how far each job is, and why one waits", async () => {
+    const fromChat = { kind: "buddy" as const, threadId: "chat" };
+    const state = projection({
+      buddies: [buddy("b2", "Builder", 0)],
+      tasks: [
+        task({ goal: "Fix the login page", tries: [{ note: "Run the tests.", at }] }),
+        task({ taskId: "t2", goal: "Fix the cart", waitsUntil: "2099-01-01T10:00:00.000Z" }),
+        task({ taskId: "t3", goal: "Fix the footer", status: "queued", origin: fromChat }),
+      ],
+    });
+    await render(state, "b2");
+    const live = [...document.querySelectorAll(".buddy-chat-live")].map((row) => row.textContent);
+    expect(live[0]).toContain("Working · Try 2 of 8");
+    expect(live[0]).toContain("Fix the login page");
+    expect(live[1]).toContain("Waits for the usage limit · Until Thu, Jan 1");
+    expect(document.body.textContent).toContain("Waiting to start a job: Fix the footer");
+  });
+
+  it("sends a job that ran out of tries on with one press", async () => {
+    const state = projection({
+      buddies: [buddy("b2", "Builder", 0)],
+      tasks: [task({ status: "needs_you", threadId: "th1", needs: { kind: "stuck", text: "I tried 8 times." } })],
+    });
+    const { commands } = await render(state, "b2");
+    expect(document.body.textContent).toContain("I tried 8 times.");
+    const button = document.querySelector<HTMLButtonElement>('[aria-label="Keep going: Fix the flaky checkout test"]');
+    await act(async () => button?.click());
+    expect(commands.at(-1)).toEqual({ type: "task.revise", taskId: "t1", note: "Keep going" });
+  });
+
+  it("does not offer to keep going while the job waits for an answer", async () => {
+    const state = projection({
+      buddies: [buddy("b2", "Builder", 0)],
+      tasks: [
+        task({
+          status: "needs_you",
+          needs: { kind: "question", text: "May I do this next" },
+          questions: [{ questionId: "q1", text: "May I do this next?\n\nPush it to main.", askedAt: at }],
+        }),
+      ],
+    });
+    await render(state, "b2");
+    expect(document.querySelector('[aria-label^="Keep going"]')).toBeNull();
+    // What it wants to do is all there, not only its first sentence.
+    expect(document.body.textContent).toContain("Push it to main.");
+  });
+
   it("sends a message to the buddy's chat, which decides whether it is a job", async () => {
     const state = projection({ buddies: [buddy("b2", "Builder", 0)] });
     const { commands } = await render(state, "b2");
@@ -305,6 +352,8 @@ describe("BuddiesPane", () => {
           },
           result: {
             summary: "Made the test wait for the cart.",
+            proof: "checked",
+            ran: [{ command: "pnpm test", passed: true }],
             files: 2,
             insertions: 10,
             deletions: 3,
@@ -321,6 +370,7 @@ describe("BuddiesPane", () => {
     expect(document.querySelector(".buddy-chat-card .job-card")).not.toBeNull();
     expect(document.body.textContent).toContain("Medium tests; claude-sonnet-5-5 fits");
     expect(document.body.textContent).toContain("2 files · +10 −3 · 2 min");
+    expect(document.body.textContent).toContain("Checked: pnpm test passed");
     await act(async () => buttonNamed("Open PR").click());
     expect(onOpenPullRequest).toHaveBeenCalledWith("th1");
     await act(async () => buttonNamed("Revise").click());

@@ -14,6 +14,7 @@ import {
 import { GrokBuildClient } from "@zli-v2/provider-cursor-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { findCases, watchLine } from "../buddies/watchEvents.js";
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
 import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
@@ -1966,6 +1967,40 @@ describe("ProviderReactor resume", () => {
     await cleanup();
   });
 
+  it("lets the Primary see a crash it could not pick up and a turn that failed, and no other end", async () => {
+    const setUp = async () => {
+      const adapter = new IdentifiedAdapter();
+      const { reactor, engine, dispatch, thread, cleanup } = await setup(adapter, { autoResume: false });
+      await dispatch({ type: "buddies.watch.set", on: true });
+      await dispatch({ type: "thread.queue", queueId: "c1", threadId, text: "a job" });
+      await reactor.waitForIdle();
+      const seen = async () => {
+        await reactor.waitForIdle();
+        const state = await engine.projection();
+        const later = Date.now() + 1_000;
+        return findCases(state, new Set(), later).map((entry) => `${entry.kind}: ${watchLine(state, entry)}`);
+      };
+      return { adapter, dispatch, thread, seen, cleanup };
+    };
+    const crashed = await setUp();
+    crashed.adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
+    expect(await crashed.seen()).toEqual(["failed: failed: Codex exited (1)."]);
+    await crashed.cleanup();
+
+    const closed = await setUp();
+    closed.adapter.emit({ type: "session.closed", threadId, reason: "The account changed.", intentional: true });
+    expect(await closed.seen()).toEqual([]);
+    await closed.cleanup();
+
+    const failed = await setUp();
+    const turnId = (await failed.thread())?.activeTurnId ?? "turn-1";
+    const errorMessage = "stream disconnected";
+    failed.adapter.emit({ type: "turn.completed", threadId, turnId, status: "failed", errorMessage });
+    expect(await failed.seen()).toEqual(["failed: failed: stream disconnected"]);
+    expect((await failed.thread())?.status).toBe("failed");
+    await failed.cleanup();
+  });
+
   it("interrupts the new turn, not the one that died, when Stop follows a send after a crash", async () => {
     let releaseTurn: (() => void) | undefined;
     const adapter = new (class extends IdentifiedAdapter {
@@ -2191,6 +2226,23 @@ describe("ProviderReactor open requests", () => {
       await dispatch({ type: "thread.interrupt", threadId });
       await reactor.waitForIdle();
       expect(await state()).toMatchObject({ status: "waiting", requests: ["sub-1"] });
+      await cleanup();
+    });
+
+    it("closes with the chat when the main agent's next turn fails, and the chat stays failed", async () => {
+      const adapter = new FakeAdapter();
+      const { reactor, state, cleanup } = await asking(adapter);
+      adapter.emit({ type: "turn.started", threadId, turnId: "provider-turn-2" });
+      await reactor.waitForIdle();
+      adapter.emit({
+        type: "turn.completed",
+        threadId,
+        turnId: "provider-turn-2",
+        status: "failed",
+        errorMessage: "stream disconnected",
+      });
+      await reactor.waitForIdle();
+      expect(await state()).toEqual({ ...closed, status: "failed" });
       await cleanup();
     });
 

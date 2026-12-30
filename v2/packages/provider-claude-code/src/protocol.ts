@@ -91,6 +91,8 @@ export function claudeSessionArgs(
      * already allowed instead of asking. Plan mode would write a plan and wait for it to be approved.
      */
     unattended?: boolean;
+    /** It only reads what it is sent and answers: no tools, no MCP servers and no settings files. */
+    judging?: boolean;
     model?: string;
     sessionId?: string;
     resumeSessionId?: string;
@@ -123,7 +125,8 @@ export function claudeSessionArgs(
   if (input.unattended && input.permissionMode === "read-only") args.push(...privateRules);
   else if (input.unattended) args.push("--disallowedTools", ...UNATTENDED_OFF, ...privateRules);
   // A buddy works on its own brief: only the project's settings load, not the person's own plugins and hooks.
-  if (input.unattended) args.push("--setting-sources", "project");
+  if (input.judging) args.push("--tools", "", "--strict-mcp-config", "--setting-sources", "");
+  else if (input.unattended) args.push("--setting-sources", "project");
   if (input.model) args.push("--model", input.model);
   if (input.forkSessionId) {
     args.push("--resume", input.forkSessionId, "--fork-session");
@@ -133,7 +136,7 @@ export function claudeSessionArgs(
   if (input.name?.trim()) args.push("--name", input.name.trim());
   if (input.autoCompactTokens !== undefined) args.push("--autocompact", String(input.autoCompactTokens));
   if (input.appendSystemPromptFile) args.push("--append-system-prompt-file", input.appendSystemPromptFile);
-  if (input.mcpConfig) args.push("--mcp-config", input.mcpConfig);
+  if (input.mcpConfig && !input.judging) args.push("--mcp-config", input.mcpConfig);
   return args;
 }
 

@@ -66,6 +66,8 @@
 .job-card-question { display: flex; flex-direction: column; gap: var(--zli-space-1-5); padding: 8px 10px; border-radius: 8px; background: var(--zli-amber-soft); }
 .job-card-question p { color: var(--zli-text); font-size: 12.5px; }
 .job-card-needs { color: var(--zli-amber); font-size: var(--zli-text-xs); }
+.job-card-proof { overflow-wrap: anywhere; color: var(--zli-dim); font-size: var(--zli-text-xs); }
+.job-card-proof.is-checked { color: var(--zli-green); }
 .job-card.is-failed .job-card-needs { color: var(--zli-red-ink); }
 .job-card-result { display: flex; flex-direction: column; gap: var(--zli-space-1); color: var(--zli-text); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); }
 .job-card-shots { display: flex; flex-wrap: wrap; gap: var(--zli-space-1-5); margin: 0; padding: 0; color: var(--zli-muted); font-size: var(--zli-text-xs); list-style: none; }

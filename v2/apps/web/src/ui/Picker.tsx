@@ -40,6 +40,7 @@ export function Picker<T extends string>({
   variant = "ghost",
   id,
   repick,
+  drop = variant === "field",
 }: {
   /** Names the trigger and the list for assistive technology. */
   label: string;
@@ -58,13 +59,15 @@ export function Picker<T extends string>({
   id?: string | undefined;
   /** This option reports a pick even when it is already chosen, for options that open an editor. */
   repick?: T | undefined;
+  /** Opens downward when it fits, for a row in a page and not in a bar at the bottom. */
+  drop?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const placement = useAnchoredPlacement(open, triggerRef, menuRef, {
-    prefer: variant === "field" ? "below" : "above",
-    align: "start",
+    prefer: drop ? "below" : "above",
+    align: drop && variant === "ghost" ? "end" : "start",
     gap: GAP,
     edge: EDGE,
     matchWidth: variant === "field",

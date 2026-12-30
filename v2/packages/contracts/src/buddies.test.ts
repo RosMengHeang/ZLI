@@ -20,6 +20,7 @@ import {
   RuntimeEvent,
   rulesOf,
   rulesText,
+  runsUntilDone,
   spentThisWeek,
   type TaskProjection,
   type ThreadUsageRecord,
@@ -247,9 +248,75 @@ describe("isBuddyToolCall", () => {
   });
 });
 
+describe("a job that runs until it is done", () => {
+  const started: BuddyEvent[] = [
+    { type: "buddy.created", buddy: buddy("a", "Builder"), order: 0 },
+    assign("t1", "a"),
+    { type: "task.status.changed", taskId: "t1", status: "working", nudged: true },
+    { type: "task.finished", taskId: "t1", summary: "Fixed it.", screenshots: [] },
+  ];
+  const more = (note: string): BuddyEvent => ({ type: "task.continued", taskId: "t1", note });
+  const job = (events: BuddyEvent[]) => fold([...started, ...events]).tasks?.[0];
+
+  it("keeps each time it was sent on, and takes back that it finished", () => {
+    const task = job([more("Run the tests."), more("Fix the last one.")]);
+    expect(task).toMatchObject({
+      status: "working",
+      tries: [{ note: "Run the tests.", at }, { note: "Fix the last one." }],
+    });
+    expect(task).not.toHaveProperty("finished");
+    expect(task).not.toHaveProperty("nudged");
+  });
+
+  it("starts counting again once the person has their say", () => {
+    const asked: BuddyEvent = {
+      type: "task.question.asked",
+      taskId: "t1",
+      question: { questionId: "q", text: "Which?" },
+    };
+    for (const events of [
+      [{ type: "task.revised", taskId: "t1", note: "Keep going" }],
+      [asked, { type: "task.question.answered", taskId: "t1", questionId: "q", answer: "This" }],
+      [{ type: "task.retried", taskId: "t1" }],
+    ] as BuddyEvent[][])
+      expect(job([more("Run the tests."), ...events])?.tries ?? []).toEqual([]);
+  });
+
+  it("knows until when it waits, and forgets it once it goes on or ends", () => {
+    const until = "2026-11-15T12:00:00.000Z";
+    const waits: BuddyEvent = { type: "task.waiting", taskId: "t1", until };
+    expect(job([waits])).toMatchObject({ status: "working", waitsUntil: until });
+    for (const next of [
+      { type: "task.waiting", taskId: "t1" },
+      { type: "task.cancelled", taskId: "t1" },
+      { type: "task.status.changed", taskId: "t1", status: "failed" },
+      more("Go on."),
+    ] as BuddyEvent[])
+      expect(job([waits, next])).not.toHaveProperty("waitsUntil");
+  });
+
+  it("is what the person or a buddy asked for, not a review, a routine, a hand-off or a goal's job", () => {
+    const runs = (extra: object) =>
+      runsUntilDone(fold([assign("t1", "a", extra as Record<string, unknown>)]).tasks?.[0] as TaskProjection);
+    for (const kind of ["chat", "buddy", "primary", "palette", "agent"]) expect(runs({ origin: { kind } })).toBe(true);
+    for (const kind of ["routine", "handoff", "goal"]) expect(runs({ origin: { kind } })).toBe(false);
+    expect(runs({ origin: { kind: "agent", goalId: "g1" } })).toBe(false);
+    expect(runs({ kind: "review" })).toBe(false);
+  });
+});
+
+describe("how jobs run", () => {
+  it("keeps the budget and the awake switch apart, and drops a budget of none", () => {
+    const set = (change: object) => ({ type: "buddies.jobs.changed", ...change }) as BuddyEvent;
+    const state = fold([set({ budgetUsd: 5 }), set({ keepAwake: false })]);
+    expect(state.buddySettings?.jobs).toEqual({ budgetUsd: 5, keepAwake: false });
+    expect(fold([set({ budgetUsd: 0 })], state).buddySettings?.jobs).toEqual({ keepAwake: false });
+  });
+});
+
 describe("buddyChatRule", () => {
   it("tells a buddy's earlier chats from a chat of the same name that a person started", () => {
-    const isBuddyChat = buddyChatRule([{ name: "Nova", chatThreadId: "now" as never }]);
+    const isBuddyChat = buddyChatRule({ buddies: [{ name: "Nova", chatThreadId: "now" }] } as never);
     const thread = (threadId: string, extra: object = {}) => ({ threadId, name: "Nova chat", ...extra }) as never;
     const chats = {
       current: isBuddyChat(thread("now", { name: undefined, unattended: true })),
@@ -259,6 +326,21 @@ describe("buddyChatRule", () => {
       ordinary: isBuddyChat(thread("mine", { sessionId: "session" })),
     };
     expect(chats).toEqual({ current: true, retired: true, oldest: true, ordinary: false });
+  });
+
+  it("knows a buddy's earlier chats without their name", () => {
+    const isBuddyChat = buddyChatRule({
+      buddies: [{ buddyId: "b1", name: "Primary", chatThreadId: "now", home: { worktreeId: "home", path: "C:/h" } }],
+      tasks: [{ taskId: "t1", buddyId: "b1", threadId: "web-job" }],
+    } as never);
+    const thread = (threadId: string, extra: object = {}) =>
+      ({ threadId, worktreeId: "home", unattended: true, ...extra }) as never;
+    expect(isBuddyChat(thread("now"))).toBe(true);
+    expect(isBuddyChat(thread("unnamed"))).toBe(true);
+    expect(isBuddyChat(thread("marked", { worktreeId: "gone", buddyChat: "b1" }))).toBe(true);
+    // A web job works in the same home, and is listed like every other job.
+    expect(isBuddyChat(thread("web-job"))).toBe(false);
+    expect(isBuddyChat(thread("mine", { worktreeId: "w1", unattended: undefined, sessionId: "s" }))).toBe(false);
   });
 });
 

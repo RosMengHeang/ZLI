@@ -68,6 +68,7 @@ type StatusDetail = {
   turnId?: string;
   capabilities?: ReturnType<ProviderService["getCapabilities"]>;
   errorMessage?: string;
+  crashed?: boolean;
   usageLimit?: { resetsAt?: string };
 };
 type PendingDelta = { threadId: string; turnId: string; text: string; timer: ReturnType<typeof setTimeout> };
@@ -341,6 +342,8 @@ export class ProviderReactor {
       !thread.providerSessionId ||
       thread.stopRequested === true ||
       thread.usageLimit !== undefined ||
+      // Nobody waits for that answer any more: what it was about is reported without it.
+      thread.judging !== undefined ||
       // The buddy's message goes to a new chat; carrying on here too would put two agents on it in one folder.
       projection.buddies?.some((buddy) => buddy.chatThreadId === threadId) ||
       projection.activities?.some(
@@ -438,6 +441,7 @@ export class ProviderReactor {
       worktreeId: thread.worktreeId,
       ...(thread.permissionMode ? { permissionMode: thread.permissionMode } : {}),
       ...(thread.unattended ? { unattended: true } : {}),
+      ...(thread.judging ? { judging: true } : {}),
       ...(thread.model ? { model: thread.model } : {}),
       ...(account ? { account } : {}),
       ...(trustedProjectPath ? { trustedProjectPath } : {}),
@@ -1175,9 +1179,12 @@ ${prompt}`
       }
       if (this.takeovers.get(event.threadId)?.turnId === event.turnId) this.takeovers.delete(event.threadId);
       const capabilities = this.liveCapabilities(event.threadId);
-      const idle = this.status(event.threadId, "idle", {
+      // Codex ends a failed turn like any other and says so only here.
+      const failed = event.status === "failed";
+      const idle = this.status(event.threadId, failed ? "failed" : "idle", {
         turnId: event.turnId,
         ...(capabilities ? { capabilities } : {}),
+        ...(failed ? { errorMessage: event.errorMessage ?? "The turn failed." } : {}),
       });
       const settled = idle.then(() => this.waitForSubAgents(event.threadId));
       this.track(
@@ -1223,10 +1230,11 @@ ${prompt}`
       const active = this.activeTurns.get(event.threadId);
       if (active) this.endTurn(event.threadId, active);
       const threadId = event.threadId;
+      const crashed = Boolean(active) && !event.intentional;
       // Only a process that died in the middle of a turn is started again; an idle one waits for the next message.
       this.track(
-        this.status(threadId, "stopped", { errorMessage: event.reason }).then(() =>
-          active && !event.intentional ? this.autoContinue(threadId, "crash") : undefined,
+        this.status(threadId, "stopped", { errorMessage: event.reason, crashed }).then(() =>
+          crashed ? this.autoContinue(threadId, "crash") : undefined,
         ),
       );
       return;
@@ -1592,6 +1600,7 @@ ${prompt}`
             : {}),
           ...(detail.capabilities ? { capabilities: detail.capabilities } : {}),
           ...(detail.errorMessage?.trim() ? { errorMessage: detail.errorMessage.trim().slice(0, 2_000) } : {}),
+          ...(detail.crashed ? { crashed: true as const } : {}),
           ...(detail.usageLimit ? { usageLimit: detail.usageLimit } : {}),
         },
       })
@@ -1615,7 +1624,8 @@ ${prompt}`
     // Droid can run another server under one of ZLI's names, from a project's or the person's own config file.
     const server = thread?.provider === "droid" ? undefined : requestServer(payload);
     let decision: { approved: boolean; scope?: "session" } | undefined;
-    if (thread?.unattended) {
+    if (thread?.judging) decision = { approved: false };
+    else if (thread?.unattended) {
       // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
       // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
       if (server === CONNECTED_APPS_SERVER) decision = { approved: true };
@@ -1650,7 +1660,10 @@ ${prompt}`
   async askAppAction(call: AppsCall): Promise<AppsVerdict> {
     const projection = await this.engine.projection();
     const thread = projection.threads
-      .filter((candidate) => candidate.worktreeId === call.worktreeId && !this.deleted.has(candidate.threadId))
+      .filter(
+        (candidate) =>
+          candidate.worktreeId === call.worktreeId && !candidate.judging && !this.deleted.has(candidate.threadId),
+      )
       .filter((candidate) => ["working", "starting", "waiting"].includes(candidate.status))
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
     if (!thread) return { allowed: false, reason: APP_ACTION_NO_CHAT };

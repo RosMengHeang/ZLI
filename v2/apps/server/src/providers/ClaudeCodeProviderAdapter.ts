@@ -25,6 +25,7 @@ type ClientStart = Pick<
   | "cwd"
   | "permissionMode"
   | "unattended"
+  | "judging"
   | "model"
   | "worktreeId"
   | "account"
@@ -66,6 +67,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.unattended ? { unattended: true } : {}),
+      ...(input.judging ? { judging: true } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),

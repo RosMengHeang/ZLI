@@ -78,9 +78,9 @@ export function messageGroups(state: BuddyTalk): (message: BuddyMessage | undefi
   };
 }
 
-/** A buddy's last word on what it was asked: not a line along the way, nor a note to or from a teammate. */
+/** A buddy's last word on what it was asked: not a line along the way, a note to or from a teammate, or a report. */
 function isFinal(message: BuddyMessage): boolean {
-  return message.role === "buddy" && !message.progress && !message.to && !message.from;
+  return message.role === "buddy" && !message.progress && !message.to && !message.from && !message.report;
 }
 
 /** The same words can be asked in two places, so a teammate's never pass for the person's. */

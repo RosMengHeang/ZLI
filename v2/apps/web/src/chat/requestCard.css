@@ -14,6 +14,10 @@
 .chat-request-mark { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; }
 .chat-request-title { min-width: 0; flex: 1; overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--zli-text-base); line-height: 1.4; }
 .chat-request-title strong { font-weight: 600; }
+/* Outside its own chat, the card leads with which chat asks. */
+.chat-request-chat { display: block; max-width: 100%; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-sm); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.chat-request-chat:hover { color: var(--zli-text); text-decoration: underline; }
+.chat-request-chat:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 2px; border-radius: var(--zli-radius-sm); }
 .chat-request-pager { display: inline-flex; flex: 0 0 auto; align-items: center; color: var(--zli-muted); }
 .chat-request-count { padding: 0 2px; font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -76,6 +80,7 @@
 .chat-request-split .chat-request-more { width: 32px; height: auto; flex: 0 0 auto; padding: 0; border: 0; border-inline-start: 1px solid color-mix(in srgb, var(--zli-primary-ink) 20%, transparent); border-radius: 0 var(--zli-radius-pill) var(--zli-radius-pill) 0; }
 .chat-request-note { padding: 10px var(--request-gutter) 0; color: var(--zli-muted); overflow-wrap: anywhere; }
 .chat-request-note.is-error { color: var(--zli-text); font-weight: 500; }
+.chat-request-note.is-advice { padding: 0 var(--request-gutter) 10px; }
 
 /* ---------- Questions ---------- */
 .chat-request-steps { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 var(--zli-space-2) var(--zli-space-2); }

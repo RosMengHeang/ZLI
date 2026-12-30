@@ -1088,6 +1088,20 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
     ]);
   });
 
+  it("starts a judging chat with no tools, no MCP servers and nobody's settings", () => {
+    const args = claudeSessionArgs({
+      permissionMode: "read-only",
+      unattended: true,
+      judging: true,
+      mcpConfig: "/m.json",
+    });
+    expect(args[args.indexOf("--tools") + 1]).toBe("");
+    expect(args).toContain("--strict-mcp-config");
+    expect(args).not.toContain("--mcp-config");
+    expect(args.filter((arg) => arg === "--setting-sources")).toHaveLength(1);
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
+  });
+
   it("keeps a buddy's file tools off ZLI's own files, and leaves the person's own chats alone", () => {
     expect(claudeRulePath("C:\\Users\\me\\AppData\\Roaming\\ZLI\\")).toBe("//c/Users/me/AppData/Roaming/ZLI");
     expect(claudeRulePath("/Users/me/Library/Application Support/ZLI")).toBe(

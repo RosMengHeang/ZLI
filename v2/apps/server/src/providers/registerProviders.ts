@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent, savedPermission } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { type ClaudeAgentCall, ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
@@ -35,6 +38,7 @@ import {
 import { ClaudeCodeProviderAdapter } from "./ClaudeCodeProviderAdapter.js";
 import { CodexProviderAdapter, type CodexSubAgentRow } from "./CodexProviderAdapter.js";
 import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
+import { bareCodexConfig } from "./codexBare.js";
 import { DroidProviderAdapter } from "./DroidProviderAdapter.js";
 import {
   type CliProbe,
@@ -412,6 +416,11 @@ export function createProviderRegistry(
           ...browserEnv(undefined, account),
         }),
       threadConfig: async (input) => {
+        if (input.judging)
+          return bareCodexConfig(
+            input.account?.env.CODEX_HOME ?? env.CODEX_HOME?.trim() ?? join(homedir(), ".codex"),
+            input.cwd,
+          );
         await trustFolder("codex", input);
         const servers = await codexThreadOverrides(input.worktreeId, input.cwd, input.threadId);
         if (!input.unattended) return servers;
@@ -421,6 +430,14 @@ export function createProviderRegistry(
     }),
     new ClaudeCodeProviderAdapter({
       createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, title, ...input }) => {
+        if (input.judging)
+          return ClaudeCodeClient.start({
+            ...input,
+            command: await resolveClaudeCommand(),
+            ...(account ? { env: { ...account.env } } : {}),
+            ...(title ? { name: title } : {}),
+            ...(options.privateDir ? { privateDir: options.privateDir } : {}),
+          });
         await trustFolder("claude-code", { cwd: input.cwd, account, trustedProjectPath });
         const autoCompactTokens = options.claudeAutoCompactTokens?.();
         // Claude's config file sits in ZLI's own folder, so the tool host's token stays out of the project.

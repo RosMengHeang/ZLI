@@ -21,6 +21,7 @@ import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { BUDDY_HEX, buddyRows } from "../lib/buddies.js";
 import { accessLabel, BUDDY_ACCESS, buddyStats, engineLabel, money, QUALITY_LEVELS, VOICES } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
+import { watchRows } from "../lib/reports.js";
 import { installedProviders } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
@@ -41,6 +42,7 @@ import {
 import { Icon } from "../ui/Icon.js";
 import { lookOf, PixelBuddy } from "../ui/PixelBuddy.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { ToggleRow } from "./SettingsPages.js";
 
 type Tab = "activity" | "library" | "settings";
 type Run = (command: Record<string, unknown> & { type: string }, fallback: string) => Promise<boolean>;
@@ -729,6 +731,26 @@ function SettingsTab({
         />
       </View>
 
+      {buddy.role === "primary" ? (
+        <>
+          <Text style={[local.heading, { color: palette.muted }]}>Your chats</Text>
+          <Section>
+            <ToggleRow
+              title="Watch my chats"
+              subtitle="Reports in its chat when one finishes, fails or needs you"
+              value={projection.buddySettings?.watch?.on ?? false}
+              onChange={(on) => void run({ type: "buddies.watch.set", on }, "The change was not saved.")}
+            />
+            {watchRows(projection).map((row) => (
+              <View key={row.key} style={local.watchRow}>
+                <Text style={[type.footnote, local.grow, { color: palette.muted }]}>{row.title}</Text>
+                <Button label={row.action} onPress={() => void run(row.command, "The change was not saved.")} />
+              </View>
+            ))}
+          </Section>
+        </>
+      ) : null}
+
       <View style={local.danger}>
         {buddy.role !== "primary" ? (
           <Button
@@ -880,5 +902,12 @@ const local = StyleSheet.create({
     justifyContent: "center",
   },
   voiceText: { ...type.footnote, fontWeight: "500" },
+  watchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+  },
   danger: { gap: space.sm, marginTop: space.md },
 });

@@ -5,6 +5,7 @@ import {
   agentNameTaken,
   assignMetroPort,
   type BuddyEvent,
+  canJudge,
   cleanProjectNotes,
   conversationHeadThread,
   HuddleCommand,
@@ -12,6 +13,7 @@ import {
   isBuddyCommand,
   isWorktreeSetupBlocking,
   isZliCard,
+  mutedAs,
   type PermissionMode,
   ProjectId,
   type ProjectProjection,
@@ -65,6 +67,11 @@ export type DomainErrorCode =
   | "buddy_exists"
   | "buddy_missing"
   | "buddy_limit"
+  | "follow_limit"
+  | "manage_chat"
+  | "manage_limit"
+  | "follow_target"
+  | "report_settled"
   | "buddy_name_taken"
   | "handoff_invalid"
   | "memory_unsafe"
@@ -541,6 +548,18 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
         )
           throw new DomainError("thread_exists", "This task already has a ZLI agent.");
       }
+      if (
+        command.judging &&
+        (!canJudge(command.provider) ||
+          !command.unattended ||
+          !command.buddyChat ||
+          command.permissionMode !== "read-only" ||
+          command.continues ||
+          command.joins ||
+          command.forkOf ||
+          command.carries)
+      )
+        throw new DomainError("unsupported_command", "This agent cannot look at a chat without tools.");
       const originPromptId = native?.originPromptId ?? source?.originPromptId;
       return [
         {
@@ -556,6 +575,8 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             capabilities: {},
             ...(command.permissionMode ? { permissionMode: command.permissionMode } : {}),
             ...(command.unattended ? { unattended: true as const } : {}),
+            ...(command.buddyChat !== undefined ? { buddyChat: command.buddyChat } : {}),
+            ...(command.judging ? { judging: command.judging } : {}),
             ...(command.model ? { model: command.model } : {}),
             ...(command.name !== undefined ? { name: command.name } : {}),
             ...(command.startedBy !== undefined
@@ -857,6 +878,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           ...(command.providerTurnId ? { providerTurnId: command.providerTurnId } : {}),
           ...(command.capabilities ? { capabilities: command.capabilities } : {}),
           ...(command.errorMessage ? { errorMessage: command.errorMessage } : {}),
+          ...(command.crashed && command.status === "stopped" ? { crashed: true as const } : {}),
           ...(command.usageLimit ? { usageLimit: command.usageLimit } : {}),
         },
       ];
@@ -1070,6 +1092,42 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       return decideSetupRetry(projection, command);
     case "worktree.setup.continue":
       return decideSetupContinue(projection, command);
+    case "buddies.manage.stop":
+      return (projection.managed ?? []).flatMap(({ chat }) => {
+        const [thread] = projection.threads.filter((entry) => mutedAs(entry) === chat);
+        const head = thread && conversationHeadThread(projection.threads, thread.threadId);
+        const live = head && ["starting", "working", "waiting"].includes(head.status);
+        return [
+          ...(live ? decide(projection, { type: "thread.stop", threadId: head.threadId }) : []),
+          { type: "buddies.manage.removed" as const, chat },
+        ];
+      });
+    case "buddy.report.pass": {
+      const { messageId, itemId } = command;
+      const report = projection.buddyMessages?.find((message) => message.messageId === messageId)?.report;
+      const item = report?.items.find((entry) => entry.itemId === itemId);
+      if (!item?.pass || item.settled) throw new DomainError("report_settled", "That message is not waiting any more.");
+      const settle = (settled: string) => ({ type: "buddy.report.settled" as const, messageId, itemId, settled });
+      if (!command.send) {
+        // The Primary held its own next step for this yes. Without it the chat waits for the person's words.
+        const held = projection.managed?.find(({ waiting }) => waiting?.toLowerCase() === item.text.toLowerCase());
+        const chat = projection.threads.find((entry) => entry.threadId === item.threadId);
+        const { step } = held && chat && mutedAs(chat) === held.chat ? held : {};
+        if (!held || !step) return [settle("Not sent")];
+        const waiting = "You didn't send its next step. Write in the chat to go on, or take it back.";
+        return [settle("Not sent"), { type: "buddies.manage.stepped" as const, chat: held.chat, step, waiting }];
+      }
+      const to = conversationHeadThread(projection.threads, item.pass.to);
+      if (!to) throw new DomainError("thread_missing", "That chat no longer exists.");
+      const { threadId } = to;
+      const message = {
+        type: "thread.queue" as const,
+        threadId,
+        queueId: `report-pass:${itemId}`,
+        text: item.pass.text,
+      };
+      return [...decide(projection, message), settle("You sent it")];
+    }
     default:
       if (isHuddleCommand(command)) return decideHuddle(projection, command);
       if (isBuddyCommand(command)) return decideBuddy(projection, command);

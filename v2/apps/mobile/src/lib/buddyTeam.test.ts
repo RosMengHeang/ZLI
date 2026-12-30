@@ -10,6 +10,7 @@ import {
   groupChatLines,
   groupWaiting,
   groupWork,
+  jobRows,
   memberNow,
   waitingJobs,
 } from "./buddyTeam.js";
@@ -110,6 +111,42 @@ describe("buddy team helpers", () => {
     const own = { ...projection, tasks: [...(projection.tasks ?? []), task("own job", {})] };
     expect(jobs(own, { buddyId: "a" })).toEqual(["own job"]);
     expect(buddyRows(own)[0]?.status.label).toBe("Needs you");
+  });
+
+  it("lists a chat's jobs that go on by themselves, and what came of the latest", () => {
+    const now = new Date("2026-12-29T12:00:00");
+    const task = (taskId: string, status: TaskProjection["status"], extra: object = {}) =>
+      ({
+        taskId,
+        buddyId: "a",
+        status,
+        goal: `${taskId}.\nMore about it.`,
+        kind: "job",
+        origin: { kind: "buddy" },
+        questions: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        ...extra,
+      }) as unknown as TaskProjection;
+    const projection = {
+      buddyGroups: [{ groupId: "g", name: "Launch" }],
+      tasks: [
+        task("Login", "working", { threadId: "th", tries: [{ note: "Go on.", at: now.toISOString() }] }),
+        task("Cart", "queued"),
+        task("Prices", "ready", { result: { proof: "shown", files: 1, screenshots: [] } }),
+        task("Old", "ready", { updatedAt: "2026-12-25T12:00:00.000Z" }),
+        task("Asks", "needs_you"),
+        task("Review", "working", { kind: "review" }),
+        task("In the group", "working", { origin: { kind: "buddy", groupId: "g" } }),
+        task("Someone else's", "working", { buddyId: "b" }),
+      ],
+    } as unknown as RuntimeProjection;
+    expect(jobRows(projection, { buddyId: "a" }, now)).toEqual([
+      { taskId: "Login", threadId: "th", title: "Login", line: "Working · Try 2 of 8", busy: true },
+      { taskId: "Cart", title: "Cart", line: "Waiting", busy: false },
+      { taskId: "Prices", title: "Prices", line: "Done · Shown: 1 file", busy: false },
+    ]);
+    expect(jobRows(projection, { groupId: "g" }, now).map((row) => row.taskId)).toEqual(["In the group"]);
   });
 
   it("says what each group member is on, waiting on the person first", () => {
