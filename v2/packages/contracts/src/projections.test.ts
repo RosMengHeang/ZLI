@@ -133,6 +133,21 @@ describe("upsertThreadActivity", () => {
     expect(upsertThreadActivity([], step)[0]).toEqual(step);
   });
 
+  it("counts the time a woken sub-agent was finished as idle", () => {
+    const step = { activityId: "a", threadId: busy, kind: "tool", title: "Agent" } as const;
+    let activities: ThreadActivityProjection[] = [];
+    const at = (second: string, status: ThreadActivityProjection["status"]) => {
+      activities = upsertThreadActivity(activities, { ...step, status }, `2026-01-01T00:00:${second}.000Z`);
+    };
+    at("00", "running");
+    at("10", "completed");
+    at("30", "running");
+    at("31", "running");
+    at("35", "completed");
+    at("40", "running");
+    expect(activities[0]).toMatchObject({ startedAt: "2026-01-01T00:00:00.000Z", idleMs: 25_000 });
+  });
+
   it("keeps a step's place within its turn, and takes a new place when another turn reports it", () => {
     const step: ThreadActivityProjection = {
       activityId: "a",
@@ -222,6 +237,12 @@ describe("recordTurnStatus", () => {
       { threadId: quiet, turnId: "q1", startedAt: "2026-01-01T00:00:05.000Z" },
     ]);
     expect(RuntimeProjection.shape.turns.safeParse(turns).success).toBe(true);
+  });
+
+  it("keeps that a turn was stopped or failed when the chat is ready again", () => {
+    const open: ThreadTurnProjection[] = [{ threadId: busy, turnId: "t1", startedAt: "2026-01-01T00:00:00.000Z" }];
+    const change = { threadId: busy, status: "idle" as const, providerTurnId: "t1", cutShort: "stopped" as const };
+    expect(recordTurnStatus(open, change, "2026-01-01T00:00:01.000Z")).toMatchObject([{ status: "stopped" }]);
   });
 });
 

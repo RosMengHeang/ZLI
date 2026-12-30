@@ -63,6 +63,9 @@ function portableUtf8Encode(text: string): Uint8Array {
   return Uint8Array.from(output);
 }
 
+/** Shorter runs of ASCII, such as the spaces between Khmer words, join the characters around them. */
+const MIN_ASCII_RUN = 16;
+
 /** Follows the WHATWG decoder, so malformed input becomes U+FFFD exactly as TextDecoder replaces it. */
 function portableUtf8Decode(bytes: Uint8Array): string {
   const parts: string[] = [];
@@ -87,10 +90,24 @@ function portableUtf8Decode(bytes: Uint8Array): string {
   let index = 0;
   while (index < bytes.length) {
     const byte = bytes[index] ?? 0;
+    if (needed === 0 && byte < 0x80) {
+      // JSON and pictures are nearly all ASCII, which a phone's engine turns into text far faster a run at a time.
+      const limit = Math.min(bytes.length, index + 8_192);
+      let end = index + 1;
+      while (end < limit && (bytes[end] ?? 0) < 0x80) end += 1;
+      if (end - index >= MIN_ASCII_RUN) {
+        if (chunk.length > 0) {
+          parts.push(String.fromCharCode(...chunk));
+          chunk = [];
+        }
+        parts.push(String.fromCharCode.apply(null, bytes.subarray(index, end) as unknown as number[]));
+      } else for (let at = index; at < end; at += 1) emit(bytes[at] ?? 0);
+      index = end;
+      continue;
+    }
     if (needed === 0) {
       index += 1;
-      if (byte < 0x80) emit(byte);
-      else if (byte >= 0xc2 && byte <= 0xdf) {
+      if (byte >= 0xc2 && byte <= 0xdf) {
         needed = 1;
         code = byte & 0x1f;
       } else if (byte >= 0xe0 && byte <= 0xef) {

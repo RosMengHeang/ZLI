@@ -31,6 +31,11 @@ export type CloudSshAccess = {
   expiresAt?: string;
   /** Host CA or pinned host key line to add to ZLI's own known_hosts file. */
   knownHostsLine?: string;
+  /**
+   * Set when the provider moves sandboxes between machines, so `knownHostsLine` takes the place of any other key
+   * for that address. Only for a key the provider's own API states.
+   */
+  hostKeyReplaces?: boolean;
   /** The provider's id for the login this access belongs to, handed back when it is renewed. */
   accessId?: string;
   /** Optional non-blocking notice from the provider (such as an inbound IP allowlist warning). */
@@ -56,6 +61,8 @@ export interface CloudProviderClient {
   getUsage(apiKey: string): Promise<CloudProviderUsage>;
   listSandboxes(apiKey: string): Promise<CloudSandboxInfo[]>;
   getSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo>;
+  /** Runs before a sandbox is made, on services where a key added later takes minutes to reach it. */
+  prepareAccess?(apiKey: string, publicKey: string): Promise<void>;
   /** May return while the sandbox still boots; the manager waits for it. A server takes ZLI's key only here. */
   createSandbox(
     apiKey: string,
@@ -95,10 +102,14 @@ const SETTLING_CODES = new Set([
   "sandbox_resuming",
   "sandbox_stopping",
   "sandbox_securing",
+  "sandbox_restoring",
+  "ssh_host_key_unavailable",
   "sandbox_not_ready",
   "no_ready_machine",
   "state_change_in_progress",
   "host_busy",
+  "try_again",
+  "sandbox_pausing",
 ]);
 
 export function isSettling(error: unknown): boolean {

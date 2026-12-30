@@ -10,6 +10,7 @@ import type { AndroidDriver } from "./AndroidDriver.js";
 import { ANDROID_KEYCODES, reverseExtra } from "./adb.js";
 import { sshHostName } from "./CommandHost.js";
 import { DeviceLeases, type LeaseOwner } from "./DeviceLeases.js";
+import { raiseEmulatorPriority } from "./emulatorPriority.js";
 import {
   type BootOptions,
   type DriverDevice,
@@ -19,8 +20,10 @@ import {
 } from "./MobileDriver.js";
 import {
   encodeInjectKeycode,
+  encodeInjectScroll,
   encodeInjectText,
   encodeInjectTouch,
+  encodeResetVideo,
   encodeRotateDevice,
   h264CodecString,
   KeyAction,
@@ -76,6 +79,8 @@ type Stream = {
   /** Live video that carries no input, so input still goes through the driver. */
   video?: VideoSession;
   stopped: boolean;
+  /** Ends live video nobody watches, unless someone comes back first. */
+  linger?: ReturnType<typeof setTimeout> | undefined;
   /** Until when screenshots are taken faster, because the person just used the device. */
   activeUntil: number;
   /** Ends the wait between screenshots early. */
@@ -95,6 +100,8 @@ const DEFAULT_LOG_LINES = 200;
 /** Simulator screenshots are cheap, so for a few seconds after input they come about three times a second. */
 const ACTIVE_STILL_MS = 300;
 const ACTIVE_WINDOW_MS = 3_000;
+/** Live video goes on this long after its last viewer left, so opening the panel again shows the device at once. */
+const LINGER_MS = 30_000;
 const IOS_STILLS_REASON =
   "iOS simulators are shown as screenshots, about one a second, and faster for a few seconds after you use them.";
 
@@ -246,6 +253,7 @@ export class DeviceManager {
     const existing = this.#streams.get(deviceId);
     if (existing && !existing.stopped) {
       const wasStarted = existing.started;
+      clearTimeout(existing.linger);
       existing.viewers.add(viewer);
       const info = existing.ready ? await existing.ready : this.#info(existing);
       // It stopped showing the device while waiting, and must not start it again.
@@ -258,8 +266,12 @@ export class DeviceManager {
         return info;
       }
       // Its decoder has missed the codec config and would wait for the next key frame, which can be seconds away,
-      // so the video starts over for every viewer. The new stream takes the old one's place at once, so a window
-      // that stops meanwhile is still taken off it.
+      // so the device sends both again. Where that cannot be asked, the video starts over for every viewer. The new
+      // stream takes the old one's place at once, so a window that stops meanwhile is still taken off it.
+      if (existing.session?.send(encodeResetVideo())) {
+        this.#deps.events?.stream?.({ type: "info", info }, new Set([viewer]));
+        return info;
+      }
       const closing = this.#close(existing, "Another window started showing this device.");
       return this.#open(deviceId, existing.viewers, closing);
     }
@@ -276,10 +288,23 @@ export class DeviceManager {
     if (viewer !== undefined) {
       stream.viewers.delete(viewer);
       if (stream.viewers.size > 0) return;
+      if (stream.session && stream.mode === "video" && !stream.stopped) {
+        clearTimeout(stream.linger);
+        stream.linger = setTimeout(() => {
+          if (stream.viewers.size === 0) void this.#close(stream, "The panel stopped showing this device.");
+        }, LINGER_MS);
+        stream.linger.unref?.();
+        return;
+      }
     }
     // A window still waiting for the stream to start sees that it was taken off, and does not start it again.
     stream.viewers.clear();
     await this.#close(stream, "The panel stopped showing this device.");
+  }
+
+  /** Asks live Android video for a key frame, for a viewer that skipped frames. Left alone, one comes every ten seconds. */
+  requestKeyFrame(deviceId: string): void {
+    this.#streams.get(deviceId)?.session?.send(encodeResetVideo());
   }
 
   /** How many viewers share the device's stream, 0 when it is not running. */
@@ -290,6 +315,7 @@ export class DeviceManager {
 
   async #close(stream: Stream, reason: string): Promise<void> {
     stream.stopped = true;
+    clearTimeout(stream.linger);
     stream.wake?.();
     if (this.#streams.get(stream.deviceId) === stream) this.#streams.delete(stream.deviceId);
     await stream.session?.close(reason);
@@ -367,6 +393,9 @@ export class DeviceManager {
       switch (input.type) {
         case "touch":
           await this.#stillsRelease(device, driver, stream, input);
+          return;
+        case "scroll":
+          // The panel only sends wheel notches while scrcpy is live; one that lands as it closes has no target.
           return;
         case "text":
           await driver.type(device, input.text);
@@ -465,6 +494,7 @@ export class DeviceManager {
     const connection = await this.#deps.android.connection(device);
     const serverPath = await this.#deps.scrcpyServer();
     if (stream.stopped) return;
+    if (device.kind === "emulator") void raiseEmulatorPriority(connection.runner, connection.serial);
     const start = this.#deps.startScrcpy ?? ScrcpySession.start;
     stream.session = await start({
       ...connection,
@@ -501,7 +531,8 @@ export class DeviceManager {
   #videoEnded(device: MobileDevice, stream: Stream, reason: string): void {
     if (stream.stopped) return;
     stream.stopped = true;
-    this.#streams.delete(device.deviceId);
+    clearTimeout(stream.linger);
+    if (this.#streams.get(device.deviceId) === stream) this.#streams.delete(device.deviceId);
     this.#deps.events?.stream?.({ type: "ended", deviceId: device.deviceId, reason }, stream.viewers);
   }
 
@@ -510,6 +541,7 @@ export class DeviceManager {
     let codec: string | undefined;
     return (event: VideoEvent) => {
       if (stream.stopped) return;
+      if (event.type === "frame" && !event.config && stream.viewers.size === 0) return;
       if (event.type === "session") {
         stream.width = event.width;
         stream.height = event.height;
@@ -709,6 +741,16 @@ export function scrcpyMessagesFor(input: MobilePanelInput, frame: { width: numbe
         }),
       ];
     }
+    case "scroll":
+      return [
+        encodeInjectScroll({
+          position: { x: input.x, y: input.y, width: frame.width, height: frame.height },
+          // Android counts up as positive, the opposite of a web page's wheel.
+          hscroll: input.dx,
+          vscroll: -input.dy,
+          buttons: 0,
+        }),
+      ];
     case "text":
       return [encodeInjectText(input.text)];
     case "button": {

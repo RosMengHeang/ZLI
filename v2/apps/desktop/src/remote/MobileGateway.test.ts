@@ -5,10 +5,12 @@ import { ChatSwitches } from "@zli-v2/client-runtime";
 import type {
   ChatSwitchAction,
   ChatSwitchAnswer,
+  MobileProposal,
   MobileStreamEvent,
   PhoneRunAction,
   PhoneRunGroup,
 } from "@zli-v2/contracts";
+import { BrowserTabId } from "@zli-v2/contracts";
 import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import {
   type CreateWebSocket,
@@ -28,6 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ClientOptions, type RawData, WebSocketServer, WebSocket as WsSocket } from "ws";
 import { DeviceManager } from "../mobile/DeviceManager.js";
 import { FakeDriver } from "../mobile/FakeDriver.js";
+import { BrowserStreamHost } from "./BrowserStreamHost.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import {
   MobileGateway,
@@ -351,7 +354,7 @@ describe("MobileGateway", () => {
   }
 
   it.each(["lan", "relay"])(
-    "limits %s device access to approved virtual devices and releases control on disconnect",
+    "limits %s device access to virtual devices and releases control on disconnect",
     async (route) => {
       const deviceId = "ios:test";
       const ios = new FakeDriver("ios", [
@@ -368,11 +371,9 @@ describe("MobileGateway", () => {
         events: { stream: (event) => publish?.(event) },
         sleep: () => new Promise(() => {}),
       });
-      const approve = vi.fn(async () => false);
       await restartGateway({
         devices: () => ({
           manager,
-          approve,
           subscribe: (listener) => {
             publish = listener;
             return () => {
@@ -396,11 +397,6 @@ describe("MobileGateway", () => {
         send({ op: "list" });
         return { viewer, send };
       };
-      const denied = await open();
-      await until(() => events[0]?.kind === "error");
-      denied.viewer.transport.close();
-      approve.mockResolvedValue(true);
-      events.length = 0;
       const { viewer, send } = await open();
       await until(() => events[0]?.kind === "list");
       expect(events[0]).toMatchObject({ devices: [{ deviceId }] });
@@ -765,6 +761,57 @@ describe("MobileGateway", () => {
     session.transport.close();
   });
 
+  it("sends a paced phone its next browser frame only once it says it read the last ones", async () => {
+    const browserTabId = BrowserTabId.parse("11111111-1111-4111-8111-111111111111");
+    let paint: ((data: string) => void) | undefined;
+    const browser = new BrowserStreamHost(() => ({
+      list: () => [],
+      subscribe: () => () => undefined,
+      create: () => Promise.reject(new Error("not used")),
+      close: () => undefined,
+      navigate: () => Promise.reject(new Error("not used")),
+      back: () => undefined,
+      forward: () => undefined,
+      reload: () => undefined,
+      stop: () => undefined,
+      wake: async () => undefined,
+      draw: async () => undefined,
+      phoneInput: async () => undefined,
+      setViewport: async () => undefined,
+      drawnScale: () => 1,
+      cdpFor: () => ({
+        send: async () => ({}),
+        onMessage: (listener) => {
+          paint = (data) => listener("Page.screencastFrame", { data, sessionId: 1 });
+          return () => undefined;
+        },
+      }),
+    }));
+    await restartGateway({ browser });
+    const { session } = await pairPhone();
+    expect(session.ready).toMatchObject({ browser: true, browserPhone: true });
+    const seen: string[] = [];
+    session.transport.onControl?.((message) => {
+      if (message.type === "gateway.browser.frame") seen.push(message.data);
+    });
+    session.transport.send({ type: "gateway.browser.subscribe", browserTabId, paced: true });
+    await until(() => paint !== undefined);
+    paint?.("one");
+    await until(() => seen.length === 1);
+    paint?.("two");
+    await until(() => seen.length === 2);
+    paint?.("three");
+    await until(() => seen.length === 3);
+    paint?.("four");
+    paint?.("five");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(seen).toEqual(["one", "two", "three"]);
+    session.transport.send({ type: "gateway.browser.received", browserTabId });
+    await until(() => seen.length === 4);
+    expect(seen).toEqual(["one", "two", "three", "five"]);
+    session.transport.close();
+  });
+
   it("tells the phone to try again when the runtime connection drops", async () => {
     const { session } = await pairPhone();
     const code = closed(session);
@@ -1069,10 +1116,12 @@ describe("MobileGateway", () => {
         release = resolve;
       });
       let adding = false;
+      let added = false;
       vi.spyOn(store, "addDevice").mockImplementation(async (device) => {
         adding = true;
         await held;
-        return add(device);
+        await add(device);
+        added = true;
       });
       const controller = new AbortController();
       const attempt = failure(pairOverRelay({ signal: controller.signal }));
@@ -1081,10 +1130,10 @@ describe("MobileGateway", () => {
       await until(() => adding);
       controller.abort();
       expect(await attempt).toBe("network");
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Time for the desktop to hear that the phone left, which nothing here can see.
+      await new Promise((resolve) => setTimeout(resolve, 200));
       release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(store.devices()).toEqual([]);
+      await until(() => added && store.devices().length === 0);
     });
 
     it("says it is still waiting every 20 seconds, and stops once allowed or closed", async () => {
@@ -1652,6 +1701,67 @@ describe("MobileGateway", () => {
     session.transport.close();
     await until(() => following.includes(false));
     expect(runRelay.following()).toBe(false);
+  });
+
+  it("shows a phone what agents ask to run, and runs only what the person picks", async () => {
+    const proposal = (id: number, patch: Partial<MobileProposal> = {}): MobileProposal => ({
+      proposalId: `70000000-0000-4000-8000-00000000000${id}`,
+      worktreeId,
+      source: "agent",
+      sourceLabel: "Proposed by the agent in fix",
+      title: "Install expo-camera",
+      reason: "",
+      action: { kind: "command", program: "npx", args: ["expo", "install", "expo-camera"], cwd: "." },
+      state: "pending",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      ...patch,
+    });
+    const mine = proposal(1);
+    const suggested = proposal(2, { source: "zli" });
+    let held = [mine, suggested];
+    const ran: string[] = [];
+    const settle = (id: string, state: MobileProposal["state"]) => {
+      held = held.map((entry) => (entry.proposalId === id ? { ...entry, state } : entry));
+      gateway.publishProposals();
+      return held.find((entry) => entry.proposalId === id) as MobileProposal;
+    };
+    await restartGateway({
+      proposals: () => ({
+        list: () => held,
+        accept: async (id) => {
+          ran.push(id);
+          return settle(id, "started");
+        },
+        dismiss: (id) => settle(id, "dismissed"),
+      }),
+    });
+    const { session } = await pairPhone();
+    expect(session.ready.proposals).toBe(true);
+    const updates: ServerUpdate[] = [];
+    session.transport.onUpdate?.((update) => updates.push(update));
+    const lists = () => updates.flatMap((update) => (update.type === "gateway.proposals" ? [update.proposals] : []));
+    const answered = (requestId: string) =>
+      updates.flatMap((update) =>
+        update.type === "gateway.proposal.answered" && update.requestId === requestId ? [update.answer] : [],
+      )[0];
+    const answer = async (requestId: string, { proposalId }: MobileProposal) => {
+      session.transport.send({ type: "gateway.proposal.answer", requestId, proposalId, answer: "run" });
+      await until(() => answered(requestId) !== undefined);
+      return answered(requestId);
+    };
+
+    // Nothing goes to a phone that has not asked: an older app would drop the connection.
+    gateway.publishProposals();
+    session.transport.send({ type: "gateway.proposals.follow" });
+    await until(() => lists().length === 1);
+    expect(lists()).toEqual([[mine]]);
+
+    expect(await answer("a", suggested)).toEqual({ error: "This was already answered." });
+    expect(ran).toEqual([]);
+    expect(await answer("b", mine)).toMatchObject({ proposal: { state: "started" } });
+    expect(await answer("c", mine)).toHaveProperty("error");
+    expect(ran).toEqual([mine.proposalId]);
+    expect(lists().at(-1)).toEqual([]);
   });
 
   it("keeps a document from the phone, and answers with the saved prompts", async () => {

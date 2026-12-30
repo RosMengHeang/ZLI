@@ -1,9 +1,11 @@
-import type {
-  ProviderDiscovery,
-  ThreadActivityProjection,
-  ThreadProjection,
-  ThreadTurnProjection,
-  WorktreeProjection,
+import {
+  type ProviderDiscovery,
+  requestSubAgent,
+  type ThreadActivityProjection,
+  type ThreadProjection,
+  type ThreadRequestProjection,
+  type ThreadTurnProjection,
+  type WorktreeProjection,
 } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 
@@ -48,6 +50,8 @@ export type SubAgentItem = {
   step?: ThreadActivityProjection["kind"];
   detail: string;
   native?: boolean;
+  /** The thread whose agent started a native sub-agent. */
+  ownerId?: string;
   prompt?: string | undefined;
   report?: string | undefined;
   terminal?: boolean | undefined;
@@ -69,6 +73,12 @@ const STATUS_RANK: Record<SubAgentStatus, number> = {
 
 export const isActive = (status: SubAgentStatus) =>
   status === "waiting" || status === "working" || status === "starting";
+
+/** Agents whose own sub-agents can be messaged and stopped one by one. The rest only report them. */
+export const reachesSubAgents = (provider: string) => provider === "claude-code" || provider === "codex";
+
+export const canStop = (item: SubAgentItem) =>
+  isActive(item.status) && (!item.native || reachesSubAgents(item.provider));
 
 function parseTime(iso: string | undefined): number | undefined {
   if (!iso) return undefined;
@@ -128,6 +138,7 @@ function normalizeTerminalStatus(status: string): SubAgentStatus {
 export function buildSubAgents(input: {
   turns?: readonly ThreadTurnProjection[];
   nativeActivities?: readonly ThreadActivityProjection[];
+  requests?: readonly ThreadRequestProjection[] | undefined;
   threads?: readonly ThreadProjection[];
   helpers: readonly RoomHelper[];
   activities: readonly ThreadActivityProjection[];
@@ -266,18 +277,27 @@ export function buildSubAgents(input: {
     });
   for (const activity of input.nativeActivities ?? []) {
     if (!activity.subAgent) continue;
-    const startedAt = parseTime(activity.startedAt) ?? seenAt.get(activity.activityId) ?? now;
-    if (!activity.startedAt) seenAt.set(activity.activityId, startedAt);
+    const began = parseTime(activity.startedAt) ?? seenAt.get(activity.activityId) ?? now;
+    if (!activity.startedAt) seenAt.set(activity.activityId, began);
+    const startedAt = began + (activity.idleMs ?? 0);
     const owner = input.threads?.find((entry) => entry.threadId === activity.threadId);
     if (!owner) continue;
     const provider = owner.provider;
     const stopped = activity.status === "running" && (owner.status === "stopped" || owner.status === "failed");
     const running = activity.status === "running" && !stopped;
-    const failed = stopped || activity.status === "failed";
-    const recovery = items.find(
-      (item) =>
-        item.attempts?.[0]?.nativeTaskId === activity.activityId && item.attempts[0].startedBy === owner.threadId,
-    );
+    const failed = activity.status === "failed";
+    const ended = stopped || (failed && activity.detail === "Stopped");
+    const asks =
+      running && input.requests?.some((request) => requestSubAgent(request)?.activityId === activity.activityId);
+    // An agent that never started did not take the task over, so the task can still be continued.
+    const recovery = items.find((item) => {
+      const first = item.attempts?.[0];
+      return (
+        first?.nativeTaskId === activity.activityId &&
+        first.startedBy === owner.threadId &&
+        (first.providerSessionId || (first.status !== "failed" && first.status !== "stopped"))
+      );
+    });
     if (recovery) {
       recovery.taskId = activity.activityId;
       recovery.name = activity.subAgent;
@@ -301,20 +321,23 @@ export function buildSubAgents(input: {
       accountLabel: owner.accountId ? accountLabels?.get(owner.accountId) : undefined,
       parentId: activity.threadId,
       native: true,
+      ownerId: activity.threadId,
       prompt: activity.input?.find((field) => field.key === "prompt")?.value,
       name: activity.subAgent,
       agent: providerDisplayName(provider, providers),
       provider,
       startedAt,
       finishedAt: running ? undefined : (parseTime(activity.completedAt ?? owner.updatedAt) ?? startedAt),
-      status: running ? "working" : stopped || activity.detail === "Stopped" ? "stopped" : failed ? "failed" : "done",
-      detail: running
-        ? (firstLine(activity.detail) ?? "Working")
-        : stopped || activity.detail === "Stopped"
-          ? "Stopped"
-          : failed
-            ? "Failed"
-            : "Done",
+      status: asks ? "waiting" : running ? "working" : ended ? "stopped" : failed ? "failed" : "done",
+      detail: asks
+        ? "Needs your input"
+        : running
+          ? (firstLine(activity.detail) ?? "Working")
+          : ended
+            ? "Stopped"
+            : failed
+              ? "Failed"
+              : "Done",
       report: activity.status === "running" ? undefined : activity.detail,
     });
   }
@@ -425,7 +448,6 @@ function SubAgentRow({
     item.elapsedMs === undefined
       ? Math.max(0, (item.finishedAt ?? now) - item.startedAt)
       : item.elapsedMs + (item.runningSince === undefined ? 0 : Math.max(0, now - item.runningSince));
-  const active = isActive(item.status);
   const metaTitle = [...(item.parents ?? []), item.name, item.agent, item.model, item.accountLabel]
     .filter(Boolean)
     .join(" · ");
@@ -477,7 +499,7 @@ function SubAgentRow({
         )}
         <span className="sub-agent-time">{elapsedLabel(elapsed)}</span>
       </button>
-      {active && !item.native && onStop ? (
+      {canStop(item) && onStop ? (
         <IconButton
           icon="square"
           {...(history ? {} : { tone: "danger" as const })}
@@ -490,75 +512,6 @@ function SubAgentRow({
         />
       ) : null}
     </li>
-  );
-}
-
-export function NativeTaskView({
-  item,
-  onBack,
-  onRecover,
-}: {
-  item: SubAgentItem;
-  onBack(): void;
-  onRecover?: (() => Promise<string | undefined>) | undefined;
-}) {
-  const [confirm, setConfirm] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
-  return (
-    <section className="chat-log native-task" aria-label={item.name}>
-      <div className="chat-column">
-        <div className="native-task-head">
-          <Button variant="ghost" size="sm" onClick={onBack}>
-            Back to chat
-          </Button>
-          <span>Read only</span>
-        </div>
-        <div className="chat-message chat-message-user">
-          <p>{item.prompt || item.name}</p>
-        </div>
-        <div className="chat-message chat-message-assistant">
-          <div className="chat-message-label">
-            <StatusMark item={item} />
-            {item.agent} · {item.detail}
-          </div>
-          {item.report ? <p>{item.report}</p> : null}
-          {onRecover ? (
-            confirm ? (
-              <>
-                <p>
-                  Start a new read-only chat with {item.agent} (
-                  {item.accountLabel ?? (item.accountId ? "same saved account" : "default account")}) on this worktree?
-                  It uses credits to review the available task and output. This does not resume the original process.
-                </p>
-                <Button
-                  size="sm"
-                  disabled={pending}
-                  onClick={async () => {
-                    setPending(true);
-                    const failure = await onRecover();
-                    if (failure) {
-                      setError(failure);
-                      setPending(false);
-                    }
-                  }}
-                >
-                  Start read-only review
-                </Button>
-                <Button variant="ghost" size="sm" disabled={pending} onClick={() => setConfirm(false)}>
-                  Cancel
-                </Button>
-                {error ? <p role="alert">{error}</p> : null}
-              </>
-            ) : (
-              <Button size="sm" onClick={() => setConfirm(true)}>
-                Continue as ZLI agent
-              </Button>
-            )
-          ) : null}
-        </div>
-      </div>
-    </section>
   );
 }
 

@@ -1,4 +1,4 @@
-/* Picked teammates, files, skills, and "#" items, as pills in a row above the text. */
+/* Picked teammates, files, and "#" items, as pills in a row above the text. */
 .composer-chips { display: flex; flex-wrap: wrap; gap: var(--zli-space-1); margin: 0 0 var(--zli-space-1-5); padding: 0; list-style: none; }
 .composer-chip { display: inline-flex; min-width: 0; max-width: 260px; height: 24px; align-items: center; gap: 5px; padding: 0 2px 0 5px; border: 1px solid var(--zli-border); border-radius: var(--zli-radius-pill); background: var(--zli-overlay); color: var(--zli-text); font-size: var(--zli-text-xs); animation: zli-fade-in var(--zli-duration-base) var(--zli-ease) both; }
 .composer-chip:hover, .composer-chip:focus-within { border-color: var(--zli-border-hover); }
@@ -9,8 +9,6 @@
 .composer-chip .composer-chip-remove.btn-icon { width: 18px; height: 18px; flex: 0 0 auto; border-radius: var(--zli-radius-pill); color: var(--zli-dim); }
 .composer-chip .composer-chip-remove.btn-icon:hover:not(:disabled) { background: var(--zli-hover); color: var(--zli-text); }
 .composer-chip.is-quote.has-note { border-color: var(--zli-border-hover); }
-.composer-chip.is-web { padding-right: var(--zli-space-2); }
-.composer-chip.is-web .composer-chip-button { color: var(--zli-blue); }
 .composer-chip-button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .composer-chip-button:hover { color: var(--zli-text); }
 .composer-quote-editor { display: flex; flex-direction: column; gap: var(--zli-space-1-5); margin: 0 0 var(--zli-space-2); padding: var(--zli-space-2) var(--zli-space-2-5); border: 1px solid var(--zli-border); border-radius: var(--zli-radius-md); background: var(--zli-surface); }

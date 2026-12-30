@@ -52,6 +52,7 @@ import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
 import { NextRequest } from "./NextStep.js";
 import { PlanAnswer } from "./PlanAnswer.js";
+import { ProposalCard } from "./ProposalCard.js";
 import { useRunning } from "./Running.js";
 import { SideChatScreen } from "./SideChatScreen.js";
 import { UpNext } from "./UpNext.js";
@@ -226,6 +227,8 @@ function ChatScreen({ threadId: openedId, messageId }: { threadId: string; messa
     else setError(outcome.error);
   };
   const asked = over ? undefined : requests[0]?.request;
+  const proposals = snapshot.proposals.filter((proposal) => proposal.worktreeId === thread.worktreeId);
+  const proposal = asked || typing ? undefined : proposals[0];
   const inAnswer = asked !== undefined && answering && typing;
   // What waits on the person goes on the message box; progress sits there only when nothing does.
   const joined = !asked && !over && chatStatusLine(plan, running, runs) !== undefined;
@@ -410,6 +413,9 @@ function ChatScreen({ threadId: openedId, messageId }: { threadId: string; messa
         <ConnectionBanner />
         {joined || asked ? null : progress}
         {error ? <Notice tone="error" message={error} /> : null}
+        {proposal ? (
+          <ProposalCard key={proposal.proposalId} proposal={proposal} more={proposals.length - 1} online={online} />
+        ) : null}
         {over ? (
           <View style={[local.ended, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <Text style={[local.endedText, { color: palette.muted }]}>

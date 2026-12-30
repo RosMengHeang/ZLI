@@ -1,4 +1,4 @@
-import type { ThreadActivityProjection, ThreadTurnProjection } from "@zli-v2/contracts";
+import { type ThreadActivityProjection, type ThreadTurnProjection, withoutRoutes } from "@zli-v2/contracts";
 
 import type { TimelineItem } from "../sessions/sessions.js";
 import { isAgentHandoffMessage } from "./agentHandoff.js";
@@ -9,7 +9,8 @@ import { baseName, exploreCounts } from "./WorkLog.js";
 
 /** One row of the conversation: a timeline item, or an earlier turn's working-out folded into one line. */
 export type ChatRow =
-  | { kind: "item"; index: number }
+  /** `quiet` holds the items after it that say nothing the row does not, so they are not drawn. */
+  | { kind: "item"; index: number; quiet?: number[] }
   | { kind: "fold"; key: string; indexes: number[]; activities: ThreadActivityProjection[] };
 
 export type ChatTurns = {
@@ -57,7 +58,7 @@ const promptTexts = new WeakMap<object, string>();
 function promptText(message: { text: string }): string {
   let text = promptTexts.get(message);
   if (text === undefined) {
-    text = splitAttachedContext(splitAttachedFiles(message.text).text).body.trim();
+    text = withoutRoutes(splitAttachedContext(splitAttachedFiles(message.text).text).body.trim());
     promptTexts.set(message, text);
   }
   return text;
@@ -93,17 +94,25 @@ export function groupTurns(timeline: readonly TimelineItem[], latestDone = false
     if (part.placed?.start !== start)
       part.placed = {
         start,
-        rows: part.rows.map((row) =>
-          row.kind === "item"
-            ? { kind: "item", index: start + row.index }
-            : { ...row, indexes: row.indexes.map((index) => start + index) },
-        ),
+        rows: moveRows(part.rows, start),
       };
     for (const row of part.placed.rows) rows.push(row);
     if (part.reply) replies.set(start + part.reply.at, part.reply.text);
     if (part.prompt) prompts.push(part.prompt);
   });
   return { rows, replies, prompts, latestStart: starts.at(-1) ?? 0 };
+}
+
+function moveRows(rows: readonly ChatRow[], by: number): ChatRow[] {
+  return rows.map((row) =>
+    row.kind === "item"
+      ? {
+          kind: "item",
+          index: by + row.index,
+          ...(row.quiet ? { quiet: row.quiet.map((index) => by + index) } : {}),
+        }
+      : { ...row, indexes: row.indexes.map((index) => by + index) },
+  );
 }
 
 function samePrompt(left: ChatTurns["prompts"][number], right: ChatTurns["prompts"][number]): boolean {
@@ -114,6 +123,43 @@ function sameItems(items: readonly TimelineItem[], timeline: readonly TimelineIt
   if (items.length !== end - start) return false;
   for (let index = start; index < end; index += 1) if (items[index - start] !== timeline[index]) return false;
   return true;
+}
+
+const MAX_QUIET_REPLY = 200;
+
+/**
+ * How many items only handed the person's words to a sub-agent, counted from the start. Anything else among them,
+ * such as a failed hand-over, a longer answer, or other work, makes it none, so they are drawn in full. What the
+ * agent goes on to say by itself, as when that sub-agent reports, is a turn of its own and is not counted.
+ */
+function passedOn(items: readonly TimelineItem[]): number {
+  const [first, ...rest] = items;
+  if (first?.kind !== "message" || !first.message.toSubAgent) return 0;
+  let turnId: string | undefined;
+  let count = 1;
+  let passed = false;
+  let said = 0;
+  for (const item of rest) {
+    const itsTurn = item.kind === "message" ? item.message.turnId : item.turnId;
+    turnId ??= itsTurn;
+    if (itsTurn !== undefined && itsTurn !== turnId) break;
+    count += 1;
+    if (item.kind === "message") {
+      if (!isReply(item)) return 0;
+      said += item.message.text.trim().length;
+      continue;
+    }
+    for (const step of item.activities) {
+      if (step.kind === "reasoning") continue;
+      if (step.status !== "completed") return 0;
+      if (/^SendMessage\b/u.test(step.title)) {
+        // Claude calls the step done even when it refused the message, as for a sub-agent that was stopped.
+        if (/"success"\s*:\s*false/u.test(step.detail ?? "")) return 0;
+        passed = true;
+      } else if (!step.input?.some((field) => field.key === "query" && field.value.includes("SendMessage"))) return 0;
+    }
+  }
+  return passed && said <= MAX_QUIET_REPLY ? count : 0;
 }
 
 /** One turn's rows, its reply, and its entry in the list of messages, from the items it holds. */
@@ -148,6 +194,20 @@ function workOutTurn(items: readonly TimelineItem[], closed: boolean): TurnPart 
         text,
         ...(parts.length > 0 ? { reply: parts.join("\n\n").slice(0, 600) } : {}),
       };
+  }
+  const handed = passedOn(items);
+  if (handed > 0 && (closed || handed < items.length)) {
+    const after = workOutTurn(items.slice(handed), closed);
+    return {
+      items,
+      closed,
+      rows: [
+        { kind: "item", index: 0, quiet: items.slice(1, handed).map((_, index) => index + 1) },
+        ...moveRows(after.rows, handed),
+      ],
+      reply: after.reply && { ...after.reply, at: after.reply.at + handed },
+      prompt,
+    };
   }
   const foldable = !others.some((index) => index < lastWork);
   const reply =

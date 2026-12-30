@@ -80,6 +80,7 @@ const PROBE_END = "zli-probe-end";
  * in shell profiles, so their usual folders are checked too.
  */
 export const PROBE_SCRIPT = `set +e
+echo
 echo ${PROBE_START}
 echo "os $(uname -s 2>/dev/null)"
 echo "machine $(uname -m 2>/dev/null)"
@@ -253,7 +254,8 @@ export function probeProblem(
  * cloud sandboxes, where ZLI may add a Node.js of its own.
  */
 export function planHost(probe: HostProbe, pkg: HostPackage, installsNode = false): HostPlan {
-  if (probe.installed === pkg.version) return { state: "current" };
+  // A launcher that prints nothing cannot start: its Node.js or the file itself is gone, so it is written again.
+  if (probe.installed === pkg.version && probe.runtime) return { state: "current" };
   const node = pickNode(probe.nodes);
   if (!node && !installsNode) throw new Error("The host has no Node.js ZLI can run on.");
   return { state: probe.installed ? "outdated" : "missing", node, nodes: probe.nodes, pkg };
@@ -318,8 +320,9 @@ archive="$incoming/node.tar.gz"
 url='https://nodejs.org/dist/v${SANDBOX_NODE.version}/${name}.tar.gz'
 fail() { echo "${INSTALL_ERROR} $1"; rm -rf "$incoming"; exit 1; }
 mkdir -p "$incoming" || fail "Could not create $root."
-if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$url" </dev/null || fail "Could not download Node.js from nodejs.org. Check the sandbox's network access."
-elif command -v wget >/dev/null 2>&1; then wget -q -O "$archive" "$url" </dev/null || fail "Could not download Node.js from nodejs.org. Check the sandbox's network access."
+command -v tar >/dev/null 2>&1 || fail "The sandbox has no tar to unpack Node.js with."
+if command -v curl >/dev/null 2>&1; then why="$(curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$url" </dev/null 2>&1)" || fail "Could not download Node.js from nodejs.org. $(printf '%s' "$why" | tail -n 1)"
+elif command -v wget >/dev/null 2>&1; then why="$(wget -nv -O "$archive" "$url" </dev/null 2>&1)" || fail "Could not download Node.js from nodejs.org. $(printf '%s' "$why" | tail -n 1)"
 else fail "The sandbox has neither curl nor wget to download Node.js with."; fi
 if command -v sha256sum >/dev/null 2>&1; then digest="$(sha256sum "$archive")"
 elif command -v shasum >/dev/null 2>&1; then digest="$(shasum -a 256 "$archive")"
@@ -358,7 +361,7 @@ function reportedError(lines: readonly string[]): string | undefined {
  * Unpacks the two files into a new folder, checks each against its SHA-256 from this computer, runs the host file
  * once with the chosen Node, then moves the folder into place and writes the launcher. Uses Node.js itself to
  * decode base64+gzip so the script works identically on GNU Linux and BSD macOS. A failure at any step removes
- * the new folder and leaves the installed version as it was. The last three versions stay, so a runtime started
+ * the new folder and leaves the installed version as it was. The last three versions and any that still runs stay, so a runtime started
  * from an older one can still start its terminal daemon.
  */
 export function installScript(pkg: HostPackage, node: NodeCandidate, others: readonly NodeCandidate[] = []): string {
@@ -416,6 +419,7 @@ kept=0
 for old in $(ls -1t "$root/host"); do
   case "$old" in *[!0-9a-f]*) continue ;; esac
   [ "\${#old}" -eq 16 ] || continue
+  if grep -qs "host/$old/" /proc/[0-9]*/cmdline; then continue; fi
   kept=$((kept + 1))
   [ "$kept" -le 3 ] || rm -rf "$root/host/$old"
 done

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useQuietSnapshot } from "../LinkContext.js";
@@ -11,9 +11,9 @@ import {
   type TunnelErrorInfo,
 } from "../lib/previewTunnel.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
-import { EmptyState, Header, Tappable } from "../ui/components.js";
-import { Icon } from "../ui/Icon.js";
+import { usePalette } from "../theme.js";
+import { BrowserBar } from "../ui/BrowserBar.js";
+import { EmptyState, Header, IconButton } from "../ui/components.js";
 
 /**
  * Renders a desktop host's localhost dev server natively inside the phone's WebView by tunneling
@@ -36,9 +36,7 @@ export function LocalPreviewScreen({
 
   const normalizedInitial = normalizeLoopbackUrl(initialUrl);
   const [currentUrl, setCurrentUrl] = useState(normalizedInitial);
-  const [urlDraft, setUrlDraft] = useState(normalizedInitial);
-  const [editingUrl, setEditingUrl] = useState(false);
-  const [title, setTitle] = useState("");
+  const [pageUrl, setPageUrl] = useState(normalizedInitial);
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -82,16 +80,12 @@ export function LocalPreviewScreen({
     };
   }, [nativeModule, link, online, snapshot.generation]);
 
-  const submitUrl = () => {
-    setEditingUrl(false);
-    let next = urlDraft.trim();
-    if (!next) return;
-    if (!/^https?:\/\//iu.test(next)) next = `http://${next}`;
+  const openUrl = (next: string) => {
     const normalized = normalizeLoopbackUrl(next);
     setTunnelError(undefined);
     setLoadError(undefined);
     setCurrentUrl(normalized);
-    setUrlDraft(normalized);
+    setPageUrl(normalized);
   };
 
   const triggerNav = (action: "back" | "forward" | "reload") => {
@@ -103,14 +97,14 @@ export function LocalPreviewScreen({
   if (!nativeModule || !TunnelWebView) {
     return (
       <View style={[styles.root, { backgroundColor: palette.canvas }]}>
-        <Header title="Local preview" onBack={navigation.back} />
+        <Header title="Page" onBack={navigation.back} />
         <EmptyState
-          title="Native preview build required"
-          message="Open on this device requires a native ZLI Remote build with the zli-preview-tunnel module. Use the streamed browser tab instead."
+          title="This app cannot run the page itself"
+          message="Install the full ZLI Remote app for that. Until then, watch the page from your desktop."
           {...(worktreeId
             ? {
                 action: {
-                  label: "Open streamed tab",
+                  label: "Show the desktop's page",
                   variant: "primary" as const,
                   onPress: () =>
                     navigation.replace({
@@ -130,7 +124,7 @@ export function LocalPreviewScreen({
   if (!online) {
     return (
       <View style={[styles.root, { backgroundColor: palette.canvas }]}>
-        <Header title="Local preview" onBack={navigation.back} />
+        <Header title="Page" onBack={navigation.back} />
         <EmptyState title={`Not connected to ${desktopName}`} message="Reconnect to reach localhost on your desktop." />
       </View>
     );
@@ -147,62 +141,25 @@ export function LocalPreviewScreen({
 
   const errorDetail =
     tunnelError?.reason === "disabled"
-      ? `Turn on Preview tunnel in Settings → Phone access on ${desktopName}, or use the streamed browser tab.`
+      ? `Turn on Preview tunnel in Settings, Phone access on ${desktopName}, then try again.`
       : tunnelError?.reason === "port-refused"
         ? `Nothing is listening on port ${tunnelError.port} on ${desktopName}. Start the dev server and try again.`
         : loadError;
 
   return (
     <View style={[styles.root, { backgroundColor: palette.canvas, paddingBottom: insets.bottom }]}>
-      <Header title={title || "Local preview"} subtitle={`Tunneled from ${desktopName}`} onBack={navigation.back} />
-
-      <View style={[styles.toolbar, { borderBottomColor: palette.border, backgroundColor: palette.surface }]}>
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          disabled={!canGoBack}
-          onPress={() => triggerNav("back")}
-          style={[styles.navBtn, !canGoBack && styles.disabled]}
-        >
-          <Icon name="arrowLeft" size={18} color={palette.text} />
-        </Tappable>
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel="Forward"
-          disabled={!canGoForward}
-          onPress={() => triggerNav("forward")}
-          style={[styles.navBtn, !canGoForward && styles.disabled]}
-        >
-          <Icon name="arrowRight" size={18} color={palette.text} />
-        </Tappable>
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel="Reload"
-          onPress={() => triggerNav("reload")}
-          style={styles.navBtn}
-        >
-          <Icon name="reload" size={18} color={palette.text} />
-        </Tappable>
-        <TextInput
-          value={urlDraft}
-          onChangeText={setUrlDraft}
-          onFocus={() => setEditingUrl(true)}
-          onBlur={() => setEditingUrl(false)}
-          onSubmitEditing={submitUrl}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-          returnKeyType="go"
-          style={[
-            styles.urlInput,
-            {
-              color: palette.text,
-              backgroundColor: palette.well,
-              borderColor: editingUrl ? palette.accent : palette.border,
-            },
-          ]}
-        />
-      </View>
+      <BrowserBar
+        url={pageUrl}
+        loading={loading && !errorHeadline}
+        onClose={navigation.back}
+        onBack={canGoBack ? () => triggerNav("back") : undefined}
+        onReload={() => triggerNav("reload")}
+        onOpen={openUrl}
+      >
+        {canGoForward ? (
+          <IconButton icon="arrowRight" label="Next page" variant="plain" onPress={() => triggerNav("forward")} />
+        ) : null}
+      </BrowserBar>
 
       <View style={styles.stage}>
         {errorHeadline ? (
@@ -212,36 +169,25 @@ export function LocalPreviewScreen({
             action={{ label: "Try again", variant: "primary", onPress: () => triggerNav("reload") }}
           />
         ) : socksPort ? (
-          <>
-            <TunnelWebView
-              style={styles.webview}
-              url={currentUrl}
-              socksPort={socksPort}
-              {...(navCommand ? { navCommand } : {})}
-              onNavigationStateChange={(event) => {
-                const nav = event.nativeEvent;
-                setTitle(nav.title);
-                setCanGoBack(nav.canGoBack);
-                setCanGoForward(nav.canGoForward);
-                setLoading(nav.loading);
-                if (!editingUrl && nav.url) setUrlDraft(nav.url);
-              }}
-              onLoadError={(event) => {
-                setLoading(false);
-                setLoadError(event.nativeEvent.message);
-              }}
-            />
-            {loading ? (
-              <View style={styles.loadingPill} pointerEvents="none">
-                <ActivityIndicator size="small" color={palette.accent} />
-              </View>
-            ) : null}
-          </>
+          <TunnelWebView
+            style={styles.webview}
+            url={currentUrl}
+            socksPort={socksPort}
+            {...(navCommand ? { navCommand } : {})}
+            onNavigationStateChange={(event) => {
+              const nav = event.nativeEvent;
+              setCanGoBack(nav.canGoBack);
+              setCanGoForward(nav.canGoForward);
+              setLoading(nav.loading);
+              if (nav.url) setPageUrl(nav.url);
+            }}
+            onLoadError={(event) => {
+              setLoading(false);
+              setLoadError(event.nativeEvent.message);
+            }}
+          />
         ) : (
-          <View style={styles.loading}>
-            <ActivityIndicator color={palette.accent} />
-            <Text style={[type.meta, { color: palette.muted, marginTop: space.sm }]}>Starting preview tunnel…</Text>
-          </View>
+          <EmptyState busy title="Starting the preview" />
         )}
       </View>
     </View>
@@ -250,34 +196,6 @@ export function LocalPreviewScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  toolbar: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: space.xs,
-    paddingVertical: space.xs,
-    gap: space.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  navBtn: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
-  disabled: { opacity: 0.35 },
-  urlInput: {
-    flex: 1,
-    height: 36,
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: space.sm,
-    fontFamily: mono,
-    fontSize: type.meta.fontSize,
-  },
   stage: { flex: 1 },
   webview: { flex: 1 },
-  loading: { flex: 1, alignItems: "center", justifyContent: "center" },
-  loadingPill: {
-    position: "absolute",
-    top: space.sm,
-    right: space.sm,
-    padding: space.xs,
-    borderRadius: radius.round,
-    backgroundColor: "rgba(0,0,0,0.45)",
-  },
 });

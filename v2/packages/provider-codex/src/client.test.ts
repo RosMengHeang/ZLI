@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CodexAppServerClient, type CodexPeer, type CodexProviderEvent, lastLines } from "./client.js";
 import { decodeJsonRpc } from "./protocol.js";
@@ -70,6 +70,67 @@ class FakePeer implements CodexPeer {
 }
 
 describe("CodexAppServerClient", () => {
+  it("reports the sub-agents a thread starts and writes to, in both of Codex's shapes", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    const events: CodexProviderEvent[] = [];
+    client.subscribe((event) => events.push(event));
+    const item = (value: Record<string, unknown>, method = "item/completed") =>
+      peer.emit({ jsonrpc: "2.0", method, params: { threadId: "main", turnId: "t1", item: value } });
+    const spawn = { type: "collabAgentToolCall", id: "c1", tool: "spawnAgent", prompt: "Fix it", model: "gpt" };
+    item({ ...spawn, status: "inProgress", receiverThreadIds: [] }, "item/started");
+    item({ ...spawn, status: "completed", receiverThreadIds: ["child-1"] });
+    item({ type: "collabAgentToolCall", id: "c2", tool: "wait", status: "completed", receiverThreadIds: ["child-1"] });
+    item({ type: "subAgentActivity", id: "c3", kind: "started", agentThreadId: "child-2", agentPath: "/root/fix_it" });
+    item({
+      type: "subAgentActivity",
+      id: "c4",
+      kind: "completed",
+      agentThreadId: "child-2",
+      agentPath: "/root/fix_it",
+    });
+    item({
+      type: "collabAgentToolCall",
+      id: "c5",
+      tool: "sendInput",
+      status: "completed",
+      prompt: "Go on",
+      receiverThreadIds: ["child-1"],
+    });
+    for (const tool of ["sendMessage", "followupTask"])
+      item({ type: "collabAgentToolCall", id: tool, tool, status: "completed", receiverThreadIds: ["child-1"] });
+    expect(events.flatMap((event) => (event.type === "subagent.seen" ? [event.subAgent] : []))).toEqual([
+      { agentThreadId: "child-1", kind: "started", prompt: "Fix it", model: "gpt" },
+      { agentThreadId: "child-2", kind: "started", path: "/root/fix_it" },
+      { agentThreadId: "child-1", kind: "messaged" },
+      { agentThreadId: "child-1", kind: "messaged" },
+      { agentThreadId: "child-1", kind: "messaged" },
+    ]);
+    expect(events.flatMap((event) => (event.type === "tool.updated" ? [event.tool.name] : []))).toEqual([
+      "SendMessage",
+      "SendMessage",
+      "SendMessage",
+    ]);
+  });
+
+  it("can send an answer again after it did not reach Codex", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    peer.emit({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "item/permissions/requestApproval",
+      params: { threadId: "t", turnId: "u", itemId: "i", permissions: { network: { enabled: true } } },
+    });
+    const respond = peer.respond.bind(peer);
+    peer.respond = () => Promise.reject(new Error("Pipe is busy."));
+    await expect(client.respondToRequest("7", { decision: "accept" })).rejects.toThrow("Pipe is busy.");
+    peer.respond = respond;
+    await client.respondToRequest("7", { decision: "accept" });
+    // Only a request the client still knows gets an answer in the shape it asked for.
+    expect(peer.responses).toMatchObject([{ requestId: 7, result: { permissions: { network: { enabled: true } } } }]);
+  });
+
   it("compacts a thread and takes the turn id from the turn Codex starts for it", async () => {
     const peer = new FakePeer();
     const client = await CodexAppServerClient.connect({ peer });
@@ -285,6 +346,99 @@ describe("CodexAppServerClient", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(peer.responses).toEqual([{ requestId: 7, result: { action: "accept", content: {}, _meta: null } }]);
     expect(events.map((event) => event.type === "approval.requested" && event.requestId)).toEqual(["8"]);
+  });
+
+  it("says whether the thread may only read when a trusted tool is checked", async () => {
+    const peer = new FakePeer();
+    const approveTool = vi.fn(() => true);
+    const client = await CodexAppServerClient.connect({ peer, approveTool });
+    const ask = async (id: number) => {
+      peer.emit({
+        jsonrpc: "2.0",
+        id,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId: "provider-thread-1",
+          turnId: "provider-turn-1",
+          serverName: "zli-browser",
+          mode: "form",
+          _meta: { codex_approval_kind: "mcp_tool_call" },
+          message: 'Allow the zli-browser MCP server to run tool "browser_open"?',
+          requestedSchema: { type: "object", properties: {} },
+        },
+      });
+    };
+    const turn = (type: string) =>
+      client
+        .sendTurn({ providerThreadId: "provider-thread-1", text: "go", sandboxPolicy: { type } })
+        .catch(() => undefined);
+    await turn("readOnly");
+    await ask(1);
+    await turn("workspaceWrite");
+    await ask(2);
+    // A turn Codex refuses leaves the thread's sandbox as it was.
+    peer.during.set("turn/start", () => {
+      throw new Error("busy");
+    });
+    await turn("readOnly");
+    await ask(3);
+    // A thread started without a sandbox has the one from the person's own Codex settings.
+    const answer = peer.request.bind(peer);
+    vi.spyOn(peer, "request").mockImplementation(async (method, params) =>
+      method === "thread/start"
+        ? { thread: { id: "provider-thread-1" }, sandbox: { type: "readOnly" } }
+        : answer(method, params),
+    );
+    await client.startSession({ cwd: "/work" });
+    await ask(4);
+    expect(approveTool.mock.calls).toEqual(
+      [true, false, false, true].map((readOnly) => ["zli-browser", "browser_open", readOnly]),
+    );
+  });
+
+  it("holds a sub-agent to the read-only limit of the thread that started it", async () => {
+    const peer = new FakePeer();
+    const approveTool = vi.fn((_server: string, _tool: string, _readOnly: boolean) => true);
+    const client = await CodexAppServerClient.connect({ peer, approveTool });
+    const ask = (id: number, threadId: string) => {
+      peer.emit({
+        jsonrpc: "2.0",
+        id,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId,
+          turnId: "child-turn",
+          serverName: "zli-browser",
+          mode: "form",
+          _meta: { codex_approval_kind: "mcp_tool_call" },
+          message: 'Allow the zli-browser MCP server to run tool "browser_open"?',
+          requestedSchema: { type: "object", properties: {} },
+        },
+      });
+      return approveTool.mock.calls.at(-1)?.[2];
+    };
+    const starts = (threadId: string, agentThreadId: string) =>
+      peer.emit({
+        jsonrpc: "2.0",
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId: "provider-turn-1",
+          item: { type: "subAgentActivity", id: `start-${agentThreadId}`, kind: "started", agentThreadId },
+        },
+      });
+    const turn = (providerThreadId: string, type: string) =>
+      client.sendTurn({ providerThreadId, text: "go", sandboxPolicy: { type } });
+    await turn("may-look", "readOnly");
+    await turn("may-edit", "workspaceWrite");
+    // Asked before Codex said who started it.
+    expect(ask(1, "child")).toBe(true);
+    starts("may-look", "child");
+    starts("child", "grandchild");
+    starts("may-edit", "editor");
+    expect(ask(2, "child")).toBe(true);
+    expect(ask(3, "grandchild")).toBe(true);
+    expect(ask(4, "editor")).toBe(false);
   });
 
   it("only offers to decline an MCP form it cannot fill", async () => {
@@ -769,6 +923,28 @@ describe("CodexAppServerClient resume", () => {
         usage: { inputTokens: 500, outputTokens: 200, contextTokens: 10_700 },
       },
     ]);
+  });
+
+  it("does not report the sub-agents of restored history as started", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    const seen: string[] = [];
+    client.subscribe((event) => event.type === "subagent.seen" && seen.push(event.subAgent.agentThreadId));
+    const start = (agentThreadId: string) =>
+      peer.emit({
+        jsonrpc: "2.0",
+        method: "item/completed",
+        params: {
+          threadId: "earlier-thread",
+          turnId: "turn",
+          item: { type: "subAgentActivity", id: "c", kind: "started", agentThreadId, agentPath: "/root/x" },
+        },
+      });
+    peer.during.set("thread/resume", () => start("old-child"));
+    await client.resumeSession({ providerThreadId: "earlier-thread", cwd: "/work" });
+    peer.emit({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "earlier-thread", turnId: "turn" } });
+    start("new-child");
+    expect(seen).toEqual(["new-child"]);
   });
 
   it("surfaces a failed resume instead of starting a new thread", async () => {

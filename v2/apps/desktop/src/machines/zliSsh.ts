@@ -123,15 +123,23 @@ export class ZliSsh {
 
   /**
    * Appends a provider-supplied known_hosts line (such as a @cert-authority CA line or a pinned host key) to ZLI's
-   * own known_hosts file. Refuses to overwrite or append a conflicting host key for an already-pinned host.
+   * own known_hosts file. Refuses a conflicting host key for an already-pinned host unless `replace` is set, which
+   * drops every key pinned for that host and port.
    */
-  async addKnownHostsLine(knownHostsPath: string, line: string): Promise<void> {
+  async addKnownHostsLine(
+    knownHostsPath: string,
+    line: string,
+    options: { replace?: boolean | undefined } = {},
+  ): Promise<void> {
     const clean = validateKnownHostsLine(line);
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const current = existsSync(knownHostsPath) ? await readFile(knownHostsPath, "utf8") : "";
-    const lines = current.split(/\r?\n/u).filter(Boolean);
-    if (lines.includes(clean)) return;
+    let lines = current.split(/\r?\n/u).filter(Boolean);
     const incoming = parsePinnedHostKey(clean);
+    if (incoming && options.replace) {
+      lines = lines.filter((entry) => parsePinnedHostKey(entry)?.host !== incoming.host);
+    }
+    if (lines.includes(clean)) return;
     if (incoming) {
       for (const existingLine of lines) {
         const existing = parsePinnedHostKey(existingLine);

@@ -7,7 +7,7 @@ import { CONTEXT_ICONS } from "./ComposerMenu.js";
 import type { ContextKind } from "./contextSources.js";
 
 /**
- * What a sent message had attached with "#", "$", or Cite, as tags under its words. A tag opens the text
+ * What a sent message had attached with "#" or Cite, and skills its words do not name, as tags under its words. A tag opens the text
  * that went to the agent, and a quote tag can jump back to its source message.
  */
 export function AttachedContextTags({

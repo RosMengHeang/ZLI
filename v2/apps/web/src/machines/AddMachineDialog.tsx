@@ -44,7 +44,7 @@ export function AddMachineDialog({
   const hostRef = useRef<HTMLInputElement>(null);
   /** Opened for sandboxes, so it is about those alone. */
   const sandboxesOnly = initialMode === "cloud" && machine.cloud !== undefined;
-  const title = sandboxesOnly ? "Sandboxes and servers" : "Add a remote machine";
+  const title = sandboxesOnly ? "Cloud machines" : "Add a remote machine";
   const ownLauncher = launcher.trim() || "zli-remote";
 
   useEffect(() => {
@@ -89,7 +89,7 @@ export function AddMachineDialog({
           ? "Connect to another computer running ZLI (such as a Mac mini) with a one-time invitation and host approval."
           : mode === "ssh"
             ? "Connect an existing Linux or macOS host over SSH. ZLI never stores its password."
-            : "Open one and ZLI starts it, sets it up, and connects."
+            : "Open or create one, and ZLI starts it, sets it up, and connects."
       }
       size="md"
       stacked

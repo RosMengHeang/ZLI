@@ -27,13 +27,15 @@ beforeAll(async () => {
 
 afterAll(() => rm(folder, { recursive: true, force: true }));
 
+// Agents that ZLI starts have settings of their own under these names, and the tests may run in one.
+const outside = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !/^ZLI_(?:MCP|CONNECT)_/u.test(name)),
+);
+
 function connect(args: string[], env: Record<string, string>): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = execFile(
-      process.execPath,
-      [script, ...args],
-      { env: { ...process.env, ...env } },
-      (_e, stdout, stderr) => resolve({ stdout, stderr }),
+    const child = execFile(process.execPath, [script, ...args], { env: { ...outside, ...env } }, (_e, stdout, stderr) =>
+      resolve({ stdout, stderr }),
     );
     child.stdin?.end();
   });

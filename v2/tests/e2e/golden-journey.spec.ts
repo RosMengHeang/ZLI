@@ -76,6 +76,8 @@ test("completes the workspace, provider, browser, review, and restoration journe
         { timeout: 10_000 },
       )
       .toBe("running:");
+    // Keys typed before the shell prints its prompt are lost.
+    await expect(page.getByRole("log", { name: "Terminal output" })).toHaveText(/[$>#%]\s*$/u, { timeout: 60_000 });
     await page.locator(".terminal-output .xterm-helper-textarea").focus();
     await page.keyboard.type("node dev-server.mjs");
     await page.keyboard.press("Enter");

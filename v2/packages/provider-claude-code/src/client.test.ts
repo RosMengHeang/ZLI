@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   type ClaudeChild,
   ClaudeCodeClient,
+  type ClaudeCodeClientOptions,
   type ClaudePeer,
   type ClaudeProviderEvent,
   type ClaudeSpawnOptions,
@@ -97,7 +98,7 @@ function initializeReply(written: readonly string[]): string {
 }
 
 async function startedClient(
-  options: { promptSuggestions?: boolean } = {},
+  options: Pick<ClaudeCodeClientOptions, "promptSuggestions" | "findAgent" | "permissionMode"> = {},
 ): Promise<{ client: ClaudeCodeClient; peer: FakePeer; events: ClaudeProviderEvent[] }> {
   const peer = new FakePeer();
   const pending = ClaudeCodeClient.start({ peer, cwd: "/work/tree", ...options });
@@ -179,6 +180,231 @@ describe("ClaudeCodeClient", () => {
       { tool: { status: "running", output: "Reading" } },
       { providerTurnId: turn.providerTurnId, tool: { callId: "a", status, output: "Report" } },
     ]);
+    await client.close();
+  });
+
+  it("shows what Claude says by itself when a background sub-agent reports, as a turn of its own", async () => {
+    const { client, peer, events } = await startedClient();
+    const first = await client.sendTurn({ text: "Delegate" });
+    peer.emit({ type: "result", subtype: "success", result: "Started" });
+    const request = { type: "stream_event", event: { type: "message_start", message: {} } };
+    peer.emit({ ...request, parent_tool_use_id: "a" });
+    expect(events.filter((event) => event.type === "turn.started")).toHaveLength(1);
+    peer.emit(request);
+    const own = events.at(-1);
+    if (own?.type !== "turn.started") throw new Error("No turn started.");
+    expect(own.providerTurnId).not.toBe(first.providerTurnId);
+    const say = (text: string) => peer.emit({ type: "assistant", message: { content: [{ type: "text", text }] } });
+    say("The audit is done.");
+    peer.emit({ type: "result", subtype: "success", result: "The audit is done." });
+    expect(events.slice(-2)).toEqual([
+      { type: "assistant.delta", providerTurnId: own.providerTurnId, text: "The audit is done." },
+      { type: "turn.completed", providerTurnId: own.providerTurnId, status: "completed" },
+    ]);
+
+    peer.emit(request);
+    const crossed = await client.sendTurn({ text: "Thanks" });
+    expect(events.at(-1)).toEqual({ type: "turn.started", providerTurnId: crossed.providerTurnId });
+
+    await client.interruptTurn();
+    peer.emit(request);
+    expect(events.at(-1)).toMatchObject({ type: "turn.completed", status: "interrupted" });
+    await client.close();
+  });
+
+  it("puts a sub-agent from before a restart back in its own row when it wakes", async () => {
+    const { client, peer, events } = await startedClient({
+      findAgent: async (taskId) =>
+        taskId === "child" ? { turnId: "old", callId: "a", name: "Agent", input: { description: "Audit" } } : undefined,
+    });
+    await client.sendTurn({ text: "Pass this on" });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "b" });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "other", tool_use_id: "c" });
+    peer.emit({ type: "system", subtype: "task_notification", task_id: "child", status: "completed", summary: "Ok" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      events.flatMap((event) =>
+        event.type === "tool.updated" ? [[event.providerTurnId, event.tool.callId, event.tool.status]] : [],
+      ),
+    ).toEqual([
+      ["old", "a", "running"],
+      ["old", "a", "completed"],
+    ]);
+    await client.close();
+  });
+
+  it("stops one sub-agent and marks its row stopped", async () => {
+    const { client, peer, events } = await startedClient();
+    await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Agent", id: "a", input: { description: "Audit" } }] },
+    });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "a" });
+    await expect(client.stopAgent("nobody")).rejects.toThrow();
+    const stopping = client.stopAgent("a");
+    const sent = JSON.parse(peer.written.at(-1) ?? "{}");
+    expect(sent).toMatchObject({ type: "control_request", request: { subtype: "stop_task", task_id: "child" } });
+    peer.emit({ type: "system", subtype: "task_notification", task_id: "child", tool_use_id: "a", status: "stopped" });
+    peer.emit({ type: "control_response", response: { subtype: "success", request_id: sent.request_id } });
+    await stopping;
+    const last = events.findLast((event) => event.type === "tool.updated");
+    expect(last?.type === "tool.updated" && last.tool).toMatchObject({ status: "failed", output: "Stopped" });
+    await client.close();
+  });
+
+  it("keeps the report of a sub-agent that finished before its stop arrived, and ends a stop with the session", async () => {
+    const { client, peer, events } = await startedClient();
+    await client.sendTurn({ text: "Delegate" });
+    for (const id of ["a", "b"]) {
+      peer.emit({
+        type: "assistant",
+        message: { content: [{ type: "tool_use", name: "Agent", id, input: { description: "Audit" } }] },
+      });
+      peer.emit({ type: "system", subtype: "task_started", task_id: `task-${id}`, tool_use_id: id });
+    }
+    const late = client.stopAgent("a");
+    const sent = JSON.parse(peer.written.at(-1) ?? "{}");
+    peer.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "task-a",
+      tool_use_id: "a",
+      status: "completed",
+      summary: "All good",
+    });
+    peer.emit({ type: "control_response", response: { subtype: "success", request_id: sent.request_id } });
+    await late;
+    const last = events.findLast((event) => event.type === "tool.updated");
+    expect(last?.type === "tool.updated" && last.tool).toMatchObject({ status: "completed", output: "All good" });
+    const stopping = client.stopAgent("b");
+    await client.close();
+    await stopping;
+  });
+
+  it("keeps what a background sub-agent asked answerable after the turn, until it ends", async () => {
+    const { client, peer, events } = await startedClient({ permissionMode: "supervised" });
+    await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Agent", id: "a", input: { description: "Audit" } }] },
+    });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "a" });
+    const ask = (request_id: string, agent?: string) =>
+      peer.emit({
+        type: "control_request",
+        request_id,
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Bash",
+          input: { command: "ls" },
+          ...(agent ? { agent_id: agent } : {}),
+        },
+      });
+    ask("main");
+    ask("sub-1", "child");
+    ask("sub-2", "child");
+    peer.emit({ type: "result", subtype: "success", result: "Launched" });
+    const asked = events.flatMap((event) => (event.type === "approval.requested" ? [event.payload.subAgent] : []));
+    expect(asked).toEqual([undefined, { callId: "a", name: "Audit" }, { callId: "a", name: "Audit" }]);
+    await expect(client.respondToApproval("main", true)).rejects.toThrow();
+    await client.respondToApproval("sub-1", true);
+    expect(peer.written.at(-1)).toContain('"sub-1"');
+    peer.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "child",
+      tool_use_id: "a",
+      status: "completed",
+    });
+    await expect(client.respondToApproval("sub-2", true)).rejects.toThrow();
+    await client.close();
+  });
+
+  it.each([true, false])("keeps what a sub-agent asks while it is looked up (found: %s)", async (known) => {
+    const { client, peer, events } = await startedClient({
+      permissionMode: "supervised",
+      findAgent: async () =>
+        known ? { turnId: "old", callId: "a", name: "Agent", input: { description: "Audit" } } : undefined,
+    });
+    await client.sendTurn({ text: "Pass this on" });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "b" });
+    peer.emit({
+      type: "control_request",
+      request_id: "early",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" }, agent_id: "child" },
+    });
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const asked = events.flatMap((event) => (event.type === "approval.requested" ? [event.payload.subAgent] : []));
+    expect(asked).toEqual([known ? { callId: "a", name: "Audit" } : { name: "Sub-agent" }]);
+    await client.respondToApproval("early", true);
+    expect(peer.written.at(-1)).toContain('"early"');
+    await client.close();
+  });
+
+  it("keeps a sub-agent stoppable and a request answerable when the message to Claude cannot be sent", async () => {
+    const { client, peer, events } = await startedClient({ permissionMode: "supervised" });
+    await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Agent", id: "a", input: { description: "Audit" } }] },
+    });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "a" });
+    peer.emit({
+      type: "control_request",
+      request_id: "sub",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" }, agent_id: "child" },
+    });
+    const write = peer.write.bind(peer);
+    peer.write = () => {
+      throw new Error("Pipe is busy.");
+    };
+    await expect(client.stopAgent("a")).rejects.toThrow("The sub-agent was not stopped. Pipe is busy.");
+    await expect(client.respondToApproval("sub", true, { forSession: true })).rejects.toThrow("Pipe is busy.");
+    peer.write = write;
+    await client.respondToApproval("sub", true);
+    await expect(client.respondToApproval("sub", true)).rejects.toMatchObject({ code: "request_gone" });
+    peer.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "child",
+      tool_use_id: "a",
+      status: "failed",
+      summary: "Ran out of memory",
+    });
+    const last = events.findLast((event) => event.type === "tool.updated");
+    expect(last?.type === "tool.updated" && last.tool.output).toBe("Ran out of memory");
+    await expect(client.stopAgent("a")).rejects.toMatchObject({ code: "not_running" });
+    await client.close();
+  });
+  it("shows a finished sub-agent working again in its own row when it is messaged", async () => {
+    const { client, peer, events } = await startedClient();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Agent", id: "a", input: { description: "Audit" } }] },
+    });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "a" });
+    const done = { type: "system", subtype: "task_notification", task_id: "child", status: "completed" };
+    peer.emit({ ...done, tool_use_id: "a", summary: "First report" });
+    peer.emit({ type: "result", subtype: "success", result: "Done" });
+    await client.sendTurn({ text: "Pass this on" });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "unknown", tool_use_id: "b" });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "b" });
+    peer.emit({ type: "system", subtype: "task_progress", task_id: "child", description: "Checking" });
+    peer.emit({ ...done, tool_use_id: "b", summary: "Second report" });
+    const updates = events.filter((event) => event.type === "tool.updated");
+    expect(updates.map((event) => [event.tool.status, event.tool.output])).toEqual([
+      ["running", undefined],
+      ["completed", "First report"],
+      ["running", "Reading a new message"],
+      ["running", "Checking"],
+      ["completed", "Second report"],
+    ]);
+    expect(updates.every((event) => event.providerTurnId === turn.providerTurnId && event.tool.callId === "a")).toBe(
+      true,
+    );
     await client.close();
   });
 
@@ -513,9 +739,7 @@ describe("ClaudeCodeClient", () => {
         },
       },
     });
-    await expect(client.respondToQuestions("req-ask", { q1: "Tea" })).rejects.toMatchObject({
-      code: "request_failed",
-    });
+    await expect(client.respondToQuestions("req-ask", { q1: "Tea" })).rejects.toMatchObject({ code: "request_gone" });
   });
 
   it("fails the active turn when the CLI process closes", async () => {
@@ -973,7 +1197,7 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
     ]);
   });
 
-  it("names the session, sets auto-compact and ZLI's instructions, and waits for MCP servers on resume", async () => {
+  it("names the session, sets ZLI's instructions, and waits for MCP servers on resume", async () => {
     const child = new FakeProcess();
     let args: readonly string[] = [];
     let env: NodeJS.ProcessEnv = {};
@@ -985,7 +1209,6 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
         cwd: "/work/tree",
         resumeSessionId: "sess-old",
         name: "Fix login",
-        autoCompactTokens: 200_000,
         appendSystemPromptFile: "/data/instructions/claude-zli-instructions.md",
         mcpConfig: "/data/mcp/claude.json",
         spawnProcess: (_command, spawnedArgs, options) => {
@@ -1000,13 +1223,11 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
       if (saved === undefined) delete process.env.MCP_CONNECTION_NONBLOCKING;
       else process.env.MCP_CONNECTION_NONBLOCKING = saved;
     }
-    expect(args.slice(-10)).toEqual([
+    expect(args.slice(-8)).toEqual([
       "--resume",
       "sess-old",
       "--name",
       "Fix login",
-      "--autocompact",
-      "200000",
       "--append-system-prompt-file",
       "/data/instructions/claude-zli-instructions.md",
       "--mcp-config",
@@ -1092,7 +1313,7 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
         },
       },
     ]);
-    await expect(client.respondToApproval("req-1", true)).rejects.toMatchObject({ code: "request_failed" });
+    await expect(client.respondToApproval("req-1", true)).rejects.toMatchObject({ code: "request_gone" });
   });
 
   it("runs the tools it is told to trust without asking, and asks for the rest", async () => {
@@ -1207,6 +1428,19 @@ describe("ClaudeCodeClient usage", () => {
         usage: { outputTokens: 10, costUsd: expect.closeTo(0.03, 9) },
       },
     ]);
+  });
+
+  it("keeps the last real context when Claude Code adds a notice of its own with zero counts", async () => {
+    const { client, peer, events } = await startedClient();
+    await client.sendTurn({ text: "One" });
+    const say = (id: string, usage: Record<string, number>) =>
+      peer.emit({ type: "assistant", message: { id, role: "assistant", content: [], usage } });
+    say("m1", { input_tokens: 20, cache_read_input_tokens: 90_000, output_tokens: 80 });
+    say("m2", { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 });
+    peer.emit({ type: "result", subtype: "success", result: "", usage: { output_tokens: 80 } });
+    expect(events.findLast((event) => event.type === "usage.updated")).toMatchObject({
+      usage: { contextTokens: 90_100 },
+    });
   });
 
   it("reports the context a /compact left, from Claude Code's compact_boundary", async () => {

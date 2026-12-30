@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "../settings/appSettings.js";
-import { ChatView } from "./ChatView.js";
+import { ChatView, placeCheckpoints } from "./ChatView.js";
 import { resetDeliveriesForTests } from "./delivery.js";
 import { resetDraftsForTests } from "./drafts.js";
 import { resetUnsentForTests } from "./unsent.js";
@@ -105,23 +105,25 @@ async function render(projection: RuntimeProjection, props: Partial<ComponentPro
   } as unknown as ZliBridge;
   const container = document.createElement("div");
   document.body.append(container);
-  await act(async () => {
-    const root = createRoot(container);
-    roots.add(root);
-    root.render(
-      <RuntimeProvider bridge={bridge}>
-        <ChatView
-          projection={projection}
-          thread={projection.threads[0] as ThreadProjection}
-          worktree={projection.worktrees[0]}
-          onOpenDiff={() => undefined}
-          onRestart={() => undefined}
-          {...props}
-        />
-      </RuntimeProvider>,
+  const root = createRoot(container);
+  roots.add(root);
+  const show = (next: RuntimeProjection) =>
+    act(async () =>
+      root.render(
+        <RuntimeProvider bridge={bridge}>
+          <ChatView
+            projection={next}
+            thread={next.threads[0] as ThreadProjection}
+            worktree={next.worktrees[0]}
+            onOpenDiff={() => undefined}
+            onRestart={() => undefined}
+            {...props}
+          />
+        </RuntimeProvider>,
+      ),
     );
-  });
-  return { container, dispatched };
+  await show(projection);
+  return { container, dispatched, show };
 }
 
 const button = (root: ParentNode, name: string) =>
@@ -235,23 +237,25 @@ describe("ChatView with more than one agent", () => {
       if (!pending) expect(sends[0]?.command.context).toContain("Report 1");
     }
   });
-  it("only starts a new read-only native task review after confirmation", async () => {
+  it.each([
+    ["Review only", "read-only"],
+    ["Finish the job", "full-access"],
+  ])("continues a failed native task after confirmation: %s", async (choice, permissionMode) => {
     const subAgentHost = document.createElement("div");
-    const { container, dispatched } = await render(
-      projectionWith({
-        activities: [
-          {
-            threadId: ThreadId.parse(hostId),
-            activityId: "failed",
-            subAgent: "Review",
-            kind: "tool",
-            title: "Task",
-            status: "failed",
-          },
-        ],
-      }),
-      { subAgentHost },
-    );
+    const onOpenAgent = vi.fn();
+    const projection = projectionWith({
+      activities: [
+        {
+          threadId: ThreadId.parse(hostId),
+          activityId: "failed",
+          subAgent: "Review",
+          kind: "tool",
+          title: "Task",
+          status: "failed",
+        },
+      ],
+    });
+    const { container, dispatched, show } = await render(projection, { subAgentHost, onOpenAgent });
     await act(async () => button(subAgentHost, "Open Review")?.click());
     await act(async () => button(container, "Continue as ZLI agent")?.click());
     const launches = () =>
@@ -262,16 +266,21 @@ describe("ChatView with more than one agent", () => {
             command.type === "thread.start" || command.type === "thread.queue" || command.type === "thread.send",
         );
     expect(launches()).toHaveLength(0);
-    await act(async () => button(container, "Start read-only review")?.click());
+    await act(async () => button(container, choice)?.click());
     expect(launches()).toEqual([
       expect.objectContaining({
         type: "thread.start",
         provider: host.provider,
         nativeTaskId: "failed",
         startedBy: hostId,
-        permissionMode: "read-only",
+        permissionMode,
       }),
     ]);
+    // The new agent opens once the app lists it, and only then.
+    expect(onOpenAgent).not.toHaveBeenCalled();
+    const started = ThreadId.parse(launches()[0]?.threadId);
+    await show({ ...projection, threads: [...projection.threads, { ...host, threadId: started }] });
+    expect(onOpenAgent.mock.calls).toEqual([[started]]);
   });
   it("keeps overlapping agents on the launching prompts and no group on an unrelated third prompt", async () => {
     const subAgentHost = document.createElement("div");
@@ -304,6 +313,7 @@ describe("ChatView with more than one agent", () => {
   });
 
   it("keeps older native results in Computer and only the latest work inline", async () => {
+    const onSubAgentShown = vi.fn<(shown: { name: string; onClose(): void } | undefined) => void>();
     const subAgentHost = document.createElement("div");
     document.body.append(subAgentHost);
     const threadId = ThreadId.parse(hostId);
@@ -334,7 +344,7 @@ describe("ChatView with more than one agent", () => {
           },
         ],
       }),
-      { subAgentHost, onOpenAgent: vi.fn() },
+      { subAgentHost, onOpenAgent: vi.fn(), onSubAgentShown },
     );
     expect(container.querySelector(".sub-agents-card")?.textContent).toContain("Current");
     expect(container.querySelector(".sub-agent-detail")?.textContent).toBe("Working");
@@ -342,12 +352,15 @@ describe("ChatView with more than one agent", () => {
     expect(container.textContent).not.toContain("Earlier");
     expect(subAgentHost.querySelector(".sub-agents-toggle")?.textContent).toBe("2 sub-agents");
     expect(subAgentHost.textContent).toContain("Earlier");
-    expect(subAgentHost.querySelector(".sub-agent-stop")).toBeNull();
+    expect(subAgentHost.querySelectorAll(".sub-agent-stop")).toHaveLength(1);
     await act(async () => button(subAgentHost, "Open Current")?.click());
     expect(container.querySelector(".native-task")?.textContent).toContain("Read");
     await act(async () => button(subAgentHost, "Open Earlier")?.click());
     expect(container.querySelector(".native-task")?.textContent).toContain("Earlier report");
-    await act(async () => button(container, "Back to chat")?.click());
+    const shown = onSubAgentShown.mock.lastCall?.[0];
+    expect(shown?.name).toBe("Earlier");
+    await act(async () => shown?.onClose());
+    expect(onSubAgentShown).toHaveBeenLastCalledWith(undefined);
     expect(container.querySelector(".native-task")).toBeNull();
     expect(container.querySelector(".sub-agents-card")?.textContent).toContain("Current");
   });
@@ -385,6 +398,51 @@ describe("ChatView with more than one agent", () => {
     expect(container.querySelector(".sub-agents-card")?.textContent).toContain("db-check");
     expect(container.querySelector(".composer-tray .sub-agents-tray")).toBeNull();
     expect(container.querySelector(".composer-below .room-bar")).toBeNull();
+  });
+
+  it("opens the agent that took a sub-agent's task over from an earlier message to that sub-agent", async () => {
+    const onOpenAgent = vi.fn();
+    const { container } = await render(
+      projectionWith({
+        threads: [
+          host,
+          {
+            ...guest,
+            joins: undefined,
+            status: "working",
+            nativeTaskId: "task",
+            providerSessionId: "session",
+          } as ThreadProjection,
+        ],
+        activities: [
+          { threadId: hostId, activityId: "task", kind: "tool", title: "Agent", subAgent: "Review", status: "failed" },
+        ] as RuntimeProjection["activities"],
+        messages: [
+          {
+            messageId: "m1",
+            threadId: hostId,
+            role: "user",
+            text: "For Review: hello",
+            toSubAgent: { activityId: "task", name: "Review" },
+          },
+        ] as RuntimeProjection["messages"],
+      }),
+      { onOpenAgent },
+    );
+    await act(async () => button(container, "To Review: hello")?.click());
+    expect(onOpenAgent).toHaveBeenCalledWith(guestId);
+  });
+
+  it("puts a turn's changes after the one line that stands for the turn", () => {
+    const say = (id: string, turnId: string) =>
+      ({ kind: "message", message: { messageId: id, threadId: hostId, role: "assistant", turnId, text: id } }) as const;
+    const { after, unplaced } = placeCheckpoints(
+      [say("a", "t0"), say("b", "t1")] as unknown as Parameters<typeof placeCheckpoints>[0],
+      [{ turnId: "t1" }] as unknown as Parameters<typeof placeCheckpoints>[1],
+      [{ kind: "item", index: 0, quiet: [1] }],
+    );
+    expect([...after.keys()]).toEqual([0]);
+    expect(unplaced).toEqual([]);
   });
 
   it("shows a sub-agent's report as a collapsible handoff row, not the person's bubble, without ZLI's heading", async () => {

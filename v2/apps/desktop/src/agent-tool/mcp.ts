@@ -284,7 +284,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
     properties: {
       provider: {
         type: "string",
-        description: `Omit unless the person names a provider. ZLI uses your provider by default or finds one offering the requested model. Built-in: ${BUILT_IN_PROVIDERS.join(", ")}; or a dynamic ACP agent id (acp:<slug>).`,
+        description: `Omit unless the person names a provider. ZLI uses your provider by default or finds one offering the requested model. Built-in: ${BUILT_IN_PROVIDERS.join(", ")}; or a dynamic ACP agent id (acp:<slug>). The name the person sees, such as Claude Code, works too.`,
       },
       prompt: { type: "string", description: "The task, written as the first message the agent gets." },
       mode: {
@@ -306,7 +306,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
       model: {
         type: "string",
         description:
-          "Pass the requested model by id or name. Otherwise omit it to inherit your model on the same provider.",
+          'Pass the requested model by id or name. Otherwise omit it to inherit your model on the same provider. When the person writes "@Model · Agent · Account [provider/account id/model id]", they picked all three: pass the provider, account id, and model id from the brackets. ZLI refuses to start that model anywhere else while it is what they asked for.',
       },
       reasoning: {
         type: "string",

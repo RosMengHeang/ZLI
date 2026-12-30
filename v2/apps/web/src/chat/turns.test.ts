@@ -41,6 +41,57 @@ describe("groupTurns", () => {
     ]);
   });
 
+  it("makes one line of a turn that only passed the person's message on, unless it was refused", () => {
+    const relay: TimelineItem = {
+      kind: "message",
+      message: {
+        messageId: "u1",
+        threadId,
+        role: "user",
+        text: "For Fix poller: hello",
+        toSubAgent: { activityId: "a", name: "Fix poller" },
+      },
+    };
+    const turn = (detail: string, reply = "Passed it on."): TimelineItem[] => [
+      relay,
+      work("w1", [activity("s1", "tool", { title: "SendMessage", detail })]),
+      message("a1", "assistant", reply),
+    ];
+    expect(groupTurns(turn('{"success":true}'), true).rows).toEqual([{ kind: "item", index: 0, quiet: [1, 2] }]);
+    expect(groupTurns(turn('{"success":false,"message":"stopped"}'), true).rows.length).toBeGreaterThan(1);
+    expect(groupTurns(turn("", "A long answer. ".repeat(30)), true).rows.length).toBeGreaterThan(1);
+  });
+
+  it("keeps what the agent says by itself after passing a message on, such as the sub-agent's result", () => {
+    const say = (id: string, turnId: string, text: string): TimelineItem => ({
+      kind: "message",
+      message: { messageId: id, threadId, role: "assistant", turnId, text },
+    });
+    const items: TimelineItem[] = [
+      {
+        kind: "message",
+        message: {
+          messageId: "u1",
+          threadId,
+          role: "user",
+          text: "For Fix poller: hello",
+          toSubAgent: { activityId: "a", name: "Fix poller" },
+        },
+      },
+      work("w1", [activity("s1", "tool", { title: "SendMessage" })]),
+      say("a1", "w1", "Passed it on."),
+      say("a2", "own", "The poller is fixed."),
+    ];
+    for (const done of [true, false]) {
+      const { rows, replies } = groupTurns(items.slice(), done);
+      expect(rows).toEqual([
+        { kind: "item", index: 0, quiet: [1, 2] },
+        { kind: "item", index: 3 },
+      ]);
+      expect([...replies]).toEqual([[3, "The poller is fixed."]]);
+    }
+  });
+
   it("keeps a shown page in view when its turn folds, and leaves it out of the reply to copy", () => {
     const shown: TimelineItem = {
       kind: "message",

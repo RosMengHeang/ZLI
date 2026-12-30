@@ -32,6 +32,8 @@ export function withRendererPolicy(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("Content-Security-Policy", RENDERER_CONTENT_SECURITY_POLICY);
   headers.set("X-Content-Type-Options", "nosniff");
+  // Lets the freeze log read what a stuck page is running.
+  headers.set("Document-Policy", "include-js-call-stacks-in-crash-reports");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

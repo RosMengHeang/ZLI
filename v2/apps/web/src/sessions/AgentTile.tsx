@@ -206,6 +206,8 @@ export const AgentTile = memo(function AgentTile({
   const { bridge, dispatch } = useRuntime();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  /** A sub-agent the agent started by itself, whose page covers the chat. */
+  const [shownSubAgent, setShownSubAgent] = useState<{ name: string; onClose(): void }>();
   const [subAgentHost, setSubAgentHost] = useState<HTMLDivElement | null>(null);
   const [cardHost, setCardHost] = useState<HTMLDivElement | null>(null);
   // The computer column sits beside the chat and shows unless the person closed it, the right panel open or not.
@@ -389,6 +391,7 @@ export const AgentTile = memo(function AgentTile({
     .join("\n");
   // A chat another chat started (an agent brought in, or a helper) reads as a place inside that chat.
   const parentChat = mode === "chat" ? startedBy?.chatTitle : undefined;
+  const chatName = (parentChat && agentName) || title;
 
   return (
     <section
@@ -439,7 +442,25 @@ export const AgentTile = memo(function AgentTile({
             </span>
           </>
         ) : null}
-        {parentChat && agentName ? (
+        {mode === "chat" && shownSubAgent ? (
+          <>
+            <button
+              type="button"
+              className="tile-crumb"
+              data-tooltip={`Back to ${chatName}`}
+              aria-label={`Back to ${chatName}`}
+              onClick={shownSubAgent.onClose}
+            >
+              {chatName}
+            </button>
+            <span className="tile-crumb-separator" aria-hidden="true">
+              /
+            </span>
+            <span className="tile-title" title={shownSubAgent.name}>
+              {shownSubAgent.name}
+            </span>
+          </>
+        ) : parentChat && agentName ? (
           <span className="tile-title" title={titleHint}>
             {agentName}
           </span>
@@ -466,7 +487,7 @@ export const AgentTile = memo(function AgentTile({
             {title}
           </span>
         )}
-        {shownName ? (
+        {shownName && !shownSubAgent ? (
           <span className="tile-agent-name" title={titleHint}>
             {shownName}
           </span>
@@ -713,6 +734,7 @@ export const AgentTile = memo(function AgentTile({
                   onOpenAgent={onOpenAgent}
                   subAgentHost={subAgentHost}
                   onSubAgentSelect={() => setOverlayOpen(false)}
+                  onSubAgentShown={setShownSubAgent}
                   onBranch={onBranch}
                   onNewChatWithPrompt={onNewChatWithPrompt}
                   onAskAside={onAskAside}

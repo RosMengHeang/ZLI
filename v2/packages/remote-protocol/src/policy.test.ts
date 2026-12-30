@@ -559,6 +559,12 @@ describe("reading a chat's steps", () => {
   });
 });
 
+describe("a sub-agent's page", () => {
+  it.each(["subAgent.transcript", "subAgent.stop"])("is refused for phones, which have none: %s", (type) => {
+    expect(decide({ type, threadId: "00000000-0000-4000-8000-0000000000c1", activityId: "a" })).toBe("reject");
+  });
+});
+
 describe("terminal input over the relay", () => {
   const create = {
     type: "terminal.create",

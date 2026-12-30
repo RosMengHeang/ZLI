@@ -56,6 +56,7 @@ export function fakeChild(): FakeChild {
         if (chunk === undefined) input.end();
         else input.end(chunk);
       },
+      on: (event: "error", listener: (error: Error) => void) => input.on(event, listener),
     },
     stdout: output,
     stderr: errors,

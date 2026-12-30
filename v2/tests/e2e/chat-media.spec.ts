@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 
 import {
+  changeFullscreen,
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
@@ -73,10 +74,12 @@ test("plays a linked video in the chat and the Files panel, and shows links as l
     await dialog.getByRole("button", { name: "Start agent" }).click();
 
     const composer = page.getByRole("textbox", { name: "Message Codex" });
+    // The box draws a link in its own line, with the site's icon in place of "https://".
+    const link = page.locator(".composer-mentions .model-mention.is-link");
     await composer.fill("https://github.com/electron/electron");
-    await expect(page.getByRole("list", { name: "Links in this message" })).toContainText("github.com/electron");
+    await expect(link).toContainText("github.com/electron/electron");
     await composer.fill("Look at https://github.com/electron/electron/pull/255");
-    await expect(page.getByRole("list", { name: "Links in this message" })).toContainText("PR #255");
+    await expect(link).toContainText("github.com/electron/electron/pull/255");
     await page.screenshot({ path: test.info().outputPath("composer.png") });
 
     await sendChatMessage(
@@ -99,10 +102,12 @@ test("plays a linked video in the chat and the Files panel, and shows links as l
     await page.screenshot({ path: test.info().outputPath("chat.png") });
 
     const fullscreen = () => page.evaluate(() => document.fullscreenElement?.tagName);
-    await video.evaluate((element: HTMLVideoElement) => element.requestFullscreen());
+    await changeFullscreen(fixture, "enter", () =>
+      video.evaluate((element: HTMLVideoElement) => element.requestFullscreen()),
+    );
     await expect.poll(fullscreen).toBe("VIDEO");
     await page.screenshot({ path: test.info().outputPath("fullscreen.png") });
-    await page.evaluate(() => document.exitFullscreen());
+    await changeFullscreen(fixture, "leave", () => page.evaluate(() => document.exitFullscreen()));
     await expect.poll(fullscreen).toBeUndefined();
 
     await page.getByRole("button", { name: "the video", exact: true }).click();

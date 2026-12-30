@@ -1,6 +1,13 @@
-import { contextCarry, type ThreadMessageProjection, type ThreadProjection } from "@zli-v2/contracts";
+import {
+  COMPACT_COMMAND,
+  COMPACT_PATTERN,
+  contextCarry,
+  isCompactionRequest,
+  SUMMARY_REQUEST_HEAD,
+  type ThreadMessageProjection,
+  type ThreadProjection,
+} from "@zli-v2/contracts";
 
-import { COMPACT_PATTERN, isCompactionRequest, SUMMARY_REQUEST_HEAD } from "./chatView.js";
 import type { ContextUsage } from "./contextUsage.js";
 
 /**
@@ -15,18 +22,16 @@ import type { ContextUsage } from "./contextUsage.js";
  *   agent                    native command   focus text after it
  *   claude-code              /compact         yes
  *   codex                    /compact         no (thread/compact/start)
- *   copilot, kimi,           /compact         yes
+ *   copilot, kimi, droid,    /compact         yes
  *   antigravity, vibe
  *   qwen                     /compress        yes (the server sends /compress)
  *   grok, goose, opencode,   /compact         no
  *   devin
  *   gemini, cursor-agent,    none             summary way; the focus goes into ZLI's summary request
- *   droid, anything else
+ *   anything else
  *
  * "/compact keep the API decisions" passes its focus on where the agent takes one (`compactionInstructions`).
  */
-export const COMPACT_COMMAND = "/compact";
-
 export const SUMMARY_REQUEST = [
   `${SUMMARY_REQUEST_HEAD} write a summary that a fresh session of you can continue from, without the messages above.`,
   "Cover what the person asked for, what was decided and why, the files changed, where the work stands, and what is left to do. Keep exact names, paths, commands, and errors. Use short sections with plain headings.",

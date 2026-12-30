@@ -1,4 +1,4 @@
-import type { ThreadMessageProjection } from "@zli-v2/contracts";
+import { type SubAgentRecipient, type ThreadMessageProjection, withoutRoutes } from "@zli-v2/contracts";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 
 import type { FileLinks } from "../files/FileIndex.js";
@@ -10,11 +10,13 @@ import { AttachedContextTags } from "./AttachedContextTags.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import { ChatImage, isImagePath } from "./ChatImage.js";
+import { mentionedSkills } from "./composerTriggers.js";
 import { FileBadge } from "./FileBadge.js";
-import { linkedText } from "./LinkedText.js";
 import { liveness } from "./liveStatus.js";
 import { Markdown } from "./Markdown.js";
+import { MessageText } from "./modelMentions.js";
 import { CitationContext, citationsFor, type Source, SourcesRow } from "./Sources.js";
+import { relayedWords } from "./subAgentMessages.js";
 import { elapsedLabel } from "./WorkLog.js";
 
 /* The chat's messages and its working line, shared by the main chat and the side question. */
@@ -130,6 +132,8 @@ export const UserMessage = memo(function UserMessage({
   // What "#", "@", and "$" chips added shows as tags, not as typed words. Copy still takes all of it.
   const attached = splitAttachedContext(typed.text);
   const said = attached.body;
+  const skills = new Set(attached.skills);
+  const named = mentionedSkills(said, skills);
   const uploads = message.attachments ?? [];
   const [copyState, copy] = useCopyFeedback();
   const [expanded, setExpanded] = useState(false);
@@ -225,7 +229,11 @@ export const UserMessage = memo(function UserMessage({
           })}
         </ul>
       ) : null}
-      {said ? <p className={long && !expanded ? "is-clamped" : undefined}>{linkedText(said)}</p> : null}
+      {said ? (
+        <p className={long && !expanded ? "is-clamped" : undefined}>
+          <MessageText text={said} skills={skills} />
+        </p>
+      ) : null}
       {long ? (
         <button
           type="button"
@@ -238,12 +246,40 @@ export const UserMessage = memo(function UserMessage({
       ) : null}
       <AttachedContextTags
         attachments={attached.attachments}
-        skills={attached.skills}
+        skills={attached.skills.filter((name) => !named.includes(name))}
         onJumpToMessage={onJumpToMessage}
       />
     </article>
   );
 });
+
+/** What the person wrote on a sub-agent's page: one line in the main chat, since the page has the conversation. */
+export function SubAgentRelay({
+  message,
+  recipient,
+  onOpen,
+}: {
+  message: ThreadMessageProjection;
+  recipient: SubAgentRecipient;
+  onOpen?: (() => void) | undefined;
+}) {
+  const words = withoutRoutes(relayedWords(message.text, recipient));
+  return (
+    <button
+      type="button"
+      className="chat-relay"
+      data-turn={message.messageId}
+      title={words}
+      aria-label={`To ${recipient.name}: ${words}`}
+      disabled={!onOpen}
+      onClick={onOpen}
+    >
+      <Icon name="bot" size={12} />
+      <span className="chat-relay-name">To {recipient.name}</span>
+      <span className="chat-relay-words">{words}</span>
+    </button>
+  );
+}
 
 export const AssistantMessage = memo(function AssistantMessage({
   message,

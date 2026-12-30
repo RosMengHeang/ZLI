@@ -187,6 +187,8 @@ export const ThreadProjection = z.object({
   activeTurnId: TurnId.optional(),
   capabilities: ProviderCapabilities,
   errorMessage: z.string().min(1).optional(),
+  /** The latest thing sent was a request to compact, known from the moment it is sent, before its message shows. */
+  compactSent: z.literal(true).optional(),
   /**
    * When it failed, or its agent died in the middle of a turn. Gone once it runs again. Unlike updatedAt, a rename
    * does not move it.
@@ -370,6 +372,15 @@ export const ThreadVisual = z.discriminatedUnion("kind", [
 ]);
 export type ThreadVisual = z.infer<typeof ThreadVisual>;
 
+/** The sub-agent an agent started by itself that a message to its main agent is meant for. */
+export const SubAgentRecipient = z.object({
+  /** The sub-agent's step in the chat, which its page opens from. */
+  activityId: z.string().min(1).max(300),
+  /** As long as a sub-agent's name can be, so a message to any of them is accepted. */
+  name: z.string().min(1).max(500),
+});
+export type SubAgentRecipient = z.infer<typeof SubAgentRecipient>;
+
 export const ThreadMessageProjection = z.object({
   messageId: z.string().min(1),
   threadId: ThreadId,
@@ -388,6 +399,8 @@ export const ThreadMessageProjection = z.object({
   steered: z.literal(true).optional(),
   /** The id it was queued under, which says where a message to a buddy came from. Older messages have none. */
   queueId: z.string().min(1).max(200).optional(),
+  /** The person wrote it on a sub-agent's page, for the main agent to pass on. */
+  toSubAgent: SubAgentRecipient.optional(),
   /** An assistant message with no text of its own: a page or image the agent showed. */
   visual: ThreadVisual.optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
@@ -401,6 +414,18 @@ export const ThreadRequestProjection = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 export type ThreadRequestProjection = z.infer<typeof ThreadRequestProjection>;
+
+/** The sub-agent behind an open request, when its main agent only carries the question to the person. */
+export const RequestSubAgent = z.object({
+  /** The sub-agent's step in the chat. Missing for one the chat has no row for. */
+  activityId: z.string().min(1).max(300).optional(),
+  name: z.string().min(1),
+});
+export type RequestSubAgent = z.infer<typeof RequestSubAgent>;
+
+export function requestSubAgent(request: { payload: Record<string, unknown> }): RequestSubAgent | undefined {
+  return RequestSubAgent.safeParse(request.payload.subAgent).data;
+}
 
 /** A message waiting for its agent to finish the current turn. Sent in order, oldest first. */
 export const ThreadQueuedMessage = z.object({
@@ -423,6 +448,7 @@ export const ThreadQueuedMessage = z.object({
   steered: z.literal(true).optional(),
   /** Another agent sent it, not the person. */
   fromThreadId: ThreadId.optional(),
+  toSubAgent: SubAgentRecipient.optional(),
   queuedAt: z.string().datetime({ offset: true }).optional(),
 });
 export type ThreadQueuedMessage = z.infer<typeof ThreadQueuedMessage>;
@@ -457,6 +483,9 @@ export const ThreadTurnProjection = z.object({
   completedAt: z.string().datetime({ offset: true }).optional(),
   status: z.enum(["completed", "failed", "stopped"]).optional(),
 });
+/** How a turn ended when it did not run to its end but left the chat ready for the next message. */
+export const TurnCutShort = z.enum(["failed", "stopped"]);
+export type TurnCutShort = z.infer<typeof TurnCutShort>;
 export type ThreadTurnProjection = z.infer<typeof ThreadTurnProjection>;
 
 /** One turn's usage. Kept after its session is deleted, so spend history stays complete. */
@@ -547,6 +576,8 @@ export const ThreadActivityProjection = z.object({
   /** When the runtime first recorded the step and when it saw it finish. Older steps have neither. */
   startedAt: z.string().datetime({ offset: true }).optional(),
   completedAt: z.string().datetime({ offset: true }).optional(),
+  /** Time between those two that it was finished, before a message set it working again. */
+  idleMs: z.number().int().min(0).optional(),
   /**
    * The arguments the agent called the tool with, for steps whose title, command, and files do not
    * already show them (tool, MCP, web, and search steps).

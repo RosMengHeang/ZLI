@@ -13,6 +13,16 @@ import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { providerDisplayName } from "../agent/providers.js";
 import { AgentModelPicker } from "../chat/AgentModelPicker.js";
 import { accountChoices, otherAgents, ownLogin } from "../chat/agentModels.js";
+import { useComposerMenu } from "../chat/ComposerMenu.js";
+import {
+  copyWithRoutes,
+  draftInBox,
+  MentionLayer,
+  selectNameBeforeCaret,
+  useBoxNames,
+  useModelSpans,
+  useOfferedModels,
+} from "../chat/modelMentions.js";
 import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { RunOnButton } from "../machines/runOn/RunOnButton.js";
@@ -110,6 +120,8 @@ export function GridEmptyState({
   );
 }
 
+const NONE: readonly never[] = [];
+
 /**
  * The empty screen as a place to start: one question and a message box with the same choices as a chat's, the folder
  * and the agent with its model. Enter opens a new chat there and sends what was typed.
@@ -141,11 +153,11 @@ function StartChat({
     projection.projects.find((candidate) => candidate.projectId === projectId) ??
     initialProject ??
     projection.projects[0];
-  const box = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pastedSecrets = usePastedSecrets({
     projectId: project?.projectId,
-    box,
-    onText: (pasted) => setText((current) => insertAtCaret(box.current, current, pasted)),
+    box: textareaRef,
+    onText: (pasted) => setText((current) => insertAtCaret(textareaRef.current, current, pasted)),
   });
   const defaults = resolveLaunchDefaults(readAppSettings(), project?.projectId);
   const off = useOffList();
@@ -170,6 +182,24 @@ function StartChat({
     accountsOff: off.accounts,
   });
 
+  const namedModels = useModelSpans(text);
+  const menu = useComposerMenu({
+    draft: text,
+    setDraft: setText,
+    textareaRef,
+    mentions: NONE,
+    models: useOfferedModels(provider),
+    namedModels,
+    worktreeId: undefined,
+    projectId: project?.projectId,
+    provider,
+    agentName: provider ? providerDisplayName(provider, projection.providers) : "",
+    commands: NONE,
+    prompts: NONE,
+    onlyMentions: true,
+  });
+  const { names, shown: shownText } = useBoxNames(text, menu.skillNames, textareaRef);
+
   const send = () => {
     const typed = text.trim();
     if (!typed) return;
@@ -177,6 +207,8 @@ function StartChat({
     setText("");
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (menu.onKeyDown(event)) return;
+    selectNameBeforeCaret(event, names);
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     send();
@@ -209,21 +241,32 @@ function StartChat({
         }}
       >
         {pastedSecrets.notice}
-        <textarea
-          ref={box}
-          className="start-chat-input"
-          aria-label="Start a chat"
-          placeholder={
-            project ? `Describe a task or ask a question about ${project.name}` : "Describe a task or ask a question"
-          }
-          rows={2}
-          // biome-ignore lint/a11y/noAutofocus: the empty screen exists to be typed into
-          autoFocus
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={onKeyDown}
-          onPaste={pastedSecrets.hold}
-        />
+        {menu.list}
+        <div className="start-chat-field">
+          <textarea
+            {...menu.inputProps}
+            ref={textareaRef}
+            className="start-chat-input"
+            aria-label="Start a chat"
+            placeholder={
+              project ? `Describe a task or ask a question about ${project.name}` : "Describe a task or ask a question"
+            }
+            rows={2}
+            // biome-ignore lint/a11y/noAutofocus: the empty screen exists to be typed into
+            autoFocus
+            value={shownText}
+            onCopy={copyWithRoutes}
+            onCut={copyWithRoutes}
+            onChange={(event) => {
+              setText(draftInBox(event.target));
+              menu.trackCaret(event);
+            }}
+            onSelect={menu.trackCaret}
+            onKeyDown={onKeyDown}
+            onPaste={pastedSecrets.hold}
+          />
+          {names.length > 0 ? <MentionLayer text={shownText} spans={names} textareaRef={textareaRef} /> : null}
+        </div>
         <div className="start-chat-row">
           <div className="start-chat-choices">
             <MenuButton label="Folder" items={folderItems} icon="folder" variant="ghost" className="start-chat-chip">

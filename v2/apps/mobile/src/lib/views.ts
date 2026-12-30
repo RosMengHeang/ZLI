@@ -17,6 +17,7 @@ import {
   buddyWorkRule,
   isBuddyHome,
   isOpenTask,
+  withoutRoutes,
   worktreeFolderName,
   worktreeHasLiveThread,
 } from "@zli-v2/contracts";
@@ -446,7 +447,7 @@ function writtenIn(projection: RuntimeProjection, threadId: string): readonly Th
 
 const messagePreview = oncePer((message: ThreadMessageProjection): string => {
   if (message.role !== "user") return previewText(message.text);
-  const clean = previewText(splitAttachedContext(splitAttachedFiles(message.text).text).body);
+  const clean = previewText(withoutRoutes(splitAttachedContext(splitAttachedFiles(message.text).text).body));
   return clean && `You: ${clean}`;
 });
 

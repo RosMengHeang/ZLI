@@ -321,6 +321,45 @@ describe("authenticated local RPC server", () => {
     window.close();
   });
 
+  it("answers a sub-agent's transcript without recording anything", async () => {
+    const threadId = "00000000-0000-4000-8000-0000000000c1";
+    const { engine, server } = await quietChat(threadId);
+    const socket = await connected(server);
+    const commandId = "00000000-0000-4000-8000-000000000183";
+    const before = (await engine.projection()).lastSequence;
+    socket.send(
+      JSON.stringify({
+        type: "command",
+        request: { protocolVersion: 1, commandId, command: { type: "subAgent.transcript", threadId, activityId: "a" } },
+      }),
+    );
+    await expect(nextMessage(socket)).resolves.toEqual({
+      type: "response",
+      response: { commandId, accepted: true, result: { state: "none" } },
+    });
+    expect((await engine.projection()).lastSequence).toBe(before);
+    socket.close();
+  });
+
+  it("refuses to stop a sub-agent where nothing can, without recording anything", async () => {
+    const threadId = "00000000-0000-4000-8000-0000000000c1";
+    const { engine, server } = await quietChat(threadId);
+    const socket = await connected(server);
+    const commandId = "00000000-0000-4000-8000-000000000184";
+    const before = (await engine.projection()).lastSequence;
+    socket.send(
+      JSON.stringify({
+        type: "command",
+        request: { protocolVersion: 1, commandId, command: { type: "subAgent.stop", threadId, activityId: "a" } },
+      }),
+    );
+    await expect(nextMessage(socket)).resolves.toMatchObject({
+      response: { commandId, accepted: false, error: { message: "Sub-agents cannot be stopped here." } },
+    });
+    expect((await engine.projection()).lastSequence).toBe(before);
+    socket.close();
+  });
+
   it("leaves quiet chats' steps out before they are parked, and does not resend once they are", async () => {
     const threadId = "00000000-0000-4000-8000-0000000000c1";
     const { engine, server, step } = await quietChat(threadId);

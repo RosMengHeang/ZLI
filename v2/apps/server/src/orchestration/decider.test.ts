@@ -756,6 +756,30 @@ describe("queued messages", () => {
     }
   });
 
+  it("knows a chat is compacting from the moment it is sent, without making it recent", () => {
+    const state = withThread("idle");
+    const before = state.threads[0]?.updatedAt;
+    const compacting = apply(state, { type: "thread.send", threadId, text: "/compact" });
+    expect(compacting.threads[0]).toMatchObject({ status: "working", compactSent: true });
+    expect(compacting.threads[0]?.updatedAt).toBe(before);
+    const ready = next(compacting, { type: "thread.status.changed", threadId, status: "idle" });
+    expect(ready.threads[0]?.compactSent).toBe(true);
+    expect(apply(ready, { type: "thread.send", threadId, text: "Go on" }).threads[0]).not.toHaveProperty("compactSent");
+  });
+
+  it("drops an idle compact when the chat moved on after ZLI looked", () => {
+    const compact: RuntimeCommand = { ...queue("c1", "/compact"), ifIdleSince: "u1" } as RuntimeCommand;
+    const used = (status: "idle" | "working" | "stopped", usageId = "u1"): RuntimeProjection => ({
+      ...withThread(status),
+      usage: [{ usageId, threadId, turnId: "t1", provider: "codex", usage: { contextTokens: 300_000 } }],
+    });
+    expect(decide(used("idle"), compact).length).toBeGreaterThan(0);
+    expect(decide(used("working"), compact)).toEqual([]);
+    expect(decide(used("stopped"), compact)).toEqual([]);
+    expect(decide(used("idle", "u2"), compact)).toEqual([]);
+    expect(decide({ ...used("idle"), queuedMessages: [{ queueId: "q", threadId, text: "hi" }] }, compact)).toEqual([]);
+  });
+
   it("rejects messages for an ended agent, past the queue limit, or with a mode the agent cannot take", () => {
     expect(() => decide(withThread("stopped"), queue("q1"))).toThrow(/has ended/u);
     let state = withThread("working");
@@ -1238,7 +1262,7 @@ describe("agent names", () => {
     expect(state.threads[0]).not.toHaveProperty("name");
   });
 
-  it("accepts only one read-only handoff of a failed native task on its original account", () => {
+  it("accepts one handoff of an ended native task on its account, with at most its owner's permissions", () => {
     let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Lead")));
     state.activities = [
       {
@@ -1258,7 +1282,24 @@ describe("agent names", () => {
       nativeTaskId: "task",
       permissionMode: "read-only" as const,
     };
-    expect(() => decide(state, { ...request, permissionMode: "full-access" })).toThrow("cannot be continued");
+    const queuedText = (permissionMode: "read-only" | "full-access") =>
+      decide(state, { ...request, permissionMode }).flatMap((event) =>
+        event.type === "thread.queued" ? [event.message.text] : [],
+      )[0];
+    expect(queuedText("full-access")).toContain("Finish the interrupted task");
+    expect(queuedText("read-only")).toContain("without changing files");
+    const limited = {
+      ...state,
+      threads: state.threads.map((thread) => ({ ...thread, permissionMode: "supervised" as const })),
+    };
+    expect(() => decide(limited, { ...request, permissionMode: "full-access" })).toThrow("cannot be continued");
+    const running = {
+      ...state,
+      activities: state.activities.map((step) => ({ ...step, status: "running" as const })),
+    };
+    expect(() => decide(running, request)).toThrow("cannot be continued");
+    const ended = { ...running, threads: running.threads.map((thread) => ({ ...thread, status: "stopped" as const })) };
+    expect(decide(ended, request)[0]?.type).toBe("thread.start.requested");
     expect(() => decide(state, { ...request, accountId: "other" })).toThrow("cannot be continued");
     state = fold(state, decide(state, request));
     expect(state.threads[1]).toMatchObject({
@@ -1267,9 +1308,14 @@ describe("agent names", () => {
       permissionMode: "read-only",
     });
     expect(state.queuedMessages?.[0]?.context).toContain("Partial work");
-    expect(() =>
-      decide(state, { ...request, threadId: ThreadId.parse("00000000-0000-4000-8000-000000000499"), name: "Other" }),
-    ).toThrow("already has a ZLI agent");
+    const another = { ...request, threadId: ThreadId.parse("00000000-0000-4000-8000-000000000499"), name: "Other" };
+    expect(() => decide(state, another)).toThrow("already has a ZLI agent");
+    const failed = fold(state, [{ type: "thread.status.changed", threadId: secondThread, status: "failed" }]);
+    expect(decide(failed, another)[0]?.type).toBe("thread.start.requested");
+    const ran = fold(failed, [
+      { type: "thread.provider-session.recorded", threadId: secondThread, providerSessionId: "session" },
+    ]);
+    expect(() => decide(ran, another)).toThrow("already has a ZLI agent");
   });
   it("saves one child report without resuming a limited parent or starting another turn", () => {
     let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Lead")));

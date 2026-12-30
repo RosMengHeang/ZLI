@@ -80,12 +80,14 @@ import { freePorts, type PreviewViewLike, RunPreviews, type RunPreviewsHost } fr
 import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
+import { FreezeLog, type FreezeTarget, readFreezes } from "./diagnostics/FreezeLog.js";
 import { KeepAwake } from "./keepAwake.js";
 import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
 import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { cloudProviders } from "./machines/cloud/providers.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
+import { MachineLog } from "./machines/MachineLog.js";
 import { MachineStore } from "./machines/MachineStore.js";
 import { localMachineLabel, MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
@@ -255,7 +257,9 @@ let mainWindow: BrowserWindow | undefined;
 let tray: TrayController | undefined;
 const keepAwake = new KeepAwake(powerSaveBlocker);
 let notifier: AgentNotifier | undefined;
-let mobileAccess: { stop(): Promise<void> } | undefined;
+let mobileAccess: Awaited<ReturnType<typeof registerMobileAccess>> | undefined;
+/** What agents ask to run. Phones can connect before it is there. */
+let agentProposals: ProposalStore | undefined;
 let peerHost: PeerHostManager | undefined;
 let peerUpstreamResolver: (() => Promise<{ url: string; token: string; environmentId: string }>) | undefined;
 /** Which machine the main window shows: this computer, or the one remote host. */
@@ -553,6 +557,7 @@ async function main(): Promise<void> {
   };
   electronWindow.webContents.on("did-navigate", closePreviews);
   electronWindow.webContents.on("render-process-gone", closePreviews);
+  watchForFreezes(electronWindow, join(dirname(databasePath), "freezes.log"), desktopDiagnostics);
 
   // The runtime starts or adopts the terminal daemon on the first PTY, including restored terminals.
   let latestDescriptor: { url: string; token: string } | undefined;
@@ -710,6 +715,7 @@ async function main(): Promise<void> {
       filesFolder: process.env.ZLI_DATABASE_PATH
         ? `${databasePath}.phone-files`
         : join(app.getPath("userData"), "phone-files"),
+      proposals: () => agentProposals,
       scratch: async () => {
         const client = runtime;
         if (!client || !scratchFolderPath) return { error: "ZLI is still starting. Try again in a moment." };
@@ -826,6 +832,15 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     });
   const settingsStore = mobileSettings;
   const liveWorktrees = () => (runtime?.projection()?.worktrees ?? []).filter((entry) => entry.status !== "cancelled");
+  const proposals = new ProposalStore({
+    worktrees: liveWorktrees,
+    command: runtimeCommand,
+    onChange: (list) => {
+      sendToMobileWindows("zli:mobile:proposals", list);
+      mobileAccess?.proposalsChanged(list);
+    },
+  });
+  agentProposals = proposals;
   const devHost: MobileDevHost = {
     runner: fakeMobile?.runner ?? withDefaultEnv(createNodeProcessRunner(), mobileEnv),
     fs: nodeMobileFileSystem,
@@ -837,11 +852,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     worktreePath: (worktreeId) => liveWorktrees().find((entry) => entry.worktreeId === worktreeId)?.path,
     manager: () => mobile?.manager,
     settings: () => settingsStore.get(),
-    proposals: new ProposalStore({
-      worktrees: liveWorktrees,
-      command: runtimeCommand,
-      onChange: (list) => sendToMobileWindows("zli:mobile:proposals", list),
-    }),
+    proposals,
     send: sendToMobileWindows,
     now: () => new Date(),
   };
@@ -1145,6 +1156,8 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  const machineLog = new MachineLog(join(dataDir, "machines.log"));
+  machines.onView((view) => machineLog.view(view));
   machines.onView((view) => {
     for (const machine of view.machines) {
       if (machine.kind === "local") continue;
@@ -1178,6 +1191,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     zliKnownHostsPath: zliKnownHosts,
     confirm: confirmAction,
     hostKeys,
+    log: (subject, text) => void machineLog.write(subject, text),
   });
   peerHost = new PeerHostManager({
     ...(process.env.ZLI_TEST_PROVIDER === "mock" ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"] } : {}),
@@ -1230,6 +1244,42 @@ function showMachine(machineId: string, threadId: string | undefined): void {
   const arrival = threadId ? MoveArrival.safeParse({ machineId, show: { threadId } }).data : undefined;
   if (arrival) arriveOnMachine?.(arrival.machineId, arrival);
   mainWindow.webContents.send("zli:machineframe:show", { machineId, ...(arrival ? { arrival } : {}) });
+}
+
+/** Saves freezes and crashed processes to a file, and adds the ones from earlier launches to the support bundle. */
+function watchForFreezes(window: BrowserWindow, path: string, diagnostics: DesktopDiagnostics): void {
+  for (const { what, event, ...details } of readFreezes(path))
+    diagnostics.record("warn", `Earlier: ${what} ${event}`, { component: "freeze-log", ...details });
+  const freezeLog = new FreezeLog({
+    path,
+    version: app.getVersion(),
+    targets: () => {
+      if (window.isDestroyed() || !window.isFocused()) return [];
+      const pages: FreezeTarget[] = [{ page: window.webContents, what: "ZLI window" }];
+      for (const view of window.contentView.children) {
+        if (!(view instanceof WebContentsView) || !view.getVisible() || !view.webContents) continue;
+        // Only the site: a full address can hold private details.
+        const site = URL.canParse(view.webContents.getURL()) ? new URL(view.webContents.getURL()).origin : "";
+        pages.push({ page: view.webContents, what: "Browser page", details: { site } });
+      }
+      return pages;
+    },
+    appDetails: () => ({
+      processes: app.getAppMetrics().map((metric) => ({
+        type: metric.type,
+        cpuPercent: Math.round(metric.cpu.percentCPUUsage),
+        memoryMb: Math.round(metric.memory.workingSetSize / 1024),
+      })),
+    }),
+  });
+  app.on("render-process-gone", (_event, contents, { reason, exitCode }) => {
+    if (reason !== "clean-exit")
+      freezeLog.record(contents === window.webContents ? "ZLI window" : "Page", "crashed", { reason, exitCode });
+  });
+  app.on("child-process-gone", (_event, { type, name, reason, exitCode }) => {
+    if (reason !== "clean-exit") freezeLog.record(name ?? type, "crashed", { reason, exitCode });
+  });
+  freezeLog.start();
 }
 
 function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
@@ -1385,7 +1435,7 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
   });
   ipcMain.handle("zli:browser:create", async (_event, input: unknown) => {
     if (!browserManager) throw new Error("Browser is not ready.");
-    return browserManager.create(input);
+    return browserManager.create(input, { untilLoaded: false });
   });
   ipcMain.handle("zli:browser:close", (_event, input: unknown) =>
     browserManager?.close(BrowserTabIdInput.parse(input).browserTabId),

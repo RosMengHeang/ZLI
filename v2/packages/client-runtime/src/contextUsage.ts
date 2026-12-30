@@ -13,6 +13,8 @@ export type ContextUsage = {
   };
   /** When the prompt cache runs out, in epoch milliseconds. Only Claude reports it. */
   cacheExpiresAt?: number;
+  /** When the agent reported this, in epoch milliseconds. */
+  reportedAt?: number;
 };
 
 /** Below this many input tokens a missed cache costs too little to point out. */
@@ -25,10 +27,19 @@ export function cachedShare(turn: { input?: number; cached?: number }): number |
   return Math.min(1, (turn.cached ?? 0) / turn.input);
 }
 
-export function latestContext(records: readonly ThreadUsageRecord[]): ContextUsage | undefined {
+/**
+ * The newest context an agent reported. A zero is skipped: older ZLI versions stored one when the agent gave no
+ * count. `compactedAt` leaves out reports from before a compaction, whose context is gone.
+ */
+export function latestContext(
+  records: readonly ThreadUsageRecord[],
+  compactedAt?: number | undefined,
+): ContextUsage | undefined {
   for (let index = records.length - 1; index >= 0; index -= 1) {
     const usage = records[index]?.usage;
-    if (usage?.contextTokens === undefined) continue;
+    if (!usage?.contextTokens) continue;
+    const reportedAt = Date.parse(records[index]?.recordedAt ?? "");
+    if (compactedAt !== undefined && reportedAt < compactedAt) return undefined;
     const share = cachedShare({
       ...(usage.inputTokens !== undefined ? { input: usage.inputTokens } : {}),
       ...(usage.cachedInputTokens !== undefined ? { cached: usage.cachedInputTokens } : {}),
@@ -46,6 +57,7 @@ export function latestContext(records: readonly ThreadUsageRecord[]): ContextUsa
       ...(usage.contextWindow ? { window: usage.contextWindow } : {}),
       ...(Object.keys(turn).length > 0 ? { turn } : {}),
       ...(usage.promptCacheExpiresAt !== undefined ? { cacheExpiresAt: usage.promptCacheExpiresAt } : {}),
+      ...(Number.isNaN(reportedAt) ? {} : { reportedAt }),
     };
   }
   return undefined;

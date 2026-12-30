@@ -26,6 +26,7 @@ import {
   PermissionMode,
   ProviderCapabilities,
   ReasoningEffort,
+  SubAgentRecipient,
   ThreadActivityProjection,
   ThreadAttachment,
   ThreadMessageProjection,
@@ -34,6 +35,7 @@ import {
   ThreadRequestProjection,
   ThreadSuggestion,
   ThreadUsageRecord,
+  TurnCutShort,
   UsageLimitStop,
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
@@ -127,6 +129,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     fromThreadId: ThreadId.optional(),
     /** The id it was queued under, kept on the message in the chat. */
     queueId: z.string().min(1).max(200).optional(),
+    toSubAgent: SubAgentRecipient.optional(),
   }),
   z.object({ type: z.literal("thread.queued"), message: ThreadQueuedMessage }),
   z.object({ type: z.literal("thread.usage.recorded"), record: ThreadUsageRecord }),
@@ -177,6 +180,8 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     errorMessage: z.string().min(1).optional(),
     crashed: z.literal(true).optional(),
     usageLimit: UsageLimitStop.optional(),
+    /** With idle: the turn was stopped or failed rather than finished. */
+    cutShort: TurnCutShort.optional(),
   }),
   z.object({ type: z.literal("thread.message.appended"), message: ThreadMessageProjection }),
   z.object({ type: z.literal("thread.limit.resume.changed"), threadId: ThreadId, autoResume: z.boolean() }),

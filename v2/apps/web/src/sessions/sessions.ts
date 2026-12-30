@@ -10,6 +10,7 @@ import {
   type ThreadMessageProjection,
   type ThreadProjection,
   type WorktreeProjection,
+  withoutRoutes,
 } from "@zli-v2/contracts";
 
 import { providerDisplayName } from "../agent/providers.js";
@@ -73,6 +74,8 @@ export type AgentSession = {
   createdAt?: string;
   updatedAt?: string;
   status: SessionStatus;
+  /** The latest thing asked of the chat was to compact, so its turn ending is not news. */
+  compacted?: true;
   /**
    * How the agent runs, chosen once when it starts. Sessions from earlier versions could have both a
    * terminal and a chat; they show the one started last.
@@ -114,6 +117,8 @@ export function deriveSessions(
   pending: readonly PendingLaunch[] = [],
   /** The chat picked from each session's history, by session id. */
   chosenChats: Readonly<Record<string, string>> = {},
+  /** Chats that compacted last, see `compactedChats`. They keep the place they had before. */
+  compacted: ReadonlyMap<string, string | undefined> = new Map(),
 ): AgentSession[] {
   const sessions = new Map<string, Builder>();
   let order = 0;
@@ -138,7 +143,7 @@ export function deriveSessions(
     if (!entry.lastKind || !entry.terminal || isLater(thread.createdAt, entry.terminal.createdAt)) {
       entry.lastKind = "chat";
     }
-    mergeTimes(entry, thread.createdAt, thread.updatedAt);
+    mergeTimes(entry, thread.createdAt, compacted.get(thread.threadId) ?? thread.updatedAt);
   }
   for (const launch of pending) {
     if (sessions.has(launch.sessionId)) continue;
@@ -152,6 +157,7 @@ export function deriveSessions(
     const thread = entry.threads?.find((candidate) => candidate.threadId === chosen) ?? entry.threads?.at(-1);
     if (thread) {
       entry.thread = thread;
+      if (thread.compactSent || compacted.has(thread.threadId)) entry.compacted = true;
       // A chat can move to another agent before its first message, so the tile follows the chat on screen.
       if (entry.lastKind === "chat") {
         entry.provider = thread.provider;
@@ -404,7 +410,7 @@ export function sessionTitle(
     const heading =
       (session.thread?.startedBy && lines[0]?.startsWith("Task from ")) || lines[0]?.startsWith('Huddle "');
     const task = heading ? lines.slice(1).find((entry) => entry.trim()) : undefined;
-    const line = (task ?? lines[0] ?? "").trim();
+    const line = withoutRoutes((task ?? lines[0] ?? "").trim());
     return line.length > 72 ? `${line.slice(0, 71)}…` : line;
   }
   // A chat is named for what the person asks. Until then it is a new chat, whichever agent it is set to,

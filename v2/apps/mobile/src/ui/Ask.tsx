@@ -27,7 +27,7 @@ export function NextFrame({ tone, children }: { tone: "none" | "quiet" | "ask"; 
 }
 
 /** How long a card ignores taps after it appears. */
-const SETTLE_MS = 600;
+export const SETTLE_MS = 600;
 
 /** False until a card has been on screen for a moment, so a double tap cannot also answer the card that follows. */
 export function useSettled(): () => boolean {

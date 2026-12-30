@@ -49,7 +49,7 @@ const TILE_COLORS = [
  * The site's own icon, as the page names it. Until it does, or when it cannot be loaded, a small square with the
  * site's first letter, in a color that stays the same for the site.
  */
-function SiteTile({ url, favicon }: { url: string; favicon?: string | undefined }) {
+export function SiteTile({ url, favicon }: { url: string; favicon?: string | undefined }) {
   const [broken, setBroken] = useState<string>();
   const host = hostOf(url);
   if (favicon && broken !== favicon)
@@ -65,7 +65,8 @@ function SiteTile({ url, favicon }: { url: string; favicon?: string | undefined 
         onError={() => setBroken(favicon)}
       />
     );
-  if (!host) return <Icon name="globe" size={13} />;
+  // An IP address has no name to take a letter from.
+  if (!host || /^[\d.:[\]]+$/u.test(host)) return <Icon name="globe" size={13} />;
   let hash = 0;
   for (const character of host) hash = (hash * 31 + (character.codePointAt(0) ?? 0)) >>> 0;
   const tile = TILE_COLORS[hash % TILE_COLORS.length];
@@ -106,6 +107,7 @@ export function BrowserChromeHeader({
   onBack,
   onForward,
   onReload,
+  onStop,
   menu,
   onMenuOpenChange,
   inputRef,
@@ -124,6 +126,7 @@ export function BrowserChromeHeader({
   onBack(): void;
   onForward(): void;
   onReload(): void;
+  onStop(): void;
   menu: readonly BrowserMenuItem[];
   /** The page is a native view drawn over everything, so it steps aside while the menu is open. */
   onMenuOpenChange(open: boolean): void;
@@ -209,16 +212,30 @@ export function BrowserChromeHeader({
         </div>
       </div>
       <div className="chrome-bar">
-        <IconButton icon="arrowLeft" size="sm" iconSize={15} label="Back" disabled={!activeTab} onClick={onBack} />
+        <IconButton
+          icon="arrowLeft"
+          size="sm"
+          iconSize={15}
+          label="Back"
+          disabled={!activeTab || activeTab.canGoBack === false}
+          onClick={onBack}
+        />
         <IconButton
           icon="arrowRight"
           size="sm"
           iconSize={15}
           label="Forward"
-          disabled={!activeTab}
+          disabled={!activeTab || activeTab.canGoForward === false}
           onClick={onForward}
         />
-        <IconButton icon="reload" size="sm" iconSize={14} label="Reload" disabled={!activeTab} onClick={onReload} />
+        <IconButton
+          icon={activeTab?.status === "loading" ? "x" : "reload"}
+          size="sm"
+          iconSize={14}
+          label={activeTab?.status === "loading" ? "Stop loading" : "Reload"}
+          disabled={!activeTab}
+          onClick={activeTab?.status === "loading" ? onStop : onReload}
+        />
         <form className="chrome-omni" onSubmit={onSubmit}>
           <span className="chrome-omni-icon" title={secure ? "Secure connection" : undefined}>
             <Icon name={secure ? "lock" : "globe"} size={12} />

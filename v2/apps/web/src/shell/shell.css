@@ -291,11 +291,15 @@
 .start-chat-title { margin: 0; color: var(--zli-text); font-size: clamp(24px, 3vw, 30px); font-weight: 500; letter-spacing: -.025em; line-height: 1.15; text-align: center; }
 /* The message box: a white block set in a light well, the well drawn as a 4px ring so the box keeps one element. */
 .start-chat-box {
-  display: flex; flex-direction: column; gap: var(--zli-space-2); margin: 4px; padding: 11px 10px 8px 14px; border: 0; border-radius: 12px;
+  position: relative; display: flex; flex-direction: column; gap: var(--zli-space-2); margin: 4px; padding: 11px 10px 8px 14px; border: 0; border-radius: 12px;
   background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-border), 0 0 0 4px var(--zli-raised), 0 0 0 5px var(--zli-border);
   transition: box-shadow var(--zli-duration-fast) var(--zli-ease);
 }
 .start-chat-box:focus-within { box-shadow: 0 0 0 1px var(--zli-border-hover), 0 0 0 4px var(--zli-raised), 0 0 0 5px var(--zli-border); }
+/* The box sits a little above the middle, so its list has only the space up to the top of the window. */
+.start-chat-box .prompt-options { max-height: clamp(96px, calc(38vh - 72px), 300px); }
+.start-chat-field { display: grid; }
+.start-chat-field > .composer-mentions { padding: 2px 0 0; letter-spacing: normal; line-height: var(--zli-leading-normal); }
 .start-chat-input { width: 100%; min-height: 48px; max-height: 240px; resize: none; padding: 2px 0 0; border: 0; outline: none; background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-chat); line-height: var(--zli-leading-normal); field-sizing: content; }
 .start-chat-input::placeholder { color: var(--zli-dim); }
 .start-chat-row { display: flex; align-items: center; justify-content: space-between; gap: var(--zli-space-3); }

@@ -39,7 +39,7 @@ import { TeamGit } from "./buddies/teamGit.js";
 import { WatchJudge } from "./buddies/WatchJudge.js";
 import { WatchReactor } from "./buddies/WatchReactor.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
-import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
+import { DaemonSupervisor, daemonEndpointPath } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
 import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
@@ -74,11 +74,18 @@ import { AcpAgentStore } from "./providers/AcpAgentStore.js";
 import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
+import { ClaudeSubAgentTranscripts } from "./providers/ClaudeSubAgentTranscript.js";
+import { codexSubAgentTranscript } from "./providers/codexSubAgent.js";
 import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
+import { IdleCompactor } from "./providers/IdleCompactor.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
-import { createDynamicAcpAdapter, createProviderRegistry } from "./providers/registerProviders.js";
+import {
+  createDynamicAcpAdapter,
+  createProviderRegistry,
+  type ProviderRegistryOptions,
+} from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
 import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
@@ -183,7 +190,7 @@ export async function startRuntime(options: {
   const database = new Database({ path: databasePath });
   const logger = new StructuredLogger();
   const engine = new Engine({ database, environment, logger });
-  const daemonSupervisor = new DaemonSupervisor({ endpointPath: `${databasePath}.daemon.json` });
+  const daemonSupervisor = new DaemonSupervisor({ endpointPath: daemonEndpointPath(databasePath) });
   const terminalService = new TerminalService(new RemotePtyFactory({ connect: () => daemonSupervisor.connect() }));
   const worktreeSetup = new WorktreeSetupRunner(engine, terminalService);
   const worktreeReactor = new WorktreeReactor(engine, new WorktreeService(new GitProcess()), {
@@ -402,7 +409,41 @@ export async function startRuntime(options: {
   });
   cliProbe.savedAcpAgents = () => acpAgentStore.listSync();
   const suggestPrompts = () => agentSettings.read().suggestPrompts !== false;
+  const subAgentTranscripts = new ClaudeSubAgentTranscripts();
+  const subAgentRow = async (threadId: string, id: string) =>
+    // Not the projection: it leaves out the steps of a chat that has been quiet for a while.
+    (await engine.threadSteps([threadId])).activities.find(
+      (step) => step.activityId === `${threadId}:${id}` && step.subAgent,
+    );
+  const findCodexAgent: NonNullable<ProviderRegistryOptions["findCodexAgent"]> = async (input) => {
+    const row = await subAgentRow(input.threadId, input.agentThreadId);
+    if (!row?.turnId || !row.subAgent) return undefined;
+    const field = (key: string) => row.input?.find((entry) => entry.key === key)?.value;
+    const prompt = field("prompt");
+    const model = field("model");
+    return { turnId: row.turnId, name: row.subAgent, ...(prompt ? { prompt } : {}), ...(model ? { model } : {}) };
+  };
+  const findClaudeAgent: NonNullable<ProviderRegistryOptions["findClaudeAgent"]> = async (input) => {
+    const home = await agentHome("claude-code", input.accountId);
+    const callId = home
+      ? await subAgentTranscripts.callOf(input.agentId, { home, sessionId: input.sessionId, cwd: input.cwd })
+      : undefined;
+    if (!callId) return undefined;
+    const activity = await subAgentRow(input.threadId, callId);
+    if (!activity?.turnId) return undefined;
+    return {
+      turnId: activity.turnId,
+      callId,
+      name: "Agent",
+      input: {
+        ...Object.fromEntries((activity.input ?? []).map(({ key, value }) => [key, value])),
+        description: activity.subAgent,
+      },
+    };
+  };
   const providerRegistryOptions = {
+    findClaudeAgent,
+    findCodexAgent,
     ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
     ...(browserTool ? { browserTool } : {}),
     ...mcpOptions,
@@ -410,7 +451,6 @@ export async function startRuntime(options: {
     metroEnv: (worktreeId: string | undefined) => projectionMetroEnv(engine, worktreeId),
     instructionsDir: join(dirname(databasePath), "instructions"),
     privateDir: dirname(databasePath),
-    claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
     suggestPrompts,
     acpAgents: savedAcpAgents,
   };
@@ -464,6 +504,10 @@ export async function startRuntime(options: {
   const checkpoints = new TurnCheckpoints(engine, new GitProcess({ maxOutputBytes: 4 * 1024 * 1024 }));
   const providerReactor = new ProviderReactor(engine, providerService, checkpoints, {
     resolveAccount,
+    accounts: async () => {
+      const { accounts: saved, problem } = await accounts.list();
+      return problem ? undefined : saved;
+    },
     // What the person sends from an app card, ZLI runs itself with the saved key.
     runApps: (tool, params) => appsProxy.run(tool, params),
     ...idleStopOption(process.env.ZLI_AGENT_IDLE_STOP_MS),
@@ -480,19 +524,21 @@ export async function startRuntime(options: {
     if (saved?.kind === "api-key") return { status: "signed-in", method: "api-key" };
     return readAgentLogin(provider, { home: userHome, env: { ...process.env, ...account?.env } });
   };
+  /** Where an agent CLI keeps its sessions, for the account a chat runs under. */
+  const agentHome = async (provider: ListedProviderKind, accountId?: string): Promise<string | undefined> => {
+    if (!keepsSessionFiles(provider)) return undefined;
+    const [variable, folder] =
+      provider === "codex" ? (["CODEX_HOME", ".codex"] as const) : (["CLAUDE_CONFIG_DIR", ".claude"] as const);
+    const account = await resolveAccount(provider, accountId);
+    return account?.env[variable] || process.env[variable]?.trim() || join(userHome, folder);
+  };
   const moves = new MoveService({
     engine,
     git: new GitProcess({ maxOutputBytes: 64 * 1024 * 1024 }),
     dir: join(dirname(databasePath), "moves"),
     projectsDir: join(userHome, "zli-projects"),
     attachmentsDir: join(dirname(databasePath), "attachments"),
-    agentHome: async (provider, accountId) => {
-      if (!keepsSessionFiles(provider)) return undefined;
-      const [variable, folder] =
-        provider === "codex" ? (["CODEX_HOME", ".codex"] as const) : (["CLAUDE_CONFIG_DIR", ".claude"] as const);
-      const account = await resolveAccount(provider, accountId);
-      return account?.env[variable] || process.env[variable]?.trim() || join(userHome, folder);
-    },
+    agentHome,
     login: agentLogin,
     logins: async (provider) => {
       const saved = (await accounts.list()).accounts.filter((account) => account.provider === provider);
@@ -535,6 +581,10 @@ export async function startRuntime(options: {
   });
   const mock = mockLimits ? mockPlanLimits() : undefined;
   let usageLimitResumer: UsageLimitResumer | undefined;
+  const idleCompactor = new IdleCompactor(engine, {
+    // Shorter for tests, which cannot wait out a real break.
+    ...(process.env.ZLI_IDLE_COMPACT_AWAY_MS ? { minAwayMs: Number(process.env.ZLI_IDLE_COMPACT_AWAY_MS) } : {}),
+  });
   const planLimits = new PlanLimits({
     // The usual login shows only when its provider is available; the harness has no real CLIs, so it shows all.
     targets: async (): Promise<LimitTarget[]> => {
@@ -706,7 +756,29 @@ export async function startRuntime(options: {
         if (saved.suggestPrompts === false) await providerReactor.clearSuggestions();
         return saved;
       },
+      idleCompact: (plan) => idleCompactor.setPlan(plan),
     },
+    subAgentTranscript: async (thread, request, cwd) => {
+      if (thread.provider === "codex") {
+        const agentId = request.activityId.slice(thread.threadId.length + 1);
+        if (!(await subAgentRow(thread.threadId, agentId))) return { state: "none" };
+        const account = await resolveAccount("codex", thread.accountId);
+        const turns = await providerService.readSubAgent("codex", {
+          agentThreadId: agentId,
+          ...(account ? { account } : {}),
+        });
+        return codexSubAgentTranscript(turns, { threadId: thread.threadId, agentId, cwd, known: request.known });
+      }
+      if (thread.provider !== "claude-code" || !thread.providerSessionId) return { state: "none" };
+      const home = await agentHome(thread.provider, thread.accountId);
+      if (!home) return { state: "none" };
+      return subAgentTranscripts.read(request, { home, sessionId: thread.providerSessionId, cwd });
+    },
+    stopSubAgent: ({ threadId, activityId }) =>
+      providerService.stopSubAgent({
+        threadId,
+        activityId: activityId.startsWith(`${threadId}:`) ? activityId.slice(threadId.length + 1) : activityId,
+      }),
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
     clearProviderProblem: (provider) => providerService.runProblems.clear(provider),
@@ -850,6 +922,7 @@ export async function startRuntime(options: {
       await signInBroker.stop();
       providerReactor.stop();
       usageLimitResumer?.stop();
+      idleCompactor.stop();
       unfollowTurns();
       chatTitler.stop();
       checkpoints.stop();

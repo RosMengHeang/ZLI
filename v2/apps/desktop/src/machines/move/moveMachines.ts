@@ -17,6 +17,12 @@ export function remoteMoveMachine(remote: ManagedRemoteMachine | undefined): Mov
   return {
     label: config.label,
     owner: machineOwner(config),
+    // Connecting already copied the newer files there; the running copy keeps its version until it is stopped.
+    ...(config.peer
+      ? {}
+      : {
+          howToUpdate: `In Settings > Machines, open its menu, choose Stop ZLI, then ${config.cloud ? "open" : "start"} it again. Agents running there stop; chats are kept.`,
+        }),
     command: (request) => remote.command(request),
     projection: () => remote.projection(),
   };

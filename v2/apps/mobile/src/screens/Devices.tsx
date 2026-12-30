@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { useLink } from "../LinkContext.js";
 import { radius, space, type, usePalette } from "../theme.js";
-import { Button, Header, Notice } from "../ui/components.js";
+import { Button, EmptyState, Header, Notice } from "../ui/components.js";
 import { devicePlayer } from "./devicePlayer.js";
 
 export function Devices({ close }: { close: () => void }) {
@@ -165,11 +165,7 @@ export function Devices({ close }: { close: () => void }) {
         {error && <Notice tone="error" message={error} />}
         {!device ? (
           <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-            {!devices && !error && (
-              <Text style={{ ...type.body, color: palette.text }}>
-                Allow device access on your desktop to continue.
-              </Text>
-            )}
+            {!devices && !error && <EmptyState busy title="Looking for devices" />}
             {devices?.length === 0 && (
               <Text style={{ ...type.body, color: palette.text }}>
                 Create an Android emulator or iOS simulator in ZLI Desktop, then refresh.

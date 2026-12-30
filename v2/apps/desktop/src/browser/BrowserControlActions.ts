@@ -235,8 +235,9 @@ export function createBrowserControlActions(host: BrowserControlHost): BrowserCo
       }
       const browserTabId = tab.browserTabId;
       lastUsed.set(worktree.worktreeId, browserTabId);
-      const loaded = await navigateBounded(manager, browserTabId, url);
+      // Shown before the page loads: a slow dev server, or one that is down, must not keep the panel shut.
       host.reveal({ browserTabId, worktreeId: worktree.worktreeId });
+      const loaded = await navigateBounded(manager, browserTabId, url);
       return { tab: summarize(current(manager, browserTabId)), loaded, revealed: true };
     },
 

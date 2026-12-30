@@ -47,12 +47,10 @@ describe("mobile access helpers", () => {
 
   it("describes when a phone paired and was last seen", () => {
     const now = Date.parse("2026-03-02T12:00:00.000Z");
-    expect(deviceDetail({ ...pixel, connected: true, lastRoute: "lan" }, now)).toMatch(
-      /^Paired .+\. Local network\.$/u,
-    );
-    expect(deviceDetail({ ...pixel, lastSeenAt: "2026-03-02T11:55:00.000Z" }, now)).toMatch(/Last seen 5 min ago\.$/u);
-    expect(deviceDetail({ ...pixel, lastSeenAt: "2026-03-02T11:59:40.000Z" }, now)).toMatch(/Last seen just now\.$/u);
-    expect(deviceDetail(pixel, now)).toMatch(/^Paired [^.]+\.$/u);
+    expect(deviceDetail({ ...pixel, connected: true, lastRoute: "lan" }, now)).toBe("Local network");
+    expect(deviceDetail({ ...pixel, lastSeenAt: "2026-03-02T11:55:00.000Z" }, now)).toBe("Last seen 5 min ago");
+    expect(deviceDetail({ ...pixel, lastSeenAt: "2026-03-02T11:59:40.000Z" }, now)).toBe("Last seen just now");
+    expect(deviceDetail(pixel, now)).toMatch(/^Paired [^.]+$/u);
   });
 
   it("finds the phone a pairing added", () => {
@@ -246,8 +244,10 @@ describe("MobileAccessSection", () => {
     const container = await render();
     const revoke = button(container, "Revoke Pixel 9");
     const row = revoke.closest("li");
-    expect(row?.textContent).toContain("Last seen just now. Relay.");
+    expect(row?.textContent).toContain("Relay");
     expect(row?.textContent).toContain("Connected");
+    expect(row?.textContent).not.toContain("Last seen");
+    expect(revoke.classList.contains("is-danger")).toBe(true);
     expect(container.textContent).toContain("iPhone");
   });
 
@@ -265,20 +265,6 @@ describe("MobileAccessSection", () => {
     await act(async () => button(container, "Remove Pixel 9 for good").click());
     expect(bridge.api.revoke).toHaveBeenCalledWith("d1");
     expect(container.textContent).toContain("No phones are paired yet.");
-  });
-
-  it("says which phones get alerts while the app is closed", async () => {
-    fakeBridge({
-      enabled: true,
-      state: "listening",
-      hosts: ["10.0.0.2"],
-      port: 47321,
-      devices: [pixel, { ...pixel, deviceId: "d2", name: "iPhone", push: true }],
-    });
-    const container = await render();
-    const rows = [...container.querySelectorAll(".mobile-device-row")].map((row) => row.textContent ?? "");
-    expect(rows.find((row) => row.includes("iPhone"))).toContain("Gets alerts while ZLI Remote is closed");
-    expect(rows.find((row) => row.includes("Pixel 9"))).not.toContain("Gets alerts");
   });
 
   it("keeps chats on other computers off until the person turns them on", async () => {

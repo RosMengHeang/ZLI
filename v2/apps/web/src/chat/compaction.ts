@@ -1,7 +1,18 @@
 import type { CompactionMode } from "@zli-v2/client-runtime";
+import {
+  isCompactCommand,
+  isCompactionRequest,
+  LONG_CHAT_MIN_TOKENS,
+  SUMMARY_REQUEST_HEAD,
+  type ThreadMessageProjection,
+  type ThreadTurnProjection,
+  type ThreadUsageRecord,
+} from "@zli-v2/contracts";
+
+import { movedText } from "../sessions/handoff.js";
+import type { ContextUsage } from "../usage/usage.js";
 
 export {
-  COMPACT_COMMAND,
   CONTEXT_LOW_AT,
   type CompactionMode,
   compactFocus,
@@ -14,21 +25,102 @@ export {
   takesCompactFocus,
   withKnownWindow,
 } from "@zli-v2/client-runtime";
+export {
+  COMPACT_COMMAND,
+  DEFAULT_COMPACT_FOCUS,
+  isCompactCommand,
+  isCompactionRequest,
+  LONG_CHAT_MIN_TOKENS,
+  SUMMARY_REQUEST_HEAD,
+} from "@zli-v2/contracts";
 
-import { isCompactCommand, isCompactionRequest, SUMMARY_REQUEST_HEAD } from "@zli-v2/client-runtime";
-import type { ThreadMessageProjection, ThreadTurnProjection, ThreadUsageRecord } from "@zli-v2/contracts";
+/** Smart compact starts once a finished turn leaves the context this full. */
+export const AUTO_COMPACT_AT = 0.85;
 
-import { movedText } from "../sessions/handoff.js";
-import type { ContextUsage } from "../usage/usage.js";
+/** How long a prompt cache is taken to last when the agent does not say: an hour, with some slack. */
+const CACHE_FALLBACK_MS = 70 * 60_000;
 
-export { isCompactCommand, isCompactionRequest, SUMMARY_REQUEST_HEAD } from "@zli-v2/client-runtime";
+/**
+ * When a chat of this size has outlived its prompt cache, in epoch milliseconds. From then on the next message
+ * rereads the whole chat at full price, so compacting first makes every message after it cheaper. Undefined
+ * for a chat too small to be worth it.
+ */
+export function returnCompactAt(context: ContextUsage | undefined): number | undefined {
+  if (!context || context.tokens < LONG_CHAT_MIN_TOKENS) return undefined;
+  if (context.cacheExpiresAt !== undefined) return context.cacheExpiresAt;
+  return context.reportedAt === undefined ? undefined : context.reportedAt + CACHE_FALLBACK_MS;
+}
 
-/** The focus automatic compacting asks for, where the agent takes one. */
-export const DEFAULT_COMPACT_FOCUS = "Keep the current task, decisions made, files changed and open questions.";
+/** The turn that ran a native compaction, and the one after it. Undefined when the runtime no longer keeps it. */
+function compactionTurn(
+  request: ThreadMessageProjection,
+  messages: readonly ThreadMessageProjection[],
+  turns: readonly ThreadTurnProjection[],
+): { turn: ThreadTurnProjection; next: ThreadTurnProjection | undefined } | undefined {
+  const sorted = sortedTurns(turns);
+  const sent = messages.filter((message) => message.role === "user" || message.role === "agent");
+  const position = sent.findIndex((message) => message.messageId === request.messageId);
+  if (position < 0) return undefined;
+  const askedAt = Date.parse(request.createdAt ?? "");
+  const nextAskedAt = Date.parse(sent[position + 1]?.createdAt ?? "");
+  // A message is recorded just before its turn starts. Without times, the nth message ran as the nth turn.
+  const index = Number.isNaN(askedAt)
+    ? position
+    : sorted.findIndex((turn) => {
+        const startedAt = Date.parse(turn.startedAt);
+        return startedAt >= askedAt && !(startedAt >= nextAskedAt);
+      });
+  const turn = sorted[index];
+  return turn && { turn, next: sorted[index + 1] };
+}
 
-/** Default for automatic compacting: once a finished turn leaves the context this full. */
-export const DEFAULT_AUTO_COMPACT_AT = 0.85;
-export const AUTO_COMPACT_AT_CHOICES: readonly number[] = [0.7, 0.8, 0.85, 0.9];
+/** How the turn of a native compaction ended. One that never became a turn counts as stopped. */
+export function nativeCompactionEnd(
+  request: ThreadMessageProjection,
+  messages: readonly ThreadMessageProjection[],
+  turns: readonly ThreadTurnProjection[],
+): "completed" | "failed" | "stopped" {
+  const ran = compactionTurn(request, messages, turns);
+  if (ran) return ran.turn.status ?? "completed";
+  const askedAt = Date.parse(request.createdAt ?? "");
+  // Only the newest turns are kept, so a missing one says something only when an older one is still there.
+  return turns.some((turn) => Date.parse(turn.startedAt) < askedAt) ? "stopped" : "completed";
+}
+
+/**
+ * When this thread's agent last compacted its own session, in epoch milliseconds. A compaction still running, or
+ * one that was skipped, stopped or failed, does not count: the context is as it was.
+ */
+export function nativeCompactedAt(
+  messages: readonly ThreadMessageProjection[],
+  running: boolean,
+  turns: readonly ThreadTurnProjection[],
+): number | undefined {
+  let saidAfter = false;
+  let reply = "";
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message) continue;
+    if (message.role === "assistant") {
+      reply = `${message.text}\n\n${reply}`;
+      continue;
+    }
+    if (message.role !== "user" && message.role !== "agent") continue;
+    if (isCompactionRequest(message) && isCompactCommand(message.text)) {
+      const at = Date.parse(message.createdAt ?? "");
+      if (
+        (saidAfter || !running) &&
+        !compactionReply(reply) &&
+        !Number.isNaN(at) &&
+        nativeCompactionEnd(message, messages, turns) === "completed"
+      )
+        return at;
+    }
+    saidAfter = true;
+    reply = "";
+  }
+  return undefined;
+}
 
 /** One compaction in a chat, as the divider in its place shows it. */
 export type Compaction = {
@@ -51,13 +143,18 @@ const COMPACT_SKIPPED =
   /\b(?:nothing to (?:compact|compress)|already (?:compacted|compressed)|no changes from compression|compression refused|compression was not beneficial)\b/iu;
 const COMPACT_FAILED =
   /\b(?:compaction|compression) (?:failed|aborted)\b|\bfailed to (?:compact|compress)\b|\bdoes not take focus instructions\b/iu;
+/** How ZLI and the agents open a report of a failure, which can go on for as long as the error does. */
+const COMPACT_FAILED_HEAD = /^(?:error:\s*)?(?:compaction|compression) (?:failed|aborted):/iu;
 // A real summary can use these words; only a short reply is a status line.
 const STATUS_REPLY_MAX = 500;
 
 /** What a normally ended native compaction's reply says about it. Undefined means it compacted. */
 export function compactionReply(text: string): { outcome: "skipped" | "failed"; detail: string } | undefined {
   const reply = text.trim();
-  if (!reply || reply.length > STATUS_REPLY_MAX) return undefined;
+  if (!reply) return undefined;
+  if (reply.length > STATUS_REPLY_MAX) {
+    return COMPACT_FAILED_HEAD.test(reply) ? { outcome: "failed", detail: reply } : undefined;
+  }
   if (COMPACT_SKIPPED.test(reply)) {
     return { outcome: "skipped", detail: reply.replace(/^(?:compaction|compression) failed:\s*/iu, "") };
   }
@@ -205,7 +302,6 @@ export function summaryContext(input: {
 /** Whether a turn that just ended should be followed by a compaction. */
 export function shouldAutoCompact(input: {
   enabled: boolean;
-  threshold: number;
   context: ContextUsage | undefined;
   idle: boolean;
   /** Messages waiting to go, an open request, or a compaction already under way. */
@@ -215,34 +311,36 @@ export function shouldAutoCompact(input: {
 }): boolean {
   const { context } = input;
   if (!input.enabled || !input.idle || input.busy || input.justCompacted || !context?.window) return false;
-  return context.tokens / context.window >= input.threshold;
+  return context.tokens / context.window >= AUTO_COMPACT_AT;
 }
 
+/** The context before and after a compaction. `estimated`: the agent has not reported the new size yet. */
+export type CompactedTokens = { before: number; after: number; estimated?: boolean };
+
 /**
- * Tokens a native compaction freed: the context before its turn less the context its turn reported. The
- * compaction request is the nth message sent to the thread, so it ran as the thread's nth turn.
+ * What a native compaction did to the context: its size before the turn, and what the turn reported.
  */
-export function nativeTokensSaved(input: {
+export function nativeCompactedTokens(input: {
   requestId: string;
   messages: readonly ThreadMessageProjection[];
   turns: readonly ThreadTurnProjection[];
   usage: readonly ThreadUsageRecord[];
-}): number | undefined {
-  const sent = input.messages.filter((message) => message.role === "user" || message.role === "agent");
-  const position = sent.findIndex((message) => message.messageId === input.requestId);
-  const turn = position >= 0 ? sortedTurns(input.turns)[position] : undefined;
-  if (!turn) return undefined;
-  const startedAt = Date.parse(turn.startedAt);
+}): CompactedTokens | undefined {
+  const request = input.messages.find((message) => message.messageId === input.requestId);
+  const ran = request && compactionTurn(request, input.messages, input.turns);
+  if (!ran) return undefined;
+  const startedAt = Date.parse(ran.turn.startedAt);
+  const nextStartedAt = Date.parse(ran.next?.startedAt ?? "");
   let before: number | undefined;
   let after: number | undefined;
   for (const record of input.usage) {
     const tokens = record.usage.contextTokens;
     const at = record.recordedAt ? Date.parse(record.recordedAt) : Number.NaN;
-    if (tokens === undefined || Number.isNaN(at)) continue;
+    if (!tokens || Number.isNaN(at)) continue;
     if (at < startedAt) before = tokens;
-    else if (after === undefined) after = tokens;
+    else if (after === undefined && !(at >= nextStartedAt)) after = tokens;
   }
-  return before !== undefined && after !== undefined && before > after ? before - after : undefined;
+  return before !== undefined && after !== undefined && before > after ? { before, after } : undefined;
 }
 
 function sortedTurns(turns: readonly ThreadTurnProjection[]): ThreadTurnProjection[] {
@@ -250,15 +348,16 @@ function sortedTurns(turns: readonly ThreadTurnProjection[]): ThreadTurnProjecti
 }
 
 /**
- * Tokens the summary way freed: the old session's last context less what the fresh one starts from, or an
+ * What the summary way did to the context: the old session's last size, and what the fresh one starts from, or an
  * estimate of the summary's size (about four characters a token) before the fresh session reports.
  */
-export function summaryTokensSaved(input: {
+export function summaryCompactedTokens(input: {
   before: number | undefined;
   freshContext: number | undefined;
   summary: string | undefined;
-}): number | undefined {
+}): CompactedTokens | undefined {
   if (input.before === undefined) return undefined;
   const after = input.freshContext ?? (input.summary ? Math.ceil(input.summary.length / 4) : undefined);
-  return after !== undefined && input.before > after ? input.before - after : undefined;
+  if (after === undefined || input.before <= after) return undefined;
+  return { before: input.before, after, ...(input.freshContext === undefined ? { estimated: true } : {}) };
 }

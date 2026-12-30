@@ -1,5 +1,7 @@
 import {
   buddyTurns,
+  compactedChats,
+  type MobileProposal,
   messageGroups,
   type ProviderDiscovery,
   type RuntimeProjection,
@@ -222,10 +224,16 @@ export function agentAlerts(previous: RuntimeProjection | undefined, next: Runti
     const thread = next.threads.find((candidate) => candidate.threadId === request.threadId);
     if (thread) alerts.push(requestAlert(next, thread, request));
   }
+  const changed = next.threads.some(
+    (thread) => previous.threads.find((entry) => entry.threadId === thread.threadId)?.status !== thread.status,
+  );
+  // Compacting is housekeeping, often while the person is away, so its end is not news. An agent that failed is.
+  const compacted = changed ? compactedChats(next.messages) : undefined;
   for (const thread of next.threads) {
     const before = previous.threads.find((candidate) => candidate.threadId === thread.threadId);
     const alert = before ? statusAlert(next, before, thread) : undefined;
-    if (alert) alerts.push(alert);
+    if (!alert || (alert.kind === "finished" && compacted?.has(thread.threadId))) continue;
+    alerts.push(alert);
   }
   return [...alerts, ...followAlerts(previous, next)];
 }
@@ -248,6 +256,39 @@ function followAlerts(previous: RuntimeProjection, next: RuntimeProjection): Age
           }))
       : [],
   );
+}
+
+export function proposalAlertKey(proposalId: string): string {
+  return `proposal:${proposalId}`;
+}
+
+/**
+ * Commands and file changes agents newly ask for. A tap opens a chat in the worktree it is for, where the card is. The
+ * agent's own words are left out: its title can hold the command, which a notification could cut off or show to others.
+ */
+export function proposalAlerts(
+  previous: readonly MobileProposal[],
+  next: readonly MobileProposal[],
+  projection: RuntimeProjection,
+): AgentAlert[] {
+  const known = new Set(previous.map((proposal) => proposal.proposalId));
+  return next.flatMap((proposal) => {
+    if (proposal.source !== "agent" || proposal.state !== "pending" || known.has(proposal.proposalId)) return [];
+    const chats = projection.threads.filter((thread) => thread.worktreeId === proposal.worktreeId);
+    const thread = chats.findLast((chat) => chat.status === "working") ?? chats.at(-1);
+    if (!thread) return [];
+    return [
+      {
+        key: proposalAlertKey(proposal.proposalId),
+        kind: "approval" as const,
+        threadId: thread.threadId,
+        title: agentTitle(thread, projection.providers),
+        ...buddyPlace(projection, thread),
+        state: proposal.action.kind === "command" ? "Asks to run a command" : "Asks to change a file",
+        body: "Open ZLI to see it and answer.",
+      },
+    ];
+  });
 }
 
 /** Requests answered since the previous projection, on this phone or elsewhere, so their alerts can go. */

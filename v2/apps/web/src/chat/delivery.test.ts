@@ -6,6 +6,7 @@ import {
   type DeliveryOutcome,
   deliver,
   deliveryProblem,
+  forgetChangedDelivery,
   forgetDelivery,
   type RecipientDelivery,
   rebuildPendingCommands,
@@ -104,6 +105,17 @@ describe("deliver", () => {
     expect(calls.map((entry) => entry.key)).toEqual(["ada", "bo", "bo"]);
     expect(calls[2]?.commandId).toBe(calls[1]?.commandId);
     expect(calls[2]?.command.data).toBe("new");
+  });
+
+  it("repeats an unanswered message under its first id, and gives changed words a new one", async () => {
+    const { dispatch, calls } = service({ bo: Array(4).fill({ kind: "unknown", message: "Offline." }) });
+    await deliver("m", [to("bo")], dispatch);
+    forgetChangedDelivery("m", () => true);
+    await deliver("m", [to("bo")], dispatch);
+    forgetChangedDelivery("m", () => false);
+    await deliver("m", [to("bo")], dispatch);
+    expect(calls[1]?.commandId).toBe(calls[0]?.commandId);
+    expect(calls[2]?.commandId).not.toBe(calls[0]?.commandId);
   });
 
   it("starts over after the person discards the message", async () => {

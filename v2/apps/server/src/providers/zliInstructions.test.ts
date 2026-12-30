@@ -46,19 +46,19 @@ describe("AgentSettingsStore", () => {
     const store = new AgentSettingsStore(path);
     await store.load();
     expect(store.read()).toEqual({});
-    expect(await store.save({ claudeAutoCompactTokens: 200_000 })).toEqual({ claudeAutoCompactTokens: 200_000 });
+    expect(await store.save({ historyRetentionDays: 30 })).toEqual({ historyRetentionDays: 30 });
     const reopened = new AgentSettingsStore(path);
     await reopened.load();
-    expect(reopened.read()).toEqual({ claudeAutoCompactTokens: 200_000 });
+    expect(reopened.read()).toEqual({ historyRetentionDays: 30 });
   });
 
-  it("treats a broken file as defaults and refuses values Claude does not accept", async () => {
+  it("treats a broken file as defaults and refuses values it does not accept", async () => {
     const path = join(await tempDir(), "agent-settings.json");
     await writeFile(path, "{ not json", "utf8");
     const store = new AgentSettingsStore(path);
     await store.load();
     expect(store.read()).toEqual({});
-    await expect(store.save({ claudeAutoCompactTokens: 5_000 })).rejects.toThrow();
+    await expect(store.save({ historyRetentionDays: 5 } as never)).rejects.toThrow();
     expect(store.read()).toEqual({});
   });
 });
