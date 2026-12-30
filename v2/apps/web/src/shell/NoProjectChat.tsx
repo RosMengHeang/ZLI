@@ -2,6 +2,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef,
 import { createPortal } from "react-dom";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
 import { scrollMovesAnchor, useAnchoredPlacement } from "../ui/anchoredPopup.js";
+import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import "../chat/chat.css";
@@ -10,15 +11,15 @@ import "../chat/chat.css";
 export type ChatFolder = { path: string; name: string };
 
 /**
- * A new chat before there is any project. It looks and types like every other chat. The folder tab above the
- * message box opens the same kind of menu the chat's own tab does: any folder on this computer, or no folder
- * at all. Picking a folder opens the real chat there, with the
- * full message box and anything typed here already in it.
+ * A new chat before there is any project. It looks and types like every other chat. The buttons under the
+ * question, and the folder menu below the message box, open a folder, clone a repository, or start without
+ * a folder. Each opens the real chat with the full message box and anything typed here already in it.
  */
 export function NoProjectChat({
   agent,
   onPickFolder,
   onOpenChat,
+  onCloneProject,
   onScratchChat,
 }: {
   /** The agent the chat will start with, shown where the model picker sits in the chat itself. */
@@ -27,8 +28,10 @@ export function NoProjectChat({
   onPickFolder(): Promise<ChatFolder | undefined>;
   /** Adds the folder as a project and opens a draft chat there, carrying the typed text. False when it could not. */
   onOpenChat(folder: ChatFolder, typed: string): Promise<boolean>;
+  /** Asks for a repository to clone, then opens a draft chat there with the typed text. */
+  onCloneProject(typed: string): void;
   /** Absent outside the desktop app, where scratch chats are not available. */
-  onScratchChat?: (() => void) | undefined;
+  onScratchChat?: ((typed: string) => void) | undefined;
 }) {
   const [draft, setDraft] = useState("");
   const [folder, setFolder] = useState<ChatFolder>();
@@ -75,6 +78,7 @@ export function NoProjectChat({
       <div className="chat-log" role="log" aria-label="Agent conversation">
         <div className="chat-column">
           <div className="chat-start no-project-start">
+            {agent ? <ProviderMark provider={agent.provider} size={28} /> : null}
             <h2 className="chat-start-title">What should we work on?</h2>
             <p className="no-project-hint">
               {folder ? (
@@ -82,59 +86,79 @@ export function NoProjectChat({
                   Opening a chat in <span className="no-project-hint-folder">{folder.name}</span>.
                 </>
               ) : (
-                "Pick a folder for the agent, then say what you need."
+                "Pick where the agent should work."
               )}
             </p>
+            <div className="no-project-actions">
+              <Button variant="primary" icon="folderOpen" disabled={starting} onClick={() => void browse()}>
+                Open a folder
+              </Button>
+              <Button icon="download" disabled={starting} onClick={() => onCloneProject(draft)}>
+                Clone a repository
+              </Button>
+              {onScratchChat ? (
+                <Button icon="scratch" disabled={starting} onClick={() => onScratchChat(draft)}>
+                  Chat without a folder
+                </Button>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>
       <div className="chat-dock">
         <div className="chat-column">
-          <div className="composer-workspace">
-            <FolderTab
-              folder={folder}
-              open={menuOpen}
-              onOpen={setMenuOpen}
-              onBrowse={() => void browse()}
-              onScratch={onScratchChat}
-            />
-          </div>
-          <form className="composer no-project-composer" aria-label="New chat" onSubmit={send}>
-            <textarea
-              ref={textareaRef}
-              value={draft}
-              rows={2}
-              aria-label="Message the agent"
-              placeholder={folder ? `Ask ${agent?.name ?? "the agent"} anything in ${folder.name}` : "Ask anything"}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  send();
-                }
-              }}
-            />
-            <div className="composer-footer">
-              <span className="composer-spacer" />
-              {agent ? (
-                <span className="no-project-agent" data-tooltip="Pick a folder to choose the agent and model">
-                  <ProviderMark provider={agent.provider} size={14} />
-                  {agent.name}
-                </span>
-              ) : null}
-              <span className="send-split">
-                <button
-                  className="send-button"
-                  type="submit"
-                  aria-label={folder ? "Open the chat" : "Choose a folder"}
-                  data-tooltip={folder ? "Open the chat" : "Choose a folder first"}
-                  disabled={starting || (!folder && !draft.trim())}
-                >
-                  {starting ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowUp" size={15} />}
-                </button>
-              </span>
+          <div className="composer-shell has-workspace">
+            <div className="composer-well">
+              <form className="composer no-project-composer" aria-label="New chat" onSubmit={send}>
+                <textarea
+                  ref={textareaRef}
+                  value={draft}
+                  rows={2}
+                  aria-label="Message the agent"
+                  placeholder={folder ? `Ask ${agent?.name ?? "the agent"} anything in ${folder.name}` : "Ask anything"}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      send();
+                    }
+                  }}
+                />
+                <div className="composer-footer">
+                  <span className="composer-spacer" />
+                  {agent ? (
+                    <span className="no-project-agent" data-tooltip="Pick a folder to choose the agent and model">
+                      <ProviderMark provider={agent.provider} size={14} />
+                      {agent.name}
+                    </span>
+                  ) : null}
+                  <span className="send-split">
+                    <button
+                      className="send-button"
+                      type="submit"
+                      aria-label={folder ? "Open the chat" : "Choose a folder"}
+                      data-tooltip={folder ? "Open the chat" : "Choose a folder first"}
+                      disabled={starting || (!folder && !draft.trim())}
+                    >
+                      {starting ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowUp" size={15} />}
+                    </button>
+                  </span>
+                </div>
+              </form>
+              <div className="composer-below">
+                <div className="composer-workspace">
+                  <FolderTab
+                    folder={folder}
+                    open={menuOpen}
+                    onOpen={setMenuOpen}
+                    onBrowse={() => void browse()}
+                    onClone={() => onCloneProject(draft)}
+                    onScratch={onScratchChat ? () => onScratchChat(draft) : undefined}
+                  />
+                </div>
+              </div>
             </div>
-          </form>
+          </div>
         </div>
       </div>
     </div>
@@ -147,12 +171,14 @@ function FolderTab({
   open,
   onOpen,
   onBrowse,
+  onClone,
   onScratch,
 }: {
   folder: ChatFolder | undefined;
   open: boolean;
   onOpen(open: boolean): void;
   onBrowse(): void;
+  onClone(): void;
   onScratch?: (() => void) | undefined;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -213,7 +239,7 @@ function FolderTab({
         onClick={() => onOpen(!open)}
       >
         <Icon name={folder ? "folder" : "folderPlus"} size={14} />
-        <span className="composer-workspace-label">{folder ? folder.name : "Choose a project"}</span>
+        <span className="composer-workspace-label">{folder ? folder.name : "Choose a folder"}</span>
         <Icon name="chevronDown" size={11} className="picker-chevron" />
       </button>
       {open
@@ -239,6 +265,22 @@ function FolderTab({
                       <Icon name="plus" size={14} />
                     </span>
                     <span className="picker-option-label">Open a folder…</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={false}
+                    className="picker-option"
+                    onClick={() => {
+                      onOpen(false);
+                      onClone();
+                    }}
+                  >
+                    <span className="picker-option-icon" aria-hidden="true">
+                      <Icon name="download" size={14} />
+                    </span>
+                    <span className="picker-option-label">Clone a repository…</span>
                   </button>
                   {onScratch ? (
                     <button

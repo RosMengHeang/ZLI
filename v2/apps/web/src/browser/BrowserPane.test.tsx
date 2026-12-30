@@ -233,6 +233,25 @@ describe("BrowserPane", () => {
     expect(fake.calls).toEqual(["hide"]);
   });
 
+  it("hides the native view while a video fills the screen", async () => {
+    const fake = createBridge(baseTab);
+    await renderPane(fake.bridge, false);
+    let filling: Element | null = document.body;
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => filling });
+    try {
+      fake.calls.length = 0;
+      await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
+      expect(fake.calls).toEqual(["hide"]);
+
+      fake.calls.length = 0;
+      filling = null;
+      await act(async () => document.dispatchEvent(new Event("fullscreenchange")));
+      expect(fake.calls).toEqual(["bounds", "activate"]);
+    } finally {
+      Reflect.deleteProperty(document, "fullscreenElement");
+    }
+  });
+
   it("shows the tab it showed last at once when the panel opens again", async () => {
     const fake = createBridge(baseTab);
     const container = document.createElement("div");

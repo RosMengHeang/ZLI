@@ -1116,10 +1116,12 @@ describe("MobileGateway", () => {
         release = resolve;
       });
       let adding = false;
+      let added = false;
       vi.spyOn(store, "addDevice").mockImplementation(async (device) => {
         adding = true;
         await held;
-        return add(device);
+        await add(device);
+        added = true;
       });
       const controller = new AbortController();
       const attempt = failure(pairOverRelay({ signal: controller.signal }));
@@ -1128,10 +1130,10 @@ describe("MobileGateway", () => {
       await until(() => adding);
       controller.abort();
       expect(await attempt).toBe("network");
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Time for the desktop to hear that the phone left, which nothing here can see.
+      await new Promise((resolve) => setTimeout(resolve, 200));
       release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(store.devices()).toEqual([]);
+      await until(() => added && store.devices().length === 0);
     });
 
     it("says it is still waiting every 20 seconds, and stops once allowed or closed", async () => {

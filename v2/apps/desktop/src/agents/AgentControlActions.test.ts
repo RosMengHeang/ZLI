@@ -1244,6 +1244,18 @@ describe("sub-agents", () => {
     },
   );
 
+  it("leaves buddies' own chats out of the list, except the caller's", async () => {
+    const h = starting();
+    h.update({
+      ...h.state(),
+      threads: h.state().threads.map((t) => (t.threadId === ME ? { ...t, unattended: true, buddyChat: "pip" } : t)),
+    } as unknown as RuntimeProjection);
+    const ids = async (input: object) =>
+      ((await h.dispatch("agentlist", input)) as { agents: Array<{ id: string }> }).agents.map((agent) => agent.id);
+    expect(await ids({ cwd: "/work/app-worktrees/ui", callerProof: proof(FEATURE, PEER) })).toEqual([PEER, TERMINAL]);
+    expect(await ids({ cwd: "/work/app", callerProof: proof(MAIN, ME) })).toContain(ME);
+  });
+
   it("messages no buddy that may do more than the caller", async () => {
     const h = starting();
     const modes = (caller: string) =>

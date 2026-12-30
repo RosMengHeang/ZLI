@@ -15,6 +15,7 @@ import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import type { SessionMode } from "../sessions/sessions.js";
 import { usePopupOver } from "../ui/anchoredPopup.js";
 import { Button, cx, IconButton } from "../ui/Button.js";
+import { useFullscreen } from "../ui/fullscreen.js";
 import { Icon } from "../ui/Icon.js";
 import { useUnderModal } from "../ui/openModals.js";
 import { EmptyState } from "../ui/Pane.js";
@@ -107,6 +108,7 @@ export function BrowserPane({
   const popupOver = usePopupOver(surfaceRef);
   // Modals opened from inside the chat are not known to the shell.
   const underModal = useUnderModal(surfaceRef);
+  const fullscreen = useFullscreen();
   const obscuredByApp = obscuredByDialog || popupOver || underModal;
   const urlInputRef = useRef<HTMLInputElement>(null);
   /** The person changed the address and has not opened it yet. */
@@ -144,7 +146,7 @@ export function BrowserPane({
   // The native view draws over the DOM, so it is hidden while the send menu or dialog is open.
   /** The app covers the page and its still picture is in place, so the native page can step aside. */
   const [appCovered, setAppCovered] = useState(false);
-  const obscured = appCovered || sendingDesign || covered || sitesOpen;
+  const obscured = appCovered || fullscreen || sendingDesign || covered || sitesOpen;
   const worktreeId = worktree?.worktreeId;
   const showUrl = useCallback((value: string) => {
     urlEditedRef.current = false;

@@ -1,6 +1,7 @@
 import { buddyPageOf, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
   type Account,
+  buddyChatRule,
   buddyWorkRule,
   isBuddyHome,
   isWorktreeSetupBlocking,
@@ -341,6 +342,8 @@ function WorkspaceApp() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [worktreeDialogProject, setWorktreeDialogProject] = useState<ProjectProjection>();
   const [cloneOpen, setCloneOpen] = useState(false);
+  // Text typed on the first screen before cloning, for the chat that opens in the clone.
+  const cloneTyped = useRef<string>(undefined);
   const [newAgentProject, setNewAgentProject] = useState<ProjectProjection | "default">();
   const [issuesProject, setIssuesProject] = useState<ProjectProjection | "default">();
   // A chat that asked for an issue to attach, set while the picker is open for it.
@@ -542,9 +545,9 @@ function WorkspaceApp() {
   // Side questions belong to the chat that asked them, so they are neither tiles nor sidebar rows.
   const sideChatIds = useSideChatIds();
   // A buddy's chat with the person lives on the buddy's page, not in the project lists.
-  const buddyChatIds = useMemo(
-    () => new Set((projection?.buddies ?? []).flatMap((buddy) => (buddy.chatThreadId ? [buddy.chatThreadId] : []))),
-    [projection?.buddies],
+  const isBuddyChat = useMemo(
+    () => buddyChatRule({ buddies: projection?.buddies, tasks: projection?.tasks }),
+    [projection?.buddies, projection?.tasks],
   );
   const sessions = useMemo(
     () =>
@@ -554,10 +557,10 @@ function WorkspaceApp() {
               !sideChatIds.has(session.sessionId) &&
               // A side chat the person opened on their phone.
               !session.thread?.forkOf &&
-              !(session.thread && buddyChatIds.has(session.thread.threadId)),
+              !(session.thread && isBuddyChat(session.thread)),
           )
         : [],
-    [projection, workbench.pending, workbench.chats, sideChatIds, buddyChatIds],
+    [projection, workbench.pending, workbench.chats, sideChatIds, isBuddyChat],
   );
   /** Asks one tile to open its New chat menu, so the person picks blank or recent context each time. */
   const readyWorktreeIds = useMemo(() => {
@@ -601,7 +604,7 @@ function WorkspaceApp() {
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
   const listed = useMemo(() => {
     const parents = sessionParents(sessions);
-    const isBuddyWork = buddyWorkRule(projection?.buddies);
+    const isBuddyWork = buddyWorkRule({ buddies: projection?.buddies, tasks: projection?.tasks });
     return sessions.filter(
       (session) =>
         session.sessionId === workbench.activeSessionId ||
@@ -611,7 +614,7 @@ function WorkspaceApp() {
           (session.mode === "chat" && parents.has(session.sessionId))
         ),
     );
-  }, [sessions, workbench.activeSessionId, projection?.buddies]);
+  }, [sessions, workbench.activeSessionId, projection?.buddies, projection?.tasks]);
   const tiles = useMemo(() => {
     const closed = new Set(workbench.closed);
     return listed.filter((session) => !closed.has(session.sessionId));
@@ -1602,7 +1605,7 @@ function WorkspaceApp() {
     [bridge, scratchProjectId],
   );
   /** A chat outside any project, in a folder of its own that ZLI keeps for quick questions. */
-  const startScratchChat = async () => {
+  const startScratchChat = async (typed?: string) => {
     setPaletteOpen(false);
     if (!bridge?.scratch) {
       showError("The desktop bridge is unavailable. Start ZLI from Electron.");
@@ -1648,6 +1651,7 @@ function WorkspaceApp() {
         ...(accountId ? { accountId } : {}),
         createdAt: new Date().toISOString(),
       };
+      if (typed) seedComposerDraft(launch.sessionId, typed);
       updateWorkbench((state) => ({
         ...state,
         pending: [...state.pending, launch],
@@ -4062,6 +4066,10 @@ function WorkspaceApp() {
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
               onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
               onMoveToMachine={moveApi ? askMove : undefined}
+              onMuteChat={(threadId, muted) => void send({ type: "buddies.watch.mute", threadId, muted })}
+              onManageChat={(threadId, given) =>
+                void send({ type: given ? "buddies.manage.set" : "buddies.manage.remove", threadId })
+              }
               onSelectWorktree={(worktree) => {
                 machineFrames.back();
                 setNotice(undefined);
@@ -4191,7 +4199,11 @@ function WorkspaceApp() {
                         agent={firstChatAgent}
                         onPickFolder={pickChatFolder}
                         onOpenChat={openFirstChat}
-                        onScratchChat={bridge.scratch ? () => void startScratchChat() : undefined}
+                        onCloneProject={(typed) => {
+                          cloneTyped.current = typed;
+                          setCloneOpen(true);
+                        }}
+                        onScratchChat={bridge.scratch ? (typed) => void startScratchChat(typed) : undefined}
                       />
                     ) : visibleTiles.length === 0 ? (
                       <GridEmptyState
@@ -4693,9 +4705,18 @@ function WorkspaceApp() {
               {cloneOpen ? (
                 <CloneDialog
                   nearProject={(contextProject ?? projection?.projects[0])?.path}
-                  onClose={() => setCloneOpen(false)}
+                  onClose={() => {
+                    cloneTyped.current = undefined;
+                    setCloneOpen(false);
+                  }}
                   onCloned={async (path) => {
                     setCloneOpen(false);
+                    const typed = cloneTyped.current;
+                    cloneTyped.current = undefined;
+                    if (typed) {
+                      await openFirstChat({ path, name: path.split(/[\\/]/u).at(-1) ?? path }, typed);
+                      return;
+                    }
                     const added = await registerProjectPath(path);
                     if ("error" in added) {
                       if (!added.late) showError(added.error);

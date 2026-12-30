@@ -1,12 +1,21 @@
-import { conversationRequests, jobGroup, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
+import {
+  conversationRequests,
+  jobCard,
+  jobGroup,
+  liveReportItems,
+  messageGroups,
+  runningMessage,
+  waitingMessages,
+} from "@zli-v2/client-runtime";
 import {
   type BuddyLook,
+  type BuddyMessage,
   type BuddyProjection,
   buddyQueueId,
   firstSentence,
+  inOwnChat,
   isActiveTask,
   isAppDraft,
-  isGroupSumUp,
   openQuestion,
   type RuntimeProjection,
   type TaskProjection,
@@ -30,6 +39,7 @@ import { Markdown } from "../chat/Markdown.js";
 import { useDockHeight } from "../chat/useDockHeight.js";
 import { getBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { requestSettings } from "../settings/openSettings.js";
 import { type AvatarMood, BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { type Buddy, buddyHex } from "../teammates/buddies.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
@@ -37,9 +47,12 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Icon, type IconName } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { BuddyRequests } from "./BuddyRequests.js";
+import { ChatRequests } from "./ChatRequests.js";
 import { LiveReply } from "./LiveReply.js";
+import { ReportCard } from "./ReportCard.js";
 import { friendlySteps } from "./stepLabel.js";
 import { FOCUS_PRESETS, focusSaved, triggerLabel } from "./team.js";
+import { WatchOffer } from "./WatchSettings.js";
 import "./buddyChat.css";
 
 type Run = (command: Record<string, unknown>) => Promise<boolean>;
@@ -51,7 +64,7 @@ export type ChatItem =
   /** sending: your message on its way, shown before the runtime has it, or one that did not get there. */
   | { kind: "you"; key: string; at: string; text: string; sending?: "sending" | "failed" | undefined }
   /** resend: the person's message the buddy could not answer, offered to send again. */
-  | { kind: "say"; key: string; at: string; text: string; resend?: string | undefined }
+  | { kind: "say"; key: string; at: string; text: string; resend?: string | undefined; signIn?: true | undefined }
   /** A message between this buddy and a teammate: one it got, an answer brought back, or one it sent. */
   | {
       kind: "teammate";
@@ -76,6 +89,8 @@ export type ChatItem =
     }
   | { kind: "reply"; key: string; at: string; task: TaskProjection }
   | { kind: "live"; key: string; at: string; task: TaskProjection }
+  /** What the person's chats did, from the Primary's watch over them. */
+  | { kind: "report"; key: string; at: string; message: BuddyMessage }
   | { kind: "thinking"; key: string; at: string };
 
 function who(state: RuntimeProjection, buddyId: string): Who | undefined {
@@ -97,10 +112,8 @@ function closingLine(task: TaskProjection): string | undefined {
 export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection): ChatItem[] {
   const items: ChatItem[] = [];
   const tasks = state.tasks ?? [];
-  const groupOf = messageGroups(state);
-  // The lead's sum-up request is ZLI's, not the person's; only its answer shows.
   const messages = (state.buddyMessages ?? []).filter(
-    (message) => message.buddyId === buddy.buddyId && !isGroupSumUp(message) && !groupOf(message),
+    (message) => message.buddyId === buddy.buddyId && inOwnChat(message),
   );
   let lastAsked: string | undefined;
   for (const message of messages) {
@@ -129,12 +142,19 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
       items.push({ kind: "you", key: message.messageId, at: message.at, text: message.text });
       continue;
     }
+    if (message.report) {
+      // Everything in it is asked above the message box right now.
+      if (liveReportItems(state, message.report.items).length === 0) continue;
+      items.push({ kind: "report", key: message.messageId, at: message.at, message });
+      continue;
+    }
     items.push({
       kind: "say",
       key: message.messageId,
       at: message.at,
       text: message.text,
       ...(message.unanswered && lastAsked ? { resend: lastAsked } : {}),
+      ...(message.signIn ? { signIn: true as const } : {}),
     });
   }
   for (const routine of state.routines ?? [])
@@ -148,16 +168,17 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
       });
   for (const task of tasks) {
     if (task.buddyId !== buddy.buddyId) continue;
-    // A job started in a group is followed, answered and looked at there. Here is only where it went.
+    // A job started in a group is followed, answered and looked at there. Here is only that one waits.
     const group = state.buddyGroups?.find((entry) => entry.groupId === jobGroup(state, task));
     if (group) {
       const waits = task.status === "needs_you" || (task.status === "ready" && !task.quiet);
+      if (!waits) continue;
       items.push({
         kind: "event",
         key: `${task.taskId}-start`,
         at: task.createdAt,
         icon: "zap",
-        text: `${waits ? "Waiting for you" : "Job"} in ${group.name}: ${firstSentence(task.goal, 100)}`,
+        text: `Waiting for you in ${group.name}: ${firstSentence(task.goal, 100)}`,
       });
       continue;
     }
@@ -199,7 +220,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
         key: `${task.taskId}-start`,
         at: task.createdAt,
         icon: "zap",
-        text: `Started a job${project ? ` in ${project.name}` : ""}: ${firstSentence(task.goal, 100)}`,
+        text: `${task.status === "queued" ? "Waiting to start" : "Started"} a job${project ? ` in ${project.name}` : ""}: ${firstSentence(task.goal, 100)}`,
         threadId: task.threadId,
       });
     } else {
@@ -284,7 +305,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
   }
   // Your message is waiting on its answer.
   // Lines the buddy sent while working do not answer it, and teammate messages do not affect your turn.
-  const last = messages.findLast((message) => !message.from && !message.to);
+  const last = messages.findLast((message) => !message.from && !message.to && !message.report);
   const asked = ownWaiting(buddy, state).at(-1);
   if (asked && last) items.push({ kind: "thinking", key: `${asked.messageId}-thinking`, at: last.at });
   // Stable by time, so entries recorded at the same moment keep the order they were added in.
@@ -296,10 +317,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
 
 /** The person's messages in the buddy's own chat that it still has to answer. */
 function ownWaiting(buddy: BuddyProjection, state: RuntimeProjection) {
-  const groupOf = messageGroups(state);
-  return waitingMessages(state, buddy).filter(
-    (message) => !message.from && !isGroupSumUp(message) && !groupOf(message),
-  );
+  return waitingMessages(state, buddy).filter((message) => !message.from && inOwnChat(message));
 }
 
 function clock(iso: string): string {
@@ -455,6 +473,11 @@ export function BuddyChat({
   // A note that the buddy could not answer offers the person's message again, as a new message.
   const resend = (text: string) => void deliver(makeCommandId(), text);
   const asking = asksFocus(buddy, projection);
+  const watch = projection.buddySettings?.watch;
+  const offering =
+    buddy.role === "primary" && !watch?.on && !watch?.offered && !asking && ownWaiting(buddy, projection).length === 0;
+  // Reports come in at any time, so they do not make the note before them an old one.
+  const newest = items.findLastIndex((item) => item.kind !== "report");
   return (
     <div className="buddy-chat" ref={view}>
       <div
@@ -492,16 +515,22 @@ export function BuddyChat({
                 onRetry={(messageId, text) => void deliver(messageId, text)}
                 buddy={buddy}
                 projection={projection}
+                run={run}
                 onOpenThread={onOpenThread}
                 renderReply={renderReply}
                 // Only the newest note offers to send again: an older one was already followed by something.
-                {...(index === items.length - 1 ? { onResend: resend } : {})}
+                {...(index === newest ? { onResend: resend } : {})}
               />
             </div>
           ))}
           {asking ? (
             <div className="buddy-chat-entry is-answers">
               <FocusAnswers buddy={buddy} run={run} />
+            </div>
+          ) : null}
+          {offering ? (
+            <div className="buddy-chat-entry is-say">
+              <WatchOffer run={run} />
             </div>
           ) : null}
           <BuddyRequests projection={projection} requests={requests} run={run} />
@@ -514,6 +543,9 @@ export function BuddyChat({
             Jump to latest
           </Button>
         ) : null}
+        {buddy.role === "primary" ? (
+          <ChatRequests primary={buddy} projection={projection} run={run} onOpenChat={onOpenThread} />
+        ) : null}
         <Composer key={buddy.buddyId} buddy={buddy} projection={projection} run={run} deliver={deliver} />
       </div>
     </div>
@@ -524,10 +556,14 @@ const TEAMMATE_WAY = { asked: "asked", replied: "replied", sent: "To" } as const
 
 /** The buddy's newest words ask what it should focus on, and the person has not answered yet. */
 export function asksFocus(buddy: BuddyProjection, state: RuntimeProjection): boolean {
-  const groupOf = messageGroups(state);
   const last = (state.buddyMessages ?? []).findLast(
     (message) =>
-      message.buddyId === buddy.buddyId && !message.progress && !message.from && !message.to && !groupOf(message),
+      message.buddyId === buddy.buddyId &&
+      !message.progress &&
+      !message.from &&
+      !message.to &&
+      !message.report &&
+      inOwnChat(message),
   );
   return last?.role === "buddy" && last.asks === "focus";
 }
@@ -642,6 +678,7 @@ function ChatEntry({
   item,
   buddy,
   projection,
+  run,
   onOpenThread,
   renderReply,
   onResend,
@@ -654,6 +691,7 @@ function ChatEntry({
   onRetry?: (messageId: string, text: string) => void;
   buddy: BuddyProjection;
   projection: RuntimeProjection;
+  run: Run;
   onOpenThread(threadId: string): void;
   renderReply(task: TaskProjection): ReactNode;
   onResend?: (text: string) => void;
@@ -678,6 +716,11 @@ function ChatEntry({
           </div>
           {item.resend && onResend ? (
             <div className="buddy-chat-resend">
+              {item.signIn ? (
+                <Button size="sm" variant="primary" onClick={() => requestSettings("agents")}>
+                  Sign in
+                </Button>
+              ) : null}
               <Button size="sm" icon="reload" onClick={() => onResend(item.resend as string)}>
                 Send again
               </Button>
@@ -705,6 +748,8 @@ function ChatEntry({
           ) : null}
         </div>
       );
+    case "report":
+      return <ReportCard message={item.message} projection={projection} run={run} onOpenChat={onOpenThread} />;
     case "live":
       return <LiveRow task={item.task} buddy={buddy} projection={projection} onOpenThread={onOpenThread} />;
     case "reply":
@@ -733,6 +778,7 @@ function LiveRow({
 }) {
   const steps = recentSteps(projection, task.threadId, 12);
   const preparing = task.status === "preparing";
+  const card = jobCard(task, new Date());
   return (
     <div
       className="buddy-chat-live"
@@ -744,17 +790,21 @@ function LiveRow({
           look={lookOf(buddy)}
           image={buddy.image}
           size={18}
-          mood="working"
+          mood={card.state === "waiting" ? "idle" : "working"}
           name={buddy.name}
         />
-        <span>{preparing ? "Setting up its worktree…" : "Working…"}</span>
+        <span>
+          {preparing ? "Setting up its worktree" : card.label}
+          {card.detail ? ` · ${card.detail}` : preparing || card.state === "working" ? "…" : ""}
+        </span>
         {task.threadId ? (
           <button type="button" className="buddy-chat-open" onClick={() => onOpenThread(task.threadId as string)}>
             Watch
           </button>
         ) : null}
       </div>
-      {steps.length > 0 ? <StepTicker steps={steps} /> : null}
+      <p className="buddy-chat-live-goal">{firstSentence(task.goal, 100)}</p>
+      {steps.length > 0 && card.state === "working" ? <StepTicker steps={steps} /> : null}
     </div>
   );
 }

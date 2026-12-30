@@ -201,7 +201,7 @@ export function WorkspaceBar({
           onOpen={(next) => setOpen(next ? "branch" : undefined)}
           onPick={move}
         />
-      ) : (
+      ) : !started ? null : (
         <span className="composer-workspace-item is-local" data-tooltip="Local folder">
           <Icon name="monitor" size={14} />
           <span className="composer-workspace-prefix">Local</span>
@@ -332,9 +332,11 @@ function BranchButton({
   return (
     <PlaceButton
       className="is-branch"
-      icon={local ? "monitor" : "folderTree"}
+      // Before the first message the Worktree switch beside this already says where the chat works.
+      icon={!local ? "folderTree" : started ? "monitor" : "branch"}
       prefix={local ? "Local" : "Worktree"}
-      branchIcon
+      showPrefix={started || !local}
+      branchIcon={started || !local}
       label={worktree.branch}
       title={worktree.path}
       menuLabel={
@@ -358,6 +360,7 @@ export function PlaceButton({
   className,
   icon,
   prefix,
+  showPrefix = true,
   branchIcon = false,
   label,
   title,
@@ -372,9 +375,11 @@ export function PlaceButton({
   onPick,
 }: {
   className: string;
-  icon: "folder" | "monitor" | "folderTree";
+  icon: "folder" | "monitor" | "folderTree" | "branch";
   /** "Local" or "Worktree", shown before the branch. */
   prefix?: string;
+  /** Off, the prefix is only in the button's accessible name. */
+  showPrefix?: boolean;
   branchIcon?: boolean;
   label: string;
   title: string;
@@ -487,7 +492,7 @@ export function PlaceButton({
   const content = (
     <>
       <Icon name={icon} size={14} />
-      {prefix ? <span className="composer-workspace-prefix">{prefix}</span> : null}
+      {prefix && showPrefix ? <span className="composer-workspace-prefix">{prefix}</span> : null}
       {branchIcon ? <Icon name="branch" size={14} /> : null}
       <span className="composer-workspace-label">{label}</span>
     </>

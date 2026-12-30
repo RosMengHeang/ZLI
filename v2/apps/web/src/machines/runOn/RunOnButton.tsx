@@ -12,7 +12,10 @@ import { machineStatus } from "../machineStatus.js";
 import { useMachineView } from "../useMachineView.js";
 import { RunOnDialog } from "./RunOnDialog.js";
 
-/** Where a new chat runs: this computer, or a machine the person added. Picking one opens what goes there. */
+/**
+ * Where a new chat runs: this computer, or a machine the person added. Picking one opens what goes there.
+ * With no machine added there is nothing to pick, so nothing shows; Settings, Machines adds the first one.
+ */
 export function RunOnButton({
   text,
   folder,
@@ -39,6 +42,7 @@ export function RunOnButton({
   // A machine's own page sends nothing on, and an older desktop app cannot.
   if (!machine?.frames || !move || isRemoteMachine(bridge)) return null;
   const others = view?.machines.filter((entry) => entry.kind !== "local") ?? [];
+  if (others.length === 0) return null;
   const pick = (entry: MachineSummary) => {
     setOpen(false);
     setTo(entry.machineId);
@@ -71,7 +75,7 @@ export function RunOnButton({
       options: [
         {
           key: "add-machine",
-          label: others.length === 0 ? "Add a sandbox or computer" : "Add a machine",
+          label: "Add a machine",
           detail: "Opens Settings, Machines",
           icon: <Icon name="plus" size={14} />,
           run: () => {
@@ -87,7 +91,7 @@ export function RunOnButton({
       <PlaceButton
         className="is-machine"
         icon="monitor"
-        label="This computer"
+        label="Local"
         title="Runs on this computer"
         menuLabel="Pick where this chat runs"
         open={open}

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useLinkSnapshot, useMachine } from "../LinkContext.js";
+import { manageAction } from "../lib/board.js";
 import { chatName } from "../lib/chatName.js";
 import { chatStatusLine } from "../lib/chatStatus.js";
 import { compactView } from "../lib/compact.js";
@@ -142,6 +143,11 @@ function ChatScreen({ threadId: openedId, messageId }: { threadId: string; messa
   const queued = queuedMessages(projection, threadId);
   const online = snapshot.state.kind === "online";
   const ended = thread.status === "stopped" || thread.status === "failed";
+  const manage = machine ? undefined : manageAction(projection, thread);
+  const moveChat = async (command: { type: string } & Record<string, unknown>) => {
+    const outcome = await sendCommand(link, command, "That did not reach the desktop.");
+    setError(outcome.ok ? undefined : outcome.error);
+  };
   const working = thread.status === "working";
   const otherPulls = chatPulls.filter(({ url }) => url !== pullRequest?.url);
   const pullCount = (pullRequest ? 1 : 0) + otherPulls.length;
@@ -286,6 +292,16 @@ function ChatScreen({ threadId: openedId, messageId }: { threadId: string; messa
               icon: "message" as const,
               description: hasSide ? "Return to the side chat" : "Ask an aside without interrupting",
               onPress: () => askAside(),
+            },
+          ]
+        : []),
+      ...(manage && online
+        ? [
+            {
+              label: manage.label,
+              icon: "users" as const,
+              description: manage.description,
+              onPress: () => void moveChat(manage.command),
             },
           ]
         : []),

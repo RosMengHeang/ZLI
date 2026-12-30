@@ -228,7 +228,27 @@ export function agentAlerts(previous: RuntimeProjection | undefined, next: Runti
     const alert = before ? statusAlert(next, before, thread) : undefined;
     if (alert) alerts.push(alert);
   }
-  return alerts;
+  return [...alerts, ...followAlerts(previous, next)];
+}
+
+/** Reports are quiet, since the chats raise their own alerts. Only what the person asked to be told about rings. */
+function followAlerts(previous: RuntimeProjection, next: RuntimeProjection): AgentAlert[] {
+  const known = new Set((previous.buddyMessages ?? []).map((message) => message.messageId));
+  return (next.buddyMessages ?? []).flatMap((message) =>
+    message.report && !known.has(message.messageId)
+      ? message.report.items
+          .filter((item) => item.kind === "follow")
+          .map((item) => ({
+            key: `follow:${item.itemId}`,
+            kind: "finished" as const,
+            threadId: item.threadId,
+            page: conversationPage(message.buddyId, undefined),
+            title: next.buddies?.find((buddy) => buddy.buddyId === message.buddyId)?.name ?? "Buddy",
+            state: "Finished",
+            body: oneLine(`${item.title} ${item.text}`),
+          }))
+      : [],
+  );
 }
 
 export function proposalAlertKey(proposalId: string): string {

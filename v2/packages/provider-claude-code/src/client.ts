@@ -114,6 +114,8 @@ export type ClaudeCodeClientOptions = {
   approveTool?: (name: string, mode: ClaudePermissionMode) => boolean;
   /** Nobody answers prompts as they come: see claudeSessionArgs. */
   unattended?: boolean;
+  /** No tools, no MCP servers and no settings files: see claudeSessionArgs. */
+  judging?: boolean;
   model?: string;
   /** Conversation id from an earlier process. The CLI continues it instead of starting a new one. */
   resumeSessionId?: string;
@@ -896,6 +898,7 @@ function spawnClaudePeer(options: ClaudeCodeClientOptions, command: string, sess
   const args = claudeSessionArgs({
     ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
     ...(options.unattended ? { unattended: true } : {}),
+    ...(options.judging ? { judging: true } : {}),
     ...(options.model?.trim() ? { model: options.model.trim() } : {}),
     ...(options.forkSessionId?.trim()
       ? { forkSessionId: options.forkSessionId.trim(), sessionId }
