@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import type { BuddyGroup, BuddyMessage, BuddyProjection, GoalProjection, RuntimeProjection } from "@zli-v2/contracts";
+import type {
+  BuddyGroup,
+  BuddyMessage,
+  BuddyProjection,
+  GoalProjection,
+  RuntimeProjection,
+  TaskProjection,
+} from "@zli-v2/contracts";
 import { act } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -121,18 +128,23 @@ describe("Groups", () => {
     expect(onSelect).toHaveBeenLastCalledWith(groupPageId(create?.group.groupId ?? ""));
   });
 
-  it("pictures a group in one square: up to four faces, then three and how many more", async () => {
+  it("pictures a group as its members standing together: up to five, the lead in front, then how many more", async () => {
     const crew = ["b1", "b2", "b3", "b4", "b5", "b6"].map((id, order) => buddy(id, `Buddy ${id}`, order));
     const sizes = [0, 1, 2, 3, 4, 5, 6];
     const buddyGroups = sizes.map((count) => ({
       ...checkout,
       groupId: `g${count}`,
+      leadId: "b1",
       buddyIds: crew.slice(0, count).map((member) => member.buddyId),
     }));
     await render(projection({ buddies: crew, buddyGroups }));
     const marks = [...document.querySelectorAll<HTMLElement>(".buddy-list-row .group-mark:not(.is-new)")];
-    expect(marks.map((mark) => mark.querySelectorAll(".buddy-avatar").length)).toEqual([0, 1, 2, 3, 4, 3, 3]);
-    expect(marks.map((mark) => mark.textContent)).toEqual(["", "", "", "", "", "+2", "+3"]);
+    expect(marks.map((mark) => mark.querySelectorAll(".buddy-avatar").length)).toEqual([0, 1, 2, 3, 4, 5, 5]);
+    expect(marks.map((mark) => mark.textContent)).toEqual(["", "", "", "", "", "", "+1"]);
+    // Drawn back to front, so the last one covers the others: that is the lead.
+    expect(
+      marks.slice(1).map((mark) => [...mark.querySelectorAll<HTMLElement>(".group-mark-face")].at(-1)?.dataset.buddy),
+    ).toEqual(Array(6).fill("b1"));
     // The square is the same whoever is in it, so rows line up; with nobody it shows an empty outline.
     expect(new Set(marks.map((mark) => mark.style.getPropertyValue("--mark")))).toEqual(new Set(["42px"]));
     expect(marks.map((mark) => mark.querySelector(".group-mark-vacant") !== null).indexOf(false)).toBe(1);
@@ -204,16 +216,145 @@ describe("Groups", () => {
     expect(card?.textContent).toContain("Rebuild the payment step");
     await act(async () => card?.click());
     expect(onSelect).toHaveBeenLastCalledWith(teamPageId("w1"));
-    // The details list it too, under what is going now.
-    const details = document.querySelector('[aria-label="Work"]')?.textContent ?? "";
-    expect(details).toContain("Going now");
-    expect(details).toContain("Rebuild the payment step");
+    // The details list it too, and a click there opens the same page.
+    const row = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Team work"] button')];
+    expect(row.map((entry) => entry.textContent)).toEqual(["Rebuild the payment stepPlanning"]);
   });
 
-  it("edits and deletes a group from its members tab", async () => {
+  it("shows beside the chat what each member is doing, asks or did today", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 10, 30, 12, 0), toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const job = (taskId: string, buddyId: string, extra: Partial<TaskProjection>): TaskProjection =>
+      ({
+        taskId,
+        buddyId,
+        projectId: "p1",
+        goal: taskId,
+        kind: "job",
+        origin: { kind: "chat", groupId: "g1" },
+        status: "working",
+        picks: [],
+        questions: [],
+        revisions: [],
+        reviews: [],
+        createdAt: at,
+        updatedAt: at,
+        ...extra,
+      }) as unknown as TaskProjection;
+    const result = (proof: string, files = 0) =>
+      ({
+        proof,
+        files,
+        insertions: 0,
+        deletions: 0,
+        durationMs: 0,
+        overlaps: [],
+        screenshots: [],
+        summary: "Done",
+      }) as unknown as TaskProjection["result"];
+    const crew = ["b4", "b5", "b6", "b7"].map((id, order) => buddy(id, `Buddy ${id}`, order + 3));
+    const state = projection({
+      buddies: [...team, ...crew],
+      buddyGroups: [{ ...checkout, buddyIds: ["b2", "b3", "b4", "b5", "b6"] }],
+      tasks: [
+        job("Fix the cart total", "b2", {
+          threadId: "t1",
+          startedAt: minutesAgo(4),
+          tries: [{}] as unknown as NonNullable<TaskProjection["tries"]>,
+        }),
+        job("Test the checkout", "b3", { status: "needs_you", needs: { kind: "question", text: "Which browser?" } }),
+        job("Compare three payment providers", "b4", { status: "queued" }),
+        job("Something private", "b5", { origin: { kind: "chat" }, threadId: "t2", startedAt: minutesAgo(1) }),
+        job("Add the contact page", "b2", { status: "closed", endedAt: minutesAgo(30), result: result("checked") }),
+        job("Prices from 3 shops", "b4", { status: "closed", endedAt: minutesAgo(20), result: result("shown", 1) }),
+        job("Last week's fix", "b2", { status: "closed", endedAt: minutesAgo(7 * 24 * 60), result: result("checked") }),
+        job("Done elsewhere", "b2", { origin: { kind: "chat" }, status: "closed", endedAt: minutesAgo(5) }),
+      ],
+      activities: [
+        { activityId: "a1", threadId: "t1", kind: "command", title: "npm test", status: "running" },
+        { activityId: "a2", threadId: "t2", kind: "command", title: "secret-step", status: "running" },
+      ] as unknown as RuntimeProjection["activities"],
+    });
+    const { onSelect } = await render(state, groupPageId("g1"));
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="What each is doing"] button')];
+    const parts = (row: HTMLElement) => [...row.querySelectorAll("[data-part]")].map((part) => part.textContent);
+    expect(rows.map(parts)).toEqual([
+      ["Builder", "Lead", "4 min", "Fix the cart total", expect.stringMatching(/ · try 2 of 8$/u)],
+      ["Tester", "Needs you", "Which browser?"],
+      ["Buddy b4", "Next", "Compare three payment providers"],
+      ["Buddy b5", "Other work"],
+      ["Buddy b6", "Free"],
+    ]);
+    // A click goes to the job's card here, never off to the buddy's own chat. With no job here there is nothing to open.
+    const shown: (string | null)[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this.getAttribute("data-task"));
+    };
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    });
+    shown.length = 0;
+    for (const row of rows) await act(async () => row.click());
+    expect(shown).toEqual(["Fix the cart total", "Test the checkout", "Compare three payment providers"]);
+    expect(rows.map((row) => row.disabled)).toEqual([false, false, false, true, true]);
+    const done = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Done today"] button')];
+    expect(done.map(parts)).toEqual([
+      ["Prices from 3 shops", "Buddy b4 · 1 file"],
+      ["Add the contact page", "Builder · checked"],
+    ]);
+    await act(async () => done[0]?.click());
+    expect(shown.at(-1)).toBe("Prices from 3 shops");
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("secret-step");
+    // The chat itself has no row of names over it.
+    expect(document.querySelector('[role="log"]')?.textContent).not.toContain("Free");
+  });
+
+  it("says when a member's work is ready to look at, or failed, instead of calling it free", async () => {
+    const job = (buddyId: string, goal: string, status: string): TaskProjection =>
+      ({
+        ...{ taskId: goal, buddyId, projectId: "p1", goal, kind: "job", status, createdAt: at, updatedAt: at },
+        ...{ origin: { kind: "chat", groupId: "g1" }, picks: [], questions: [], revisions: [], reviews: [] },
+      }) as unknown as TaskProjection;
+    const tasks = [job("b2", "Add `own.txt`", "ready"), job("b3", "Test the checkout", "failed")];
+    await render(projection({ buddyGroups: [checkout], tasks }), groupPageId("g1"));
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="What each is doing"] button')];
+    expect(rows.map((row) => [...row.querySelectorAll("[data-part]")].map((part) => part.textContent))).toEqual([
+      ["Builder", "Lead", "Needs you", "Add own.txt", "Ready to look at"],
+      ["Tester", "Failed", "Test the checkout"],
+    ]);
+    expect(rows.map((row) => row.disabled)).toEqual([false, false]);
+  });
+
+  it("edits and deletes a group from its settings, behind the gear", async () => {
     const { commands } = await render(projection({ buddyGroups: [checkout] }), groupPageId("g1"));
-    await act(async () => buttonNamed("Members").click());
-    expect(document.querySelector(".group-members")?.textContent).toContain("Lead");
+    await act(async () => buttonNamed("Group settings").click());
+    expect(document.querySelector('[aria-label="What each is doing"]')).toBeNull();
+    // One plain list. Stop all work is there only while there is work.
+    expect([...document.querySelectorAll(".gset-label")].map((label) => label.textContent)).toEqual([
+      "Group",
+      "Notes",
+      "Reviews",
+      "Standup",
+      "Weekly budget",
+      "Pause",
+    ]);
+    expect(document.body.textContent).not.toContain("Stop all work");
+    await act(async () => document.querySelector<HTMLInputElement>('[role="switch"][aria-label="Pause"]')?.click());
+    expect(commands.at(-1)).toMatchObject({ type: "buddies.group.update", changes: { paused: true } });
+    await act(async () => buttonNamed("Group, 2 buddies · shop").click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Edit group");
+    await act(async () => buttonNamed("Cancel").click());
+    // A menu opens down, under its row, not up over the window's own buttons.
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label^="Reviews"]')?.click());
+    expect(document.querySelector("[data-side]")?.getAttribute("data-side")).toBe("bottom");
+    await act(async () => document.querySelector<HTMLElement>('[role="option"]')?.click());
+    await act(async () => buttonNamed("Back").click());
+    expect(document.querySelector('[aria-label="What each is doing"]')).not.toBeNull();
+    await act(async () => buttonNamed("Group settings").click());
     await act(async () => buttonNamed("Delete group").click());
     await act(async () => buttonNamed("Delete").click());
     expect(commands.at(-1)).toEqual({ type: "buddies.group.remove", groupId: "g1" });

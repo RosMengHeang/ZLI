@@ -50,7 +50,7 @@ export function foldSharedEvent(projection: RuntimeProjection, event: SharedEven
         turns: recordTurnStatus(projection.turns ?? [], event, at),
         threads: projection.threads.map((thread) => {
           if (thread.threadId !== event.threadId) return thread;
-          const { errorMessage: _previousError, usageLimit: previousLimit, ...rest } = thread;
+          const { errorMessage: _previousError, usageLimit: previousLimit, failedAt: _failedAt, ...rest } = thread;
           const keepPreviousError = !event.errorMessage && (event.status === "failed" || event.status === "stopped");
           // A limit stop lasts until the agent runs again; a restart that marks it stopped keeps it.
           const usageLimit = event.usageLimit
@@ -69,6 +69,7 @@ export function foldSharedEvent(projection: RuntimeProjection, event: SharedEven
               : keepPreviousError && thread.errorMessage
                 ? { errorMessage: thread.errorMessage }
                 : {}),
+            ...(event.status === "failed" || event.crashed ? { failedAt: at } : {}),
             ...(usageLimit ? { usageLimit } : {}),
           };
         }),

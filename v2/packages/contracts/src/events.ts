@@ -176,6 +176,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     providerTurnId: z.string().min(1).max(200).optional(),
     capabilities: ProviderCapabilities.optional(),
     errorMessage: z.string().min(1).optional(),
+    crashed: z.literal(true).optional(),
     usageLimit: UsageLimitStop.optional(),
     /** With idle: the turn was stopped or failed rather than finished. */
     cutShort: TurnCutShort.optional(),

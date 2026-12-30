@@ -35,6 +35,17 @@ describe("machineChats", () => {
     for (const chat of chats) expect(MachineChat.safeParse(chat).success).toBe(true);
   });
 
+  it("leaves out every chat of a buddy's own, not only the one it is on", () => {
+    const buddies = [{ buddyId: "b", name: "Pip", chatThreadId: id(1), home: { worktreeId: "home", path: "/h" } }];
+    const threads = [
+      thread(1),
+      thread(2, { buddyChat: "b", unattended: true }),
+      thread(3, { unattended: true, worktreeId: "home" }),
+      thread(4),
+    ];
+    expect(list(threads, { buddies }).map((chat) => chat.threadId)).toEqual([id(4)]);
+  });
+
   it("names a chat after what the person wrote first when nobody named it", () => {
     const messages = [said(1, "<zli-context>rules"), said(1, "\nFix the login\nplease"), said(2, "x".repeat(100))];
     const titles = list([thread(1), thread(2), thread(3)], { messages }).map((chat) => chat.title);

@@ -198,6 +198,12 @@ describe("where a buddy's request belongs", () => {
 });
 
 describe("what a buddy still has to answer", () => {
+  it("does not take a report on the person's chats for an answer", () => {
+    const report = { items: [{ itemId: "i", threadId: "t1", kind: "finished", text: "finished." }] };
+    const state = talk({ buddyMessages: [you({ id: "a", at: 1 }), answer("report", 2, { report })] });
+    expect(unansweredMessages(state, pip).map((message) => message.messageId)).toEqual(["a"]);
+  });
+
   it("ends the wait only in the conversation an answer is for", () => {
     const state = talk({
       buddyMessages: [you({ id: "a", at: 1 }), inGroup("g1", "b", 2), answer("b", 5, { team: "team-b" })],

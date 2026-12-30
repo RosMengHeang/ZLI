@@ -179,6 +179,10 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     permissionMode: PermissionMode.optional(),
     /** Nobody answers the agent's prompts as they come: it must not stop to ask. See ThreadProjection. */
     unattended: z.literal(true).optional(),
+    /** The buddy whose own conversation this is. See ThreadProjection. */
+    buddyChat: z.string().min(1).max(200).optional(),
+    /** A chat for the Primary's judgment. See ThreadProjection. */
+    judging: z.union([z.literal(true), z.literal("manage")]).optional(),
     model: z.string().min(1).max(200).optional(),
     /** A name for the agent. Rejected when another agent in the project has it. */
     name: AgentName.optional(),
@@ -274,6 +278,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     providerTurnId: z.string().min(1).max(200).optional(),
     capabilities: ProviderCapabilities.optional(),
     errorMessage: z.string().min(1).optional(),
+    /** With "stopped": the agent died in the middle of a turn, and nobody asked it to end. */
+    crashed: z.literal(true).optional(),
     usageLimit: UsageLimitStop.optional(),
     /** With idle: the turn was stopped or failed rather than finished. */
     cutShort: TurnCutShort.optional(),

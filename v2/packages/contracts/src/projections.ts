@@ -31,6 +31,7 @@ import {
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalProjection } from "./terminal.js";
+import { Follow, Managed, mutedAs } from "./watch.js";
 
 export const EnvironmentCapabilities = z.object({
   worktrees: z.boolean().optional(),
@@ -162,6 +163,8 @@ export const RuntimeProjection = z.object({
   buddyMessages: z.array(BuddyMessage).optional(),
   goals: z.array(GoalProjection).optional(),
   buddyGroups: z.array(BuddyGroup).optional(),
+  follows: z.array(Follow).optional(),
+  managed: z.array(Managed).optional(),
 });
 export type RuntimeProjection = z.infer<typeof RuntimeProjection>;
 
@@ -238,8 +241,20 @@ export function removeSession(
   const removedRequests = new Set(
     requests.filter((request) => threads.has(request.threadId)).map((request) => `thread-request:${request.requestId}`),
   );
+  const settings = projection.buddySettings;
+  const watch = settings?.watch;
+  const deleted = new Set(projection.threads.filter((thread) => threads.has(thread.threadId)).map(mutedAs));
   return {
     ...dropHuddleMembers(projection, [...terminalIds, ...threadIds]),
+    ...(projection.managed ? { managed: projection.managed.filter(({ chat }) => !deleted.has(chat)) } : {}),
+    ...(settings && watch
+      ? {
+          buddySettings: {
+            ...settings,
+            watch: { ...watch, muted: watch.muted.filter((chatId) => !deleted.has(chatId)) },
+          },
+        }
+      : {}),
     terminals: projection.terminals
       .filter((terminal) => !terminals.has(terminal.terminalId))
       .map((terminal) => keepLink(terminal.terminalId, terminal)),

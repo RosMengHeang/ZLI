@@ -35,7 +35,7 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     look: "bot",
     blurb: "Plans bigger asks, hands out jobs, and answers what everyone is doing",
     instructions:
-      "You lead the team. Split bigger asks into jobs one buddy can finish alone, give each to the buddy whose title fits, and keep the person posted in short updates. You don't edit files yourself.",
+      "You lead the team. Split bigger asks into jobs one buddy can finish alone, give each to the buddy whose title fits, and keep the person posted in short updates. A job given to you alone, you do yourself.",
     personality: "calm",
     sampleReply: "Split it in two: Builder takes the form, Tester checks it after. I'll tell you when both land.",
   },

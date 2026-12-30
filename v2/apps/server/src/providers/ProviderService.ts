@@ -76,6 +76,8 @@ export type ProviderSessionStart = {
   permissionMode?: PermissionMode;
   /** Nobody answers the agent's prompts as they come, so it must not stop to ask. */
   unattended?: boolean;
+  /** Start with no tools at all, and none of the person's or the project's settings. */
+  judging?: boolean;
   model?: string;
   /** Lets agent tools such as zli-browser act on this thread's worktree. */
   worktreeId?: string;
@@ -301,6 +303,12 @@ export class ProviderService {
         this.discoveryInFlight = undefined;
       });
     return this.reasoningMemory.apply(this.runProblems.apply(await this.discoveryInFlight));
+  }
+
+  /** The agents as last found, however long ago. Looking again takes seconds, which a message should not wait for. */
+  async knownProviders(): Promise<readonly ProviderDiscovery[]> {
+    const known = this.discoveryCache?.value;
+    return known?.some((entry) => entry.status === "found") ? known : this.discoverProviders(true);
   }
 
   /**

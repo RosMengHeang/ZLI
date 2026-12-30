@@ -30,7 +30,6 @@ import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
 import { IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
-import { buddyStatus, statusMood } from "./BuddiesPane.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { LiveReply } from "./LiveReply.js";
 import { type MentionOption, useMentionPicker } from "./MentionPicker.js";
@@ -223,9 +222,6 @@ export function GroupChat({
     <div className="buddy-chat team-chat" ref={view}>
       <div className="buddy-chat-log" role="log" aria-label={`${group.name} chat`} ref={log}>
         <div className="buddy-chat-column">
-          {members.length > 0 ? (
-            <GroupPulse projection={projection} group={group} members={members} onSelect={onSelect} />
-          ) : null}
           {lines.length === 0 ? (
             <div className="buddy-chat-empty">
               <h3>{group.name}</h3>
@@ -266,7 +262,7 @@ export function GroupChat({
                 <Icon name="chevronRight" size={14} className="group-work-go" />
               </button>
             ) : line.kind === "job" ? (
-              <div key={line.key} className="buddy-chat-card">
+              <div key={line.key} className="buddy-chat-card" data-task={line.task.taskId}>
                 {renderJob(line.task)}
               </div>
             ) : (
@@ -457,72 +453,6 @@ export function GroupChat({
         </form>
       </div>
     </div>
-  );
-}
-
-/**
- * What a member is on right now: the job waiting on the person first, then the one it works on, then the next. Work
- * started somewhere else is not named here.
- */
-function memberNow(
-  projection: RuntimeProjection,
-  groupId: string,
-  buddy: BuddyProjection,
-): { line: string; tone: string } {
-  const own = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId);
-  const latest = (...states: TaskProjection["status"][]) => own.filter((task) => states.includes(task.status)).at(-1);
-  const goal = (task: TaskProjection) =>
-    jobGroup(projection, task) === groupId ? (task.goal.split("\n")[0] ?? "") : "Other work";
-  const waiting = latest("needs_you");
-  if (waiting) return { line: goal(waiting), tone: "is-warn" };
-  const busy = latest("working", "preparing");
-  if (busy) return { line: goal(busy), tone: "is-working" };
-  const status = buddyStatus(buddy, projection);
-  if (status.tone === "is-warn") return { line: status.label, tone: "is-warn" };
-  if (status.tone === "is-working") return { line: "Answering in chat", tone: "is-working" };
-  const next = latest("queued");
-  if (next) return { line: `Next: ${goal(next)}`, tone: "" };
-  return { line: "Free", tone: "is-idle" };
-}
-
-/** One row per member, pinned over the chat: who is on what right now. A click opens that member's chat. */
-function GroupPulse({
-  projection,
-  group,
-  members,
-  onSelect,
-}: {
-  projection: RuntimeProjection;
-  group: BuddyGroup;
-  members: readonly BuddyProjection[];
-  onSelect(pageId: string): void;
-}) {
-  return (
-    <ul className="group-pulse" aria-label="What each member is on">
-      {members.map((buddy) => {
-        const now = memberNow(projection, group.groupId, buddy);
-        return (
-          <li key={buddy.buddyId}>
-            <button
-              type="button"
-              className={`group-pulse-row ${now.tone}`}
-              title={`${buddy.name}: ${now.line}`}
-              onClick={() => onSelect(buddy.buddyId)}
-            >
-              <BuddyAvatar
-                buddy={buddy.color}
-                look={lookOf(buddy)}
-                image={buddy.image}
-                size={16}
-                mood={statusMood(buddyStatus(buddy, projection))}
-              />
-              <span className="group-pulse-name">{buddy.name}</span>
-              <span className="group-pulse-line">{now.line}</span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
   );
 }
 

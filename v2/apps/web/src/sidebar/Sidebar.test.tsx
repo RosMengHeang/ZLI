@@ -16,7 +16,7 @@ import { readDraft, resetDraftsForTests, sideDraftKey, writeDraft } from "../cha
 import { recordShippedPullRequest, resetShippedPullRequestsForTests } from "../review/shippedPullRequests.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import type { AgentSession } from "../sessions/sessions.js";
+import { type AgentSession, deriveSessions } from "../sessions/sessions.js";
 import { updateAppSettings } from "../settings/appSettings.js";
 import { type ProjectAgentActions, Sidebar, sessionMatches, type WorktreeAction } from "./Sidebar.js";
 import { parseSidebarCollapsed } from "./sidebarLayout.js";
@@ -102,6 +102,8 @@ type MountOptions = {
   machine?: Parameters<typeof Sidebar>[0]["machine"];
   openMachineId?: string;
   onOpenMachine?: Parameters<typeof Sidebar>[0]["onOpenMachine"];
+  onMuteChat?: Parameters<typeof Sidebar>[0]["onMuteChat"];
+  onManageChat?: Parameters<typeof Sidebar>[0]["onManageChat"];
 };
 
 async function mount(current: RuntimeProjection | undefined, options: MountOptions = {}) {
@@ -141,6 +143,8 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           machine={options.machine}
           openMachineId={options.openMachineId}
           onOpenMachine={options.onOpenMachine}
+          onMuteChat={options.onMuteChat}
+          onManageChat={options.onManageChat}
         />
       </RuntimeProvider>,
     );
@@ -1360,7 +1364,7 @@ describe("Sidebar buddy chats", () => {
       thread,
     }) as unknown as AgentSession;
 
-  const buddies = [{ name: "Primary", chatThreadId: "t-chat" }];
+  const buddies = { buddies: [{ name: "Primary", chatThreadId: "t-chat" }] } as unknown as RuntimeProjection;
 
   it("leaves out a buddy's chats and jobs, which live on the Buddies page", () => {
     const isBuddyWork = buddyWorkRule(buddies);
@@ -1374,6 +1378,103 @@ describe("Sidebar buddy chats", () => {
     expect(sessionMatches(session({ unattended: true, threadId: "t-job" as never }), isBuddyChat)).toBe(false);
     expect(sessionMatches(session({ unattended: true, threadId: "t-chat" as never }), isBuddyChat)).toBe(true);
     expect(sessionMatches(session({ name: "Primary chat", threadId: "t-old" as never }), isBuddyChat)).toBe(true);
+  });
+});
+
+describe("Sidebar chats the Primary watches", () => {
+  const thread = { threadId: "t1", worktreeId: checkoutId, provider: "codex", status: "idle" };
+  const session = { ...agent(checkoutId), mode: "chat", status: "ready", thread } as unknown as AgentSession;
+  const menuWith = async (watch: object | undefined, shown = session, managed: object[] = []) => {
+    const onMuteChat = vi.fn();
+    const onManageChat = vi.fn();
+    const base = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const current = {
+      ...base,
+      threads: [shown.thread],
+      buddies: [{ buddyId: "p", name: "Pip", role: "primary" }],
+      buddySettings: { paused: false, quality: "balanced", watch },
+      managed,
+    } as unknown as RuntimeProjection;
+    const { container } = await mount(current, { sessions: [shown], onMuteChat, onManageChat });
+    return { items: await openMenu(container, "Agent actions"), onMuteChat, onManageChat };
+  };
+  const pick = (label: string) =>
+    act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find((item) => item.textContent === label)
+        ?.click(),
+    );
+
+  it("can be taken out and put back, while watching is on", async () => {
+    const out = await menuWith({ on: true, muted: [] });
+    await pick("Don't report to Pip");
+    expect(out.onMuteChat).toHaveBeenCalledWith("t1", true);
+    const back = await menuWith({ on: true, muted: ["t1"] });
+    await pick("Report to Pip");
+    expect(back.onMuteChat).toHaveBeenCalledWith("t1", false);
+  });
+
+  it("can be given to the Primary and taken back, whether or not it watches", async () => {
+    const free = await menuWith(undefined);
+    await pick("Give to Pip");
+    expect(free.onManageChat).toHaveBeenCalledWith("t1", true);
+    const given = await menuWith(undefined, session, [{ chat: "t1", at: "2026-12-29T09:00:00Z" }]);
+    expect(document.querySelector(".session-with")?.textContent).toBe("With Pip");
+    await pick("Take back from Pip");
+    expect(given.onManageChat).toHaveBeenCalledWith("t1", false);
+  });
+
+  it("says who has it under the title in the activity list, so the name keeps its room", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    await menuWith(undefined, session, [{ chat: "t1", at: "2026-12-29T09:00:00Z" }]);
+    expect(document.querySelector(".activity-line .session-with")?.textContent).toBe("With Pip");
+    expect(document.querySelector(".activity-title .session-with")).toBeNull();
+  });
+
+  it("says nothing about it otherwise", async () => {
+    const joined = { ...session, thread: { ...thread, startedBy: "t0" } } as unknown as AgentSession;
+    for (const { items } of [await menuWith({ on: false, muted: [] }), await menuWith({ on: true, muted: [] }, joined)])
+      expect(items.filter((item) => item.includes("eport to Pip"))).toEqual([]);
+  });
+});
+
+describe("Sidebar with a buddy's earlier chats", () => {
+  it("shows none of them under All activity, also one that has no name", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    // The window's projection has no homes project, only its worktree.
+    const home = { worktreeId: "home", projectId: "homes", path: "/data/zli-buddy-homes/b1", branch: "HEAD" };
+    const thread = (threadId: string, extra: object = {}) => ({
+      threadId,
+      worktreeId: "home",
+      provider: "claude-code",
+      status: "failed",
+      capabilities: {},
+      unattended: true,
+      createdAt: "2026-12-25T14:18:00.000Z",
+      updatedAt: "2026-12-25T14:18:00.000Z",
+      ...extra,
+    });
+    const threads = [thread("old"), thread("web-job", { name: "Price check" })];
+    const current = {
+      ...projection([{ ...home, status: "ready", kind: "checkout" }] as unknown as RuntimeProjection["worktrees"]),
+      threads,
+      buddies: [
+        {
+          buddyId: "b1",
+          name: "Primary",
+          color: "sky",
+          chatThreadId: "now",
+          home: { worktreeId: "home", path: home.path },
+        },
+      ],
+      tasks: [{ taskId: "t1", buddyId: "b1", threadId: "web-job" }],
+    } as unknown as RuntimeProjection;
+    const { container } = await mount(current, { sessions: deriveSessions(current) });
+    // Only the web job is left, listed under the buddy that does it.
+    const rows = [...container.querySelectorAll(".session-row")];
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([expect.stringContaining("Primary")]);
   });
 });
 

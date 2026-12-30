@@ -10,6 +10,7 @@ import {
   type ThreadMessageProjection,
   type ThreadProjection,
   type WorktreeProjection,
+  withoutRoutes,
 } from "@zli-v2/contracts";
 
 import { providerDisplayName } from "../agent/providers.js";
@@ -409,7 +410,7 @@ export function sessionTitle(
     const heading =
       (session.thread?.startedBy && lines[0]?.startsWith("Task from ")) || lines[0]?.startsWith('Huddle "');
     const task = heading ? lines.slice(1).find((entry) => entry.trim()) : undefined;
-    const line = (task ?? lines[0] ?? "").trim();
+    const line = withoutRoutes((task ?? lines[0] ?? "").trim());
     return line.length > 72 ? `${line.slice(0, 71)}…` : line;
   }
   // A chat is named for what the person asks. Until then it is a new chat, whichever agent it is set to,

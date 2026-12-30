@@ -632,6 +632,7 @@ describe("model discovery", () => {
       { id: "openrouter/cohere/north-mini-code:free", label: "openrouter/cohere/north-mini-code:free" },
     ]);
     expect(parseOpenCodeModels("Error: no providers")).toBeUndefined();
+    expect(parseOpenCodeModels("please open an issue:\nhttps://github.com/oven-sh/bun/issues")).toBeUndefined();
     expect(parseOpenCodeModels(undefined)).toBeUndefined();
   });
 

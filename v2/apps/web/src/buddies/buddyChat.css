@@ -96,6 +96,7 @@
 .job-card-diff .is-removed { color: var(--zli-red-ink); }
 .job-card-ticks { width: 72px; margin-left: auto; }
 .buddy-chat-live { display: flex; align-self: flex-start; flex-direction: column; gap: var(--zli-space-1-5); max-width: 78%; padding: 10px 14px; border-radius: var(--zli-radius-lg); background: var(--zli-raised); }
+.buddy-chat-live-goal { margin: 0; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .buddy-chat-live-head { display: flex; align-items: center; gap: var(--zli-space-2); color: var(--zli-text); font-size: var(--zli-text-sm); }
 
 /* What the buddy is doing: its last few steps, the older ones fading. */
@@ -190,7 +191,24 @@
 .buddy-chat-end { flex: 0 0 auto; height: var(--dock-h, 0px); }
 .buddy-chat-dock { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; display: flex; flex-direction: column; padding-top: var(--zli-space-2); background: linear-gradient(to top, var(--zli-surface) 0, var(--zli-surface) 14px, color-mix(in srgb, var(--zli-surface) 0%, transparent) 40px); pointer-events: none; }
 .buddy-chat-dock > * { pointer-events: auto; }
-.buddy-chat-resend { display: flex; margin-top: var(--zli-space-2); }
+.buddy-chat-resend { display: flex; gap: var(--zli-space-2); margin-top: var(--zli-space-2); }
+
+/* What the person's chats did: a line each in the buddy's bubble, with a rule between them. */
+.buddy-report { align-self: flex-start; width: min(100%, 640px); padding: 4px 16px; border-radius: 20px 20px 20px 6px; background: var(--zli-overlay); color: var(--zli-text); font-size: var(--zli-text-chat); line-height: var(--zli-leading-relaxed); }
+.buddy-report ul { margin: 0; padding: 0; list-style: none; }
+.buddy-report p { margin: 0; }
+.buddy-report-row { padding: 8px 0; }
+.buddy-report-row + .buddy-report-row { border-top: 1px solid var(--zli-border); }
+.buddy-report-line { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--zli-space-3); }
+.buddy-report-line > p { min-width: 0; overflow-wrap: anywhere; }
+.buddy-report-line > .btn { flex: 0 0 auto; }
+.buddy-report-chat { padding: 0; border: 0; background: transparent; color: inherit; cursor: default; font: inherit; font-weight: 600; text-align: left; }
+.buddy-report-chat:hover { text-decoration: underline; }
+.buddy-report-chat:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 2px; border-radius: var(--zli-radius-sm); }
+.buddy-report-settled, .buddy-report-more { color: var(--zli-muted); font-size: var(--zli-text-sm); }
+.buddy-report-message { max-height: 240px; margin: var(--zli-space-1-5) 0 0; padding: var(--zli-space-2) var(--zli-space-3); overflow: auto; border-radius: var(--zli-radius-sm); background: var(--zli-raised); font: inherit; overflow-wrap: anywhere; white-space: pre-wrap; }
+.buddy-report-more { padding: 8px 0; border-top: 1px solid var(--zli-border); }
+.buddy-report-choices { display: flex; min-width: 0; flex-wrap: wrap; gap: var(--zli-space-1-5); margin: var(--zli-space-1-5) 0 0; padding: 0; border: 0; }
 
 /* Calm chat: the same soft bubble and round box as an agent's chat. */
 .buddy-chat-you { padding: 10px 18px; border-radius: 22px; background: var(--zli-overlay); box-shadow: none; color: var(--zli-text); }
@@ -217,8 +235,6 @@
 .buddy-list { display: flex; width: 272px; min-height: 0; flex: 0 0 auto; flex-direction: column; border-right: 1px solid var(--zli-border); background: var(--zli-surface); }
 .buddy-list-head { display: flex; height: 48px; flex: 0 0 auto; align-items: center; gap: 2px; padding: 0 var(--zli-space-2) 0 16px; }
 .buddy-list-head h2 { min-width: 0; flex: 1; margin: 0; color: var(--zli-text); font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
-.buddy-list-find { display: flex; height: 30px; flex: 0 0 auto; align-items: center; gap: 8px; margin: 0 10px 6px; padding: 0 10px; border-radius: 9px; background: var(--zli-hover); color: var(--zli-dim); }
-.buddy-list-find input { min-width: 0; flex: 1; border: 0; outline: none; background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-sm); }
 .buddy-list-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 2px 10px 12px; scrollbar-width: thin; }
 
 /* Primary buddy centered on top with a bigger avatar and no dedicated background box. */
@@ -269,7 +285,6 @@
 .buddy-list-line { display: flex; min-width: 0; align-items: baseline; gap: 6px; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .buddy-list-line-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .buddy-list-line.is-ask { display: block; color: var(--zli-amber-ink); }
-.buddy-list-empty { margin: var(--zli-space-2) 10px; color: var(--zli-dim); font-size: var(--zli-text-sm); }
 .buddy-list-foot { flex: 0 0 auto; padding: 8px; border-top: 1px solid var(--zli-border); }
 .buddy-list-foot-btn { display: flex; width: 100%; align-items: center; gap: 8px; padding: 7px 9px; border: 0; border-radius: 8px; background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: 12.5px; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
 .buddy-list-foot-btn > span { min-width: 0; flex: 1; }
@@ -293,10 +308,7 @@
 .buddies-main.is-split .buddies-home .buddies-body { max-width: 980px; }
 
 /* Paused: a strip under the list's head, with the way back one click away. */
-.buddy-list-paused { display: flex; align-items: center; gap: 8px; margin: var(--zli-space-2) var(--zli-space-3) 0; padding: 7px 8px 7px 10px; border: 1px solid var(--zli-amber-line); border-radius: 10px; background: var(--zli-amber-soft); color: var(--zli-amber-ink); font-size: var(--zli-text-xs); }
-.buddy-list-paused > span { flex: 1; }
-.buddy-list-paused button { height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--zli-amber); color: #1a1408; cursor: default; font: inherit; font-weight: 600; }
-.buddy-list-paused button:hover { filter: brightness(1.08); }
+.buddy-list-paused > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Team settings: three short sections in a small dialog. */
 .team-settings { display: flex; flex-direction: column; gap: var(--zli-space-5); }
@@ -513,6 +525,9 @@
 .bset-list { display: flex; flex-direction: column; }
 .bset-row { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: var(--zli-space-3); border-bottom: 1px solid var(--zli-border); }
 .bset-row:last-child { border-bottom: 0; }
+.bset-chat { min-width: 0; padding: var(--zli-space-2) 0; color: var(--zli-muted); font-size: var(--zli-text-sm); overflow-wrap: anywhere; }
+.bset-switch { padding: var(--zli-space-2) 0; }
+.bset-switch:not(:last-child) { border-bottom: 1px solid var(--zli-border); }
 .bset-label { flex: 0 0 auto; color: var(--zli-muted); font-size: var(--zli-text-sm); }
 .bset-value { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: var(--zli-space-1); color: var(--zli-text); font-size: var(--zli-text-sm); }
 .bset-value .picker-trigger { max-width: 100%; height: 28px; padding: 0 var(--zli-space-1-5); border-radius: var(--zli-radius-sm); }

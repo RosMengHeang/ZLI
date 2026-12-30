@@ -1,0 +1,17 @@
+/* A model named in a message: the maker's logo, then the name. Claude, Gemini, and Kimi keep their color, tuned per
+   scheme to stay above 4.5:1; makers with a single-color logo take the text color. */
+.model-mention { position: relative; --mention-ink: var(--zli-text); color: var(--mention-ink); font-weight: 600; }
+.model-mention.is-claude-code { --mention-ink: light-dark(#a3472a, #e58e70); }
+.model-mention.is-gemini, .model-mention.is-kimi { --mention-ink: light-dark(#1b5fc4, #7db2ff); }
+.composer-menu-model { display: grid; width: 16px; flex: none; place-items: center; color: var(--zli-text); }
+.model-mention-head { white-space: nowrap; }
+.model-mention-head svg { margin-right: 4px; vertical-align: -2px; }
+
+/* The layer over the message box. Its type must match the box's, or the caret drifts from the letters. */
+:is(.composer-input, .start-chat-field):has(> .composer-mentions) { position: relative; }
+:is(.composer-input, .start-chat-field):has(> .composer-mentions) > textarea { color: transparent; caret-color: var(--zli-text); }
+:is(.composer-input, .start-chat-field):has(> .composer-mentions) > textarea, .composer-mentions { scrollbar-gutter: stable; }
+.composer-mentions { position: absolute; inset: 0; padding: 0 6px 0 0; overflow: hidden; color: var(--zli-text); font-size: var(--zli-text-chat); letter-spacing: -0.003em; line-height: 1.5; overflow-wrap: break-word; pointer-events: none; white-space: pre-wrap; }
+.composer-mentions .model-mention { font-weight: inherit; -webkit-text-stroke: .4px currentColor; }
+.model-mention-slot { position: relative; color: transparent; -webkit-text-stroke: 0; }
+.model-mention-slot svg { position: absolute; top: 50%; left: -1px; color: var(--zli-text); transform: translateY(-50%); }

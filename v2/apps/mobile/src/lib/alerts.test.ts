@@ -47,6 +47,38 @@ describe("agentAlerts", () => {
     expect(agentAlerts({ ...before, messages }, { ...broken, messages })).toMatchObject([{ kind: "failed" }]);
   });
 
+  it("stays quiet about a report, except where the person asked to be told", () => {
+    const before = sampleProjection();
+    const report = (kind: string) =>
+      ({
+        ...before,
+        buddies: [{ buddyId: "pip", name: "Pip", role: "primary" }],
+        buddyMessages: [
+          {
+            messageId: "m1",
+            buddyId: "pip",
+            role: "buddy",
+            text: "x",
+            at: "2026-12-20T09:00:00.000Z",
+            report: { items: [{ itemId: "i1", threadId: ids.working, title: "Login fix", kind, text: "finished." }] },
+          },
+        ],
+      }) as unknown as RuntimeProjection;
+    expect(agentAlerts(before, report("finished"))).toEqual([]);
+    expect(agentAlerts(before, report("follow"))).toEqual([
+      {
+        key: "follow:i1",
+        kind: "finished",
+        threadId: ids.working,
+        page: "pip",
+        title: "Pip",
+        state: "Finished",
+        body: "Login fix finished.",
+      },
+    ]);
+    expect(agentAlerts(report("follow"), report("follow"))).toEqual([]);
+  });
+
   it("names and opens the conversation a buddy's news came from, not its hidden thread", () => {
     const chat = (messageId: string, group?: string) => ({
       messageId,

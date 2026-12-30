@@ -190,6 +190,11 @@ export const ThreadProjection = z.object({
   /** The latest thing sent was a request to compact, known from the moment it is sent, before its message shows. */
   compactSent: z.literal(true).optional(),
   /**
+   * When it failed, or its agent died in the middle of a turn. Gone once it runs again. Unlike updatedAt, a rename
+   * does not move it.
+   */
+  failedAt: z.string().datetime({ offset: true }).optional(),
+  /**
    * Set while the agent is stopped at the plan's usage limit. With autoResume, ZLI tells it to carry on
    * once the limit resets.
    */
@@ -205,6 +210,11 @@ export const ThreadProjection = z.object({
    * person a question or to approve a plan; it says what it needs in its reply instead.
    */
   unattended: z.literal(true).optional(),
+  /** The buddy whose own conversation with the person this is. It shows on that buddy's page, never among the chats. */
+  buddyChat: z.string().min(1).max(200).optional(),
+  /** A one-off chat in which the Primary looks at what a watched chat did. It has no tools: see `canJudge`.
+   * "manage": it decides the next step of a chat it was given. Those count toward a daily limit of their own. */
+  judging: z.union([z.literal(true), z.literal("manage")]).optional(),
   model: z.string().min(1).max(200).optional(),
   /**
    * The model the agent runs instead of `model`, when it switched on its own, as Droid does to a Droid Core

@@ -33,7 +33,10 @@ function bridge(): ZliBridge {
 
 const folder: ChatFolder = { path: "/code/api", name: "api" };
 
-async function render(onOpenChat: (folder: ChatFolder, typed: string) => Promise<boolean>) {
+async function render(
+  onOpenChat: (folder: ChatFolder, typed: string) => Promise<boolean>,
+  onCloneProject: (typed: string) => void = () => undefined,
+) {
   const container = document.createElement("div");
   document.body.append(container);
   await act(async () => {
@@ -43,6 +46,7 @@ async function render(onOpenChat: (folder: ChatFolder, typed: string) => Promise
           agent={{ provider: "claude-code", name: "Claude Code" }}
           onPickFolder={async () => folder}
           onOpenChat={onOpenChat}
+          onCloneProject={onCloneProject}
         />
       </RuntimeProvider>,
     );
@@ -81,6 +85,18 @@ describe("NoProjectChat", () => {
     type(container, "Fix the login bug");
     await pickFolder(container);
     expect(opened).toEqual([[folder, "Fix the login bug"]]);
+  });
+
+  it("hands what was typed to the clone dialog", async () => {
+    const cloned: string[] = [];
+    const container = await render(
+      async () => true,
+      (typed) => cloned.push(typed),
+    );
+    type(container, "Fix the login bug");
+    const clone = [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Clone a repository");
+    act(() => clone?.click());
+    expect(cloned).toEqual(["Fix the login bug"]);
   });
 
   it("tries again from the send button when the chat could not open", async () => {

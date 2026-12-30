@@ -126,7 +126,7 @@ export function checkEvidence(
 
 type WorkState = {
   tasks?: readonly TaskProjection[] | undefined;
-  threads: readonly Pick<ThreadProjection, "threadId" | "worktreeId" | "unattended">[];
+  threads: readonly Pick<ThreadProjection, "threadId" | "worktreeId" | "unattended" | "judging" | "buddyChat">[];
   usage?: readonly ThreadUsageRecord[] | undefined;
   turns?: readonly ThreadTurnProjection[] | undefined;
   activities?: readonly ThreadActivityProjection[] | undefined;
@@ -135,7 +135,8 @@ type WorkState = {
 
 /**
  * Every chat a job ran in: its current one, and the earlier ones from Try again or a switch of agent. Those all
- * start in the job's own worktree as unattended chats, so they are found there. A worktree another job also uses
+ * start in the job's own worktree as unattended chats, so they are found there. A buddy also talks with the person
+ * from its home, where its web jobs run: that chat is no part of them. A worktree another job also uses
  * (a project checkout) only counts the current chat, since the rest may be someone else's.
  */
 export function taskThreadIds(state: WorkState, task: Pick<TaskProjection, "taskId" | "threadId" | "worktreeId">) {
@@ -146,7 +147,8 @@ export function taskThreadIds(state: WorkState, task: Pick<TaskProjection, "task
   const shared = (state.tasks ?? []).some((other) => other.taskId !== task.taskId && other.worktreeId === worktreeId);
   if (shared) return [...ids];
   for (const thread of state.threads)
-    if (thread.worktreeId === worktreeId && thread.unattended) ids.add(thread.threadId);
+    if (thread.worktreeId === worktreeId && thread.unattended && !thread.judging && !thread.buddyChat)
+      ids.add(thread.threadId);
   return [...ids];
 }
 

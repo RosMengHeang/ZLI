@@ -10,8 +10,12 @@ import type {
 import {
   buddyChatRule,
   canRecoverWorktreeSetup,
+  managedOf,
+  mutedAs,
+  ownChat,
   type ThreadProjection,
   threadOccupiesWorktree,
+  watches,
 } from "@zli-v2/contracts";
 import {
   type CSSProperties,
@@ -190,6 +194,10 @@ type Props = {
   onHandToBuddy?: ((session: AgentSession) => void) | undefined;
   /** Absent where chats cannot go to another machine. */
   onMoveToMachine?: ((session: AgentSession) => void) | undefined;
+  /** Takes a chat out of what the Primary reports on, or puts it back. */
+  onMuteChat?: ((threadId: string, muted: boolean) => void) | undefined;
+  /** Gives a chat to the Primary to run, or takes it back. */
+  onManageChat?: ((threadId: string, given: boolean) => void) | undefined;
   onSelectWorktree(worktree: WorktreeProjection): void;
   onNewAgent(project?: ProjectProjection): void;
   /** Opens the issue picker for the project, to start a chat from an issue. */
@@ -279,6 +287,8 @@ export const Sidebar = memo(function Sidebar({
   onRenameSession,
   onHandToBuddy,
   onMoveToMachine,
+  onMuteChat,
+  onManageChat,
   onSelectWorktree,
   onNewAgent,
   onStartFromIssue,
@@ -370,9 +380,9 @@ export const Sidebar = memo(function Sidebar({
   // A buddy's own conversation lives on the Buddies page. Its jobs do not: they are real agent chats on their own
   // branches, so they are listed here with the other chats.
   const sessions = useMemo(() => {
-    const isBuddyChat = buddyChatRule(projection?.buddies);
+    const isBuddyChat = buddyChatRule({ buddies: projection?.buddies, tasks: projection?.tasks });
     return allSessions.filter((session) => !sessionMatches(session, isBuddyChat));
-  }, [allSessions, projection?.buddies]);
+  }, [allSessions, projection?.buddies, projection?.tasks]);
   const filledDrafts = useFilledDrafts();
   const unsentDrafts = draftSessions.filter((session) => filledDrafts.has(session.sessionId));
   /**
@@ -1123,6 +1133,13 @@ export const Sidebar = memo(function Sidebar({
     });
   };
 
+  /** Marks a chat the Primary runs. */
+  const withPrimary = (session: AgentSession) => {
+    if (!projection?.managed?.length || !session.thread || !managedOf(projection, session.thread)) return null;
+    const primary = projection.buddies?.find((buddy) => buddy.role === "primary" && !buddy.archived);
+    return primary ? <span className="session-with">With {primary.name}</span> : null;
+  };
+
   /** What the "..." menu on an agent row offers. */
   const sessionMenuItems = (session: AgentSession, worktree: WorktreeProjection | undefined): MenuItem[] => {
     const items: MenuItem[] = [];
@@ -1144,6 +1161,32 @@ export const Sidebar = memo(function Sidebar({
         title: "The chat and its files go on there",
         run: () => onMoveToMachine(session),
       });
+    const watch = projection?.buddySettings?.watch;
+    const primary = projection?.buddies?.find((buddy) => buddy.role === "primary" && !buddy.archived);
+    const { thread } = session;
+    if (onManageChat && thread && primary && ownChat(thread)) {
+      const given = projection && managedOf(projection, thread) !== undefined;
+      items.push({
+        label: given ? `Take back from ${primary.name}` : `Give to ${primary.name}`,
+        icon: "users",
+        title: given ? undefined : `${primary.name} runs it until it is done, and asks you about big steps`,
+        run: () => onManageChat(thread.threadId, !given),
+      });
+    }
+    if (
+      onMuteChat &&
+      thread &&
+      watch &&
+      primary &&
+      watches({ buddySettings: { watch: { ...watch, muted: [] } } }, thread)
+    ) {
+      const muted = watch.muted.includes(mutedAs(thread));
+      items.push({
+        label: muted ? `Report to ${primary.name}` : `Don't report to ${primary.name}`,
+        icon: "bell",
+        run: () => onMuteChat(thread.threadId, !muted),
+      });
+    }
     const pinned = layout.chatPinned(session.sessionId);
     items.push({
       label: pinned ? "Unpin chat" : "Pin chat",
@@ -1389,6 +1432,7 @@ export const Sidebar = memo(function Sidebar({
                     </span>
                   ) : null}
                   {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
+                  {twoLine ? null : withPrimary(session)}
                 </>
               ) : (
                 <>
@@ -1405,6 +1449,7 @@ export const Sidebar = memo(function Sidebar({
               // said, or else where it works.
               <span className="session-sub">
                 {agentName ? <span className="session-name">{agentName}</span> : null}
+                {withPrimary(session)}
                 {found ? (
                   <span className="session-state is-said session-found">
                     {found.snippet.slice(0, found.start)}
@@ -1830,6 +1875,7 @@ export const Sidebar = memo(function Sidebar({
             lines={rowLines}
             mark={<AgentStack providers={chatAgents(session, subAgents)} size={14} />}
             part={(detail) => renderDetail(session, detail)}
+            tag={withPrimary(session)}
             state={(withTime) =>
               attentionLabel(session) ? (
                 <span className="activity-state is-waiting">{attentionLabel(session)}</span>
