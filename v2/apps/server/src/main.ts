@@ -74,12 +74,18 @@ import { AcpAgentStore } from "./providers/AcpAgentStore.js";
 import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
+import { ClaudeSubAgentTranscripts } from "./providers/ClaudeSubAgentTranscript.js";
+import { codexSubAgentTranscript } from "./providers/codexSubAgent.js";
 import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { IdleCompactor } from "./providers/IdleCompactor.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
-import { createDynamicAcpAdapter, createProviderRegistry } from "./providers/registerProviders.js";
+import {
+  createDynamicAcpAdapter,
+  createProviderRegistry,
+  type ProviderRegistryOptions,
+} from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
 import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
@@ -395,7 +401,41 @@ export async function startRuntime(options: {
   });
   cliProbe.savedAcpAgents = () => acpAgentStore.listSync();
   const suggestPrompts = () => agentSettings.read().suggestPrompts !== false;
+  const subAgentTranscripts = new ClaudeSubAgentTranscripts();
+  const subAgentRow = async (threadId: string, id: string) =>
+    // Not the projection: it leaves out the steps of a chat that has been quiet for a while.
+    (await engine.threadSteps([threadId])).activities.find(
+      (step) => step.activityId === `${threadId}:${id}` && step.subAgent,
+    );
+  const findCodexAgent: NonNullable<ProviderRegistryOptions["findCodexAgent"]> = async (input) => {
+    const row = await subAgentRow(input.threadId, input.agentThreadId);
+    if (!row?.turnId || !row.subAgent) return undefined;
+    const field = (key: string) => row.input?.find((entry) => entry.key === key)?.value;
+    const prompt = field("prompt");
+    const model = field("model");
+    return { turnId: row.turnId, name: row.subAgent, ...(prompt ? { prompt } : {}), ...(model ? { model } : {}) };
+  };
+  const findClaudeAgent: NonNullable<ProviderRegistryOptions["findClaudeAgent"]> = async (input) => {
+    const home = await agentHome("claude-code", input.accountId);
+    const callId = home
+      ? await subAgentTranscripts.callOf(input.agentId, { home, sessionId: input.sessionId, cwd: input.cwd })
+      : undefined;
+    if (!callId) return undefined;
+    const activity = await subAgentRow(input.threadId, callId);
+    if (!activity?.turnId) return undefined;
+    return {
+      turnId: activity.turnId,
+      callId,
+      name: "Agent",
+      input: {
+        ...Object.fromEntries((activity.input ?? []).map(({ key, value }) => [key, value])),
+        description: activity.subAgent,
+      },
+    };
+  };
   const providerRegistryOptions = {
+    findClaudeAgent,
+    findCodexAgent,
     ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
     ...(browserTool ? { browserTool } : {}),
     ...mcpOptions,
@@ -476,19 +516,21 @@ export async function startRuntime(options: {
     if (saved?.kind === "api-key") return { status: "signed-in", method: "api-key" };
     return readAgentLogin(provider, { home: userHome, env: { ...process.env, ...account?.env } });
   };
+  /** Where an agent CLI keeps its sessions, for the account a chat runs under. */
+  const agentHome = async (provider: ListedProviderKind, accountId?: string): Promise<string | undefined> => {
+    if (!keepsSessionFiles(provider)) return undefined;
+    const [variable, folder] =
+      provider === "codex" ? (["CODEX_HOME", ".codex"] as const) : (["CLAUDE_CONFIG_DIR", ".claude"] as const);
+    const account = await resolveAccount(provider, accountId);
+    return account?.env[variable] || process.env[variable]?.trim() || join(userHome, folder);
+  };
   const moves = new MoveService({
     engine,
     git: new GitProcess({ maxOutputBytes: 64 * 1024 * 1024 }),
     dir: join(dirname(databasePath), "moves"),
     projectsDir: join(userHome, "zli-projects"),
     attachmentsDir: join(dirname(databasePath), "attachments"),
-    agentHome: async (provider, accountId) => {
-      if (!keepsSessionFiles(provider)) return undefined;
-      const [variable, folder] =
-        provider === "codex" ? (["CODEX_HOME", ".codex"] as const) : (["CLAUDE_CONFIG_DIR", ".claude"] as const);
-      const account = await resolveAccount(provider, accountId);
-      return account?.env[variable] || process.env[variable]?.trim() || join(userHome, folder);
-    },
+    agentHome,
     login: agentLogin,
     logins: async (provider) => {
       const saved = (await accounts.list()).accounts.filter((account) => account.provider === provider);
@@ -700,6 +742,27 @@ export async function startRuntime(options: {
       },
       idleCompact: (plan) => idleCompactor.setPlan(plan),
     },
+    subAgentTranscript: async (thread, request, cwd) => {
+      if (thread.provider === "codex") {
+        const agentId = request.activityId.slice(thread.threadId.length + 1);
+        if (!(await subAgentRow(thread.threadId, agentId))) return { state: "none" };
+        const account = await resolveAccount("codex", thread.accountId);
+        const turns = await providerService.readSubAgent("codex", {
+          agentThreadId: agentId,
+          ...(account ? { account } : {}),
+        });
+        return codexSubAgentTranscript(turns, { threadId: thread.threadId, agentId, cwd, known: request.known });
+      }
+      if (thread.provider !== "claude-code" || !thread.providerSessionId) return { state: "none" };
+      const home = await agentHome(thread.provider, thread.accountId);
+      if (!home) return { state: "none" };
+      return subAgentTranscripts.read(request, { home, sessionId: thread.providerSessionId, cwd });
+    },
+    stopSubAgent: ({ threadId, activityId }) =>
+      providerService.stopSubAgent({
+        threadId,
+        activityId: activityId.startsWith(`${threadId}:`) ? activityId.slice(threadId.length + 1) : activityId,
+      }),
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
     clearProviderProblem: (provider) => providerService.runProblems.clear(provider),

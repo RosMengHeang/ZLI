@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 
 import {
+  changeFullscreen,
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
@@ -101,10 +102,12 @@ test("plays a linked video in the chat and the Files panel, and shows links as l
     await page.screenshot({ path: test.info().outputPath("chat.png") });
 
     const fullscreen = () => page.evaluate(() => document.fullscreenElement?.tagName);
-    await video.evaluate((element: HTMLVideoElement) => element.requestFullscreen());
+    await changeFullscreen(fixture, "enter", () =>
+      video.evaluate((element: HTMLVideoElement) => element.requestFullscreen()),
+    );
     await expect.poll(fullscreen).toBe("VIDEO");
     await page.screenshot({ path: test.info().outputPath("fullscreen.png") });
-    await page.evaluate(() => document.exitFullscreen());
+    await changeFullscreen(fixture, "leave", () => page.evaluate(() => document.exitFullscreen()));
     await expect.poll(fullscreen).toBeUndefined();
 
     await page.getByRole("button", { name: "the video", exact: true }).click();

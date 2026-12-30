@@ -2,7 +2,14 @@ import { createServer, type Server } from "node:http";
 
 import { expect, type Page, test } from "@playwright/test";
 
-import { closeDesktop, createGitFixture, type DesktopFixture, launchDesktop, togglePanel } from "./desktop-fixtures.js";
+import {
+  changeFullscreen,
+  closeDesktop,
+  createGitFixture,
+  type DesktopFixture,
+  launchDesktop,
+  togglePanel,
+} from "./desktop-fixtures.js";
 
 const PAGE = [
   "<!doctype html><title>Native view fixture</title>",
@@ -216,9 +223,9 @@ test("menus and the palette cover the page, and the page comes back and stays wh
 test("the page steps aside while something fills the screen, and comes back after", async () => {
   await withBrowserPage(async (desktop, pageUrl) => {
     const page = desktop.page;
-    await page.evaluate(() => document.documentElement.requestFullscreen());
+    await changeFullscreen(desktop, "enter", () => page.evaluate(() => document.documentElement.requestFullscreen()));
     await expectPageHidden(desktop, pageUrl);
-    await page.evaluate(() => document.exitFullscreen());
+    await changeFullscreen(desktop, "leave", () => page.evaluate(() => document.exitFullscreen()));
     await expectPageShown(desktop, pageUrl);
   });
 });

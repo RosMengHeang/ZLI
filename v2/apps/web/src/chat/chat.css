@@ -589,6 +589,11 @@ span.room-person-chip { color: var(--zli-muted); }
 /* ---------- Picking up, editing, branching ---------- */
 .chat-continue { display: flex; align-items: center; gap: var(--zli-space-2); margin: var(--zli-space-2) 0; }
 .chat-continue-line { height: 1px; flex: 1; background: var(--zli-border); }
+.chat-relay { display: flex; min-width: 0; max-width: 100%; align-items: center; align-self: flex-end; gap: var(--zli-space-1-5); padding: 0; border: 0; background: none; color: var(--zli-dim); font-size: var(--zli-text-sm); text-align: left; cursor: pointer; }
+.chat-relay:disabled { cursor: default; }
+.chat-relay:not(:disabled):hover { color: var(--zli-text); }
+.chat-relay-name { flex: 0 1 auto; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
+.chat-relay-words { min-width: 0; max-width: 40ch; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Turns an edit of an older message replaced: kept for reference, out of the way. */
 .chat-replaced { display: flex; flex-direction: column; gap: inherit; opacity: 0.5; }
 .chat-replaced-label { margin: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
@@ -1196,7 +1201,14 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 }
 .sub-agents-more { align-self: flex-start; margin: var(--zli-space-1) var(--zli-space-2) var(--zli-space-2); }
 .native-task ~ :is(.chat-stage, .chat-dock) { display: none; }
-.native-task-head { display: flex; align-items: center; justify-content: space-between; color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.native-task { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
+.native-task-sending { align-self: flex-end; margin: calc(-1 * var(--zli-space-2)) 0 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
+.native-task-route { min-width: 0; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.native-task-stop { display: flex; align-items: center; justify-content: flex-end; gap: var(--zli-space-2); }
+.native-task-stop-failed { color: var(--zli-danger); font-size: var(--zli-text-xs); }
+.native-task-ended { display: flex; flex-direction: column; align-items: center; gap: var(--zli-space-2); color: var(--zli-muted); font-size: var(--zli-text-sm); }
+.native-task-ended > p { margin: 0; text-align: center; }
+.native-task-actions { display: flex; gap: var(--zli-space-2); }
 @container (max-width: 440px) {
   .sub-agent-row .sub-agent-account, .sub-agent-row .sub-agent-branch { display: none; }
   .sub-agents-list .sub-agent-open { gap: var(--zli-space-1-5); }

@@ -4,10 +4,12 @@ import { compactUsage, growth, type ProviderUsage, spawnCli, sumCounts, tokenCou
 
 import { decodeJsonRpc, encodeJsonRpc, JsonRpcId, JsonRpcMessage, JsonRpcResponse } from "./protocol.js";
 import {
+  type CodexSubAgent,
   type CodexToolUpdate,
   codexItemTool,
   codexReasoningDelta,
   codexReasoningItem,
+  codexSubAgent,
   ThreadReadResponse,
   ThreadStartResponse,
   TurnStartResponse,
@@ -38,6 +40,8 @@ export type CodexProviderEvent =
       errorMessage?: string;
     }
   | { type: "tool.updated"; providerThreadId: string; providerTurnId: string; tool: CodexToolUpdate }
+  /** The thread started a sub-agent or wrote to one. The sub-agent's own events carry its own thread id. */
+  | { type: "subagent.seen"; providerThreadId: string; providerTurnId: string; subAgent: CodexSubAgent }
   /** Reasoning for one item. The first delta, which may be empty, starts it. reasoningId is the item id. */
   | { type: "reasoning.delta"; providerThreadId: string; providerTurnId: string; reasoningId: string; text: string }
   /** text is the whole item, sent only when none of it streamed. */
@@ -129,6 +133,9 @@ export class CodexAppServerClient {
   private readonly restoring = new Set<string>();
   /** Threads whose turns may only look, where ZLI approves fewer of its own tools. */
   private readonly readOnlyThreads = new Set<string>();
+  private readonly ownThreads = new Set<string>();
+  /** The thread that started each sub-agent, by the sub-agent's own thread. */
+  private readonly startedBy = new Map<string, string>();
   /**
    * Reasoning items in progress, by item id, with the stream they follow. Codex can send both a
    * summary and the raw reasoning; the first one to arrive is kept so the text is not doubled.
@@ -221,10 +228,25 @@ export class CodexAppServerClient {
    * with counts over what was asked, since its own config decides when nothing was.
    */
   private noteSandbox(providerThreadId: string, policy: unknown): void {
+    this.ownThreads.add(providerThreadId);
     if (policy === undefined) return;
     const type = typeof policy === "string" ? policy : (policy as { type?: unknown } | null)?.type;
     if (type === "read-only" || type === "readOnly") this.readOnlyThreads.add(providerThreadId);
     else this.readOnlyThreads.delete(providerThreadId);
+  }
+
+  /**
+   * A sub-agent may do what the thread that started it may. Its first call can come before Codex names that thread;
+   * until then it counts as read-only while any thread here is.
+   */
+  private isReadOnly(providerThreadId: string): boolean {
+    let owner = providerThreadId;
+    const passed = new Set<string>();
+    for (let next = this.startedBy.get(owner); next && !passed.has(next); next = this.startedBy.get(owner)) {
+      passed.add(next);
+      owner = next;
+    }
+    return this.readOnlyThreads.has(owner) || (!this.ownThreads.has(owner) && this.readOnlyThreads.size > 0);
   }
 
   async sendTurn(input: CodexTurnInput): Promise<CodexTurnResult> {
@@ -308,10 +330,15 @@ export class CodexAppServerClient {
     const key = String(requestId);
     const pending = this.serverRequests.get(key);
     this.serverRequests.delete(key);
-    await this.peer.respond(
-      pending?.id ?? JsonRpcId.parse(requestId),
-      pending ? serverRequestResult(pending, result) : result,
-    );
+    try {
+      await this.peer.respond(
+        pending?.id ?? JsonRpcId.parse(requestId),
+        pending ? serverRequestResult(pending, result) : result,
+      );
+    } catch (error) {
+      if (pending) this.serverRequests.set(key, pending);
+      throw error;
+    }
   }
 
   async readThread(providerThreadId: string): Promise<{ providerThreadId: string; turns: unknown[] }> {
@@ -382,6 +409,12 @@ export class CodexAppServerClient {
       return;
     }
     this.noteFileChange(method, params);
+    if (method === "item/completed") {
+      const seen = codexSubAgent(params);
+      if (seen?.subAgent.kind === "started") this.startedBy.set(seen.subAgent.agentThreadId, seen.providerThreadId);
+      const event = seen && ({ type: "subagent.seen", ...seen } as const);
+      if (event && !this.isRestoredHistory(event)) this.emit(event);
+    }
     if (method === "thread/tokenUsage/updated") {
       const usage = this.turnUsage(params);
       if (usage) this.emit(usage);
@@ -420,7 +453,7 @@ export class CodexAppServerClient {
     const requestId = String(id);
     this.serverRequests.set(requestId, { id, kind, params });
     const tool = kind === "elicitation" ? mcpToolCall(params) : undefined;
-    if (tool && this.approveTool?.(tool.server, tool.tool, this.readOnlyThreads.has(String(params.threadId ?? "")))) {
+    if (tool && this.approveTool?.(tool.server, tool.tool, this.isReadOnly(String(params.threadId ?? "")))) {
       void this.respondToRequest(requestId, { decision: "accept" }).catch(() => undefined);
       return;
     }

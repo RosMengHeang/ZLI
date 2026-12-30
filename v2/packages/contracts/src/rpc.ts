@@ -47,6 +47,7 @@ import {
   ProviderCapabilities,
   ProviderKind,
   ReasoningEffort,
+  SubAgentRecipient,
   ThreadActivityProjection,
   ThreadAttachmentReadCommand,
   ThreadAttachmentUpload,
@@ -241,6 +242,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     steer: z.boolean().optional(),
     /** Another agent sent it, not the person: the chat shows it as that agent's message. */
     fromThreadId: ThreadId.optional(),
+    /** Written on a sub-agent's page: the main agent passes it on, and the chat shows it as one quiet line. */
+    toSubAgent: SubAgentRecipient.optional(),
     /** ZLI picking up cut-off work by itself: refused once the person has stopped the agent. */
     unlessStopped: z.literal(true).optional(),
     /**
@@ -308,6 +311,18 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   }),
   /** Reads every kept step of these chats. Answered by the server; never stored in the event log. */
   z.object({ type: z.literal("thread.steps"), threadIds: z.array(ThreadId).min(1).max(50) }),
+  /**
+   * Reads the conversation of a sub-agent the agent CLI started by itself, from the CLI's own files. `known` is
+   * the revision the client already has. Answered by the server; never stored in the event log.
+   */
+  z.object({
+    type: z.literal("subAgent.transcript"),
+    threadId: ThreadId,
+    activityId: z.string().min(1).max(200),
+    known: z.string().min(1).max(100).optional(),
+  }),
+  /** Ends one sub-agent the agent CLI started by itself. Answered by the server; never stored in the event log. */
+  z.object({ type: z.literal("subAgent.stop"), threadId: ThreadId, activityId: z.string().min(1).max(200) }),
   /**
    * Shows a page or an image in the chat, from an agent's show_html or show_image call. It lands in the
    * thread's running turn. The image bytes are stored before the command is recorded, as with thread.send.
@@ -575,6 +590,26 @@ export const ThreadStepsResult = z.object({
 });
 export type ThreadStepsResult = z.infer<typeof ThreadStepsResult>;
 
+/**
+ * Answer to `subAgent.transcript`. The messages and steps have the shape of a chat's own, so they are drawn the
+ * same way. `none` means the CLI kept no transcript, or has not written it yet. `cut` means older ones were left out.
+ */
+export const SubAgentTranscriptResult = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("none") }),
+  z.object({ state: z.literal("unchanged") }),
+  z.object({
+    state: z.literal("read"),
+    revision: z.string().min(1).max(100),
+    /** The CLI's id for the sub-agent, which its main agent uses to message it. */
+    agentId: z.string().min(1).max(200),
+    cut: z.boolean(),
+    /** The CLI does not show what was written to this sub-agent, so nothing says whether a message reached it. */
+    messagesHidden: z.boolean().optional(),
+    messages: z.array(ThreadMessageProjection),
+    activities: z.array(ThreadActivityProjection),
+  }),
+]);
+export type SubAgentTranscriptResult = z.infer<typeof SubAgentTranscriptResult>;
 /** Answer to `thread.history`. `lost` means older messages existed but are no longer stored anywhere. */
 export const ThreadHistoryResult = z.object({
   messages: z.array(ThreadMessageProjection),

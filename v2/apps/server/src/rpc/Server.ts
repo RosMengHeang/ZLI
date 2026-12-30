@@ -64,8 +64,11 @@ import {
   type SavedAcpAgent,
   SKILL_COMMAND_TYPES,
   type SkillCommand,
+  type SubAgentTranscriptResult,
   TerminalId,
   type TerminalReadResult,
+  type ThreadId,
+  type ThreadProjection,
   type ThreadVisualData,
   USAGE_COMMAND_TYPES,
   type UsageCommand,
@@ -195,6 +198,15 @@ type RpcServerOptions = {
     save(settings: AgentSettings): Promise<AgentSettings>;
     idleCompact?(plan: IdleCompactPlan): void;
   };
+  /** Reads a sub-agent's conversation from its CLI's files. Without it, there is never one to show. */
+  subAgentTranscript?: (
+    thread: ThreadProjection,
+    request: { threadId: string; activityId: string; known?: string | undefined },
+    /** The chat's folder. */
+    cwd: string | undefined,
+  ) => Promise<SubAgentTranscriptResult>;
+  /** Ends one sub-agent an agent started by itself. Without it, that is answered as unavailable. */
+  stopSubAgent?: (input: { threadId: ThreadId; activityId: string }) => Promise<void>;
   /** Folders found in past Claude Code and Codex sessions. Without it, the scan is answered as unavailable. */
   history?: Pick<AgentHistoryScanner, "scan">;
   /** Looks for agent CLIs again without the cache. */
@@ -244,6 +256,8 @@ export class RpcServer {
   private readonly plugins: PluginStore | undefined;
   private readonly accounts: RpcServerOptions["accounts"];
   private readonly accountSignIns: RpcServerOptions["accountSignIns"];
+  private readonly subAgentTranscript: RpcServerOptions["subAgentTranscript"];
+  private readonly stopSubAgent: RpcServerOptions["stopSubAgent"];
   private readonly history: RpcServerOptions["history"];
   private readonly refreshProviders: RpcServerOptions["refreshProviders"];
   private readonly clearProviderProblem: RpcServerOptions["clearProviderProblem"];
@@ -283,6 +297,8 @@ export class RpcServer {
     this.terminalInput = options.terminalInput;
     this.fileService = options.fileService ?? new FileService();
     this.discoverProviders = options.discoverProviders;
+    this.subAgentTranscript = options.subAgentTranscript;
+    this.stopSubAgent = options.stopSubAgent;
     this.history = options.history;
     this.refreshProviders = options.refreshProviders;
     this.clearProviderProblem = options.clearProviderProblem;
@@ -690,6 +706,58 @@ export class RpcServer {
           error: {
             code: "internal",
             message: error instanceof Error ? error.message : "The chat's steps could not be read.",
+            retryable: true,
+          },
+        },
+      });
+    }
+    return true;
+  }
+
+  /** What a sub-agent the CLI started by itself said and did, from the CLI's own files. Reading it records nothing. */
+  private async handleSubAgentTranscript(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "subAgent.transcript") return false;
+    try {
+      const { threads, worktrees } = await this.engine.projection();
+      const thread = threads.find((entry) => entry.threadId === command.threadId);
+      const cwd = worktrees.find((entry) => entry.worktreeId === thread?.worktreeId)?.path;
+      const result: SubAgentTranscriptResult =
+        thread && this.subAgentTranscript ? await this.subAgentTranscript(thread, command, cwd) : { state: "none" };
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "The sub-agent's conversation could not be read.",
+            retryable: true,
+          },
+        },
+      });
+    }
+    return true;
+  }
+
+  private async handleSubAgentStop(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "subAgent.stop") return false;
+    try {
+      if (!this.stopSubAgent) throw new Error("Sub-agents cannot be stopped here.");
+      await this.stopSubAgent({ threadId: command.threadId, activityId: command.activityId });
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true } });
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "The sub-agent was not stopped.",
             retryable: true,
           },
         },
@@ -1579,6 +1647,8 @@ export class RpcServer {
         if (await this.handleProjectBranch(client, message.data.request)) return;
         if (await this.handleThreadHistory(client, message.data.request)) return;
         if (await this.handleThreadSteps(client, message.data.request)) return;
+        if (await this.handleSubAgentTranscript(client, message.data.request)) return;
+        if (await this.handleSubAgentStop(client, message.data.request)) return;
         if (await this.handleMcpCommand(client, message.data.request)) return;
         if (await this.handleSkillCommand(client, message.data.request)) return;
         if (await this.handlePluginCommand(client, message.data.request)) return;

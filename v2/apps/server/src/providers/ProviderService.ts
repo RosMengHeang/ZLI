@@ -132,6 +132,10 @@ export interface ProviderAdapter {
    * that turn is no longer running, and the caller then sends the message as a turn of its own.
    */
   steerTurn?(input: ProviderSteerInput): Promise<void>;
+  /** Ends one sub-agent the agent started by itself, by the id of its step. The agent and the others carry on. */
+  stopSubAgent?(input: { threadId: ThreadId; activityId: string }): Promise<void>;
+  /** The recorded turns of a sub-agent that runs as a thread of its own, for an agent without session files to read. */
+  readSubAgent?(input: { agentThreadId: string; account?: ProviderAccount }): Promise<readonly unknown[]>;
   respondToRequest(input: { threadId: ThreadId; requestId: string; decision: unknown }): Promise<void>;
   respondToUserInput(input: { threadId: ThreadId; requestId: string; answers: Record<string, string> }): Promise<void>;
   stopSession(input: { threadId: ThreadId }): Promise<void>;
@@ -161,6 +165,9 @@ export class ProviderServiceError extends Error {
       | "session_exists"
       | "unsupported"
       | "request_failed"
+      /** The agent no longer waits for this answer, so trying again cannot help. */
+      | "request_gone"
+      | "not_running"
       | "cli_missing",
     message: string,
     options?: ErrorOptions,
@@ -419,6 +426,22 @@ export class ProviderService {
 
   async interruptTurn(input: { threadId: ThreadId; turnId?: string }): Promise<void> {
     await this.adapterFor(input.threadId).interruptTurn(input);
+  }
+
+  async readSubAgent(
+    provider: ProviderKind,
+    input: { agentThreadId: string; account?: ProviderAccount },
+  ): Promise<readonly unknown[]> {
+    return (await this.registry.get(provider)?.readSubAgent?.(input)) ?? [];
+  }
+
+  async stopSubAgent(input: { threadId: ThreadId; activityId: string }): Promise<void> {
+    if (!this.sessions.has(input.threadId))
+      throw new ProviderServiceError("session_missing", "This sub-agent is not running anymore.");
+    const adapter = this.adapterFor(input.threadId);
+    if (!adapter.stopSubAgent)
+      throw new ProviderServiceError("unsupported", "This agent cannot stop one sub-agent. Stop the agent instead.");
+    await adapter.stopSubAgent(input);
   }
 
   async steerTurn(input: ProviderSteerInput): Promise<void> {

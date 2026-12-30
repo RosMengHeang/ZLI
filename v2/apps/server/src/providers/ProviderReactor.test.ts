@@ -24,6 +24,7 @@ import {
   type ProviderEvent,
   ProviderRegistry,
   ProviderService,
+  ProviderServiceError,
   type ProviderSession,
   type ProviderSessionStart,
   type ProviderTurnInput,
@@ -422,6 +423,19 @@ describe("ProviderReactor", () => {
     expect(discovery).not.toHaveBeenCalled();
     const other = ThreadId.parse("10000000-0000-4000-8000-000000000998");
     expect(await sends("@Haiku 5.5 is done", other)).toBe("@Haiku 5.5 is done");
+    // Words for a sub-agent are passed on, not acted on.
+    const relayed = "For Fix poller: ask @Haiku 5.5 about it";
+    await dispatch({
+      type: "thread.queue",
+      queueId: "relayed",
+      threadId,
+      text: relayed,
+      toSubAgent: { activityId: `${threadId}:sub`, name: "Fix poller" },
+    });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.at(-1)?.text).toBe(relayed);
+    adapter.emit({ type: "turn.completed", threadId, turnId: `turn-${turns}`, status: "completed" });
+    await reactor.waitForIdle();
     // A pick says all it needs, even when ZLI cannot list the agents.
     discovery.mockRejectedValueOnce(new Error("no agents"));
     expect(await sends("Ask @Haiku 5.5 · Claude Code · Work [claude-code/acc-1/claude-haiku-5-5]")).toContain(
@@ -2346,6 +2360,179 @@ describe("ProviderReactor open requests", () => {
     laterService.dispose();
   });
 
+  describe("from a sub-agent in the background", () => {
+    async function asking(adapter: FakeAdapter) {
+      const chat = await setup(adapter);
+      await chat.dispatch({ type: "thread.respond", threadId, requestId: "approval-1", decision: { approved: true } });
+      const agent = { activityId: "sub", subAgent: "Fix poller", kind: "tool" as const, title: "Agent" };
+      const row = (status: "running" | "completed") =>
+        adapter.emit({ type: "activity", threadId, turnId: "provider-turn", activity: { ...agent, status } });
+      row("running");
+      adapter.emit({
+        type: "approval.requested",
+        threadId,
+        requestId: "sub-1",
+        payload: { command: "ls", subAgent: { name: "Fix poller", activityId: `${threadId}:sub` } },
+      });
+      await chat.reactor.waitForIdle();
+      adapter.emit({ type: "turn.completed", threadId, turnId: "provider-turn", status: "completed" });
+      await chat.reactor.waitForIdle();
+      return { ...chat, row };
+    }
+
+    it("stays open after the turn, and the answer leaves the chat idle", async () => {
+      const adapter = new FakeAdapter();
+      const { reactor, dispatch, state, cleanup } = await asking(adapter);
+      expect(await state()).toMatchObject({ status: "waiting", requests: ["sub-1"] });
+      await dispatch({ type: "thread.respond", threadId, requestId: "sub-1", decision: { approved: true } });
+      await reactor.waitForIdle();
+      expect(adapter.decisions).toHaveLength(2);
+      expect(await state()).toEqual(closed);
+      await cleanup();
+    });
+
+    it("still waits for the answer after the main agent's next turn is stopped", async () => {
+      const adapter = new FakeAdapter();
+      const { reactor, dispatch, state, cleanup } = await asking(adapter);
+      adapter.emit({ type: "turn.started", threadId, turnId: "provider-turn-2" });
+      await reactor.waitForIdle();
+      expect((await state()).status).toBe("working");
+      await dispatch({ type: "thread.interrupt", threadId });
+      await reactor.waitForIdle();
+      expect(await state()).toMatchObject({ status: "waiting", requests: ["sub-1"] });
+      await cleanup();
+    });
+
+    it("closes with the chat when the main agent's next turn fails, and the chat stays failed", async () => {
+      const adapter = new FakeAdapter();
+      const { reactor, state, cleanup } = await asking(adapter);
+      adapter.emit({ type: "turn.started", threadId, turnId: "provider-turn-2" });
+      await reactor.waitForIdle();
+      adapter.emit({
+        type: "turn.completed",
+        threadId,
+        turnId: "provider-turn-2",
+        status: "failed",
+        errorMessage: "stream disconnected",
+      });
+      await reactor.waitForIdle();
+      expect(await state()).toEqual({ ...closed, status: "failed" });
+      await cleanup();
+    });
+
+    it("closes when the sub-agent ends, and what was queued goes out", async () => {
+      const adapter = new FakeAdapter();
+      const { reactor, dispatch, state, row, cleanup } = await asking(adapter);
+      await dispatch({ type: "thread.queue", queueId: "later", threadId, text: "next" });
+      await reactor.waitForIdle();
+      expect(adapter.turnInputs).toHaveLength(1);
+      row("completed");
+      await reactor.waitForIdle();
+      expect((await state()).requests).toEqual([]);
+      expect(adapter.turnInputs.map((input) => input.text)).toEqual(["clean the build folder", "next"]);
+      await cleanup();
+    });
+
+    it("does not fail the chat when the sub-agent is gone before the answer", async () => {
+      const adapter = new FakeAdapter();
+      const { reactor, dispatch, state, cleanup } = await asking(adapter);
+      adapter.respondToRequest = async () => {
+        throw new ProviderServiceError("request_gone", "Claude approval request not found.");
+      };
+      await dispatch({ type: "thread.respond", threadId, requestId: "sub-1", decision: { approved: true } });
+      await reactor.waitForIdle();
+      expect(await state()).toEqual(closed);
+      await cleanup();
+    });
+
+    it("keeps the card when the answer did not get through, so it can be sent again", async () => {
+      const adapter = new FakeAdapter();
+      const { engine, reactor, dispatch, state, cleanup } = await asking(adapter);
+      const respond = adapter.respondToRequest.bind(adapter);
+      adapter.respondToRequest = async () => {
+        throw new Error("The pipe is closed.");
+      };
+      const answer = () =>
+        dispatch({ type: "thread.respond", threadId, requestId: "sub-1", decision: { approved: true } });
+      await answer();
+      await reactor.waitForIdle();
+      expect(await state()).toMatchObject({ status: "waiting", requests: ["sub-1"] });
+      expect((await engine.projection()).messages?.at(-1)).toMatchObject({
+        role: "system",
+        text: "Your answer did not reach Fix poller. The pipe is closed. Try again.",
+      });
+      adapter.respondToRequest = respond;
+      await answer();
+      await reactor.waitForIdle();
+      expect(await state()).toEqual(closed);
+      await cleanup();
+    });
+
+    const helper = ThreadId.parse("00000000-0000-4000-8000-000000000905");
+    async function takeOver(adapter: FakeAdapter & { stopSubAgent?: ProviderAdapter["stopSubAgent"] }) {
+      const chat = await asking(adapter);
+      adapter.emit({ type: "provider.error", threadId, message: "Codex crashed" });
+      await chat.reactor.waitForIdle();
+      const start = (id: ThreadId) =>
+        chat.dispatch({
+          type: "thread.start",
+          threadId: id,
+          worktreeId,
+          provider: "codex",
+          cwd: "ignored",
+          startedBy: threadId,
+          nativeTaskId: `${threadId}:sub`,
+          permissionMode: "read-only",
+          shareWorktree: true,
+        });
+      await start(helper);
+      const started = (id = helper) => adapter.startInputs.some((input) => input.threadId === id);
+      const status = async () =>
+        (await chat.engine.projection()).threads.find((thread) => thread.threadId === helper)?.status;
+      return { ...chat, start, started, status };
+    }
+
+    it("starts the agent that takes a task over only once the original has stopped", async () => {
+      let stopped = () => {};
+      const asked: unknown[] = [];
+      const adapter = Object.assign(new FakeAdapter(), {
+        stopSubAgent: (input: unknown) => {
+          asked.push(input);
+          return new Promise<void>((resolve) => {
+            stopped = resolve;
+          });
+        },
+      });
+      const { reactor, started, cleanup } = await takeOver(adapter);
+      await vi.waitFor(() => expect(asked).toEqual([{ threadId, activityId: "sub" }]));
+      expect(started()).toBe(false);
+      stopped();
+      await reactor.waitForIdle();
+      expect(started()).toBe(true);
+      await cleanup();
+    });
+
+    it("does not start it while the original cannot be stopped, and another try can", async () => {
+      let code: "request_failed" | "not_running" = "request_failed";
+      const adapter = Object.assign(new FakeAdapter(), {
+        stopSubAgent: async () => {
+          throw new ProviderServiceError(code, "Codex did not confirm the stop.");
+        },
+      });
+      const { reactor, start, started, status, cleanup } = await takeOver(adapter);
+      await reactor.waitForIdle();
+      expect(started()).toBe(false);
+      expect(await status()).toBe("failed");
+      code = "not_running";
+      const second = ThreadId.parse("00000000-0000-4000-8000-000000000906");
+      await start(second);
+      await reactor.waitForIdle();
+      expect(started()).toBe(false);
+      expect(started(second)).toBe(true);
+      await cleanup();
+    });
+  });
+
   it("does not fail the chat when an answer loses a race with the session ending", async () => {
     const adapter = new (class extends FakeAdapter {
       override async respondToRequest(): Promise<void> {
@@ -2616,6 +2803,14 @@ describe("ProviderReactor usage", () => {
       "turn-2 tree-4-2",
       "turn-3 tree-4-3",
     ]);
+    // A turn the agent starts by itself, as when a sub-agent reports, has its files saved too.
+    adapter.emit({ type: "turn.started", threadId, turnId: "own" });
+    await reactor.waitForIdle();
+    expect((await engine.projection()).threads[0]?.status).toBe("working");
+    adapter.emit({ type: "turn.completed", threadId, turnId: "own", status: "completed" });
+    await reactor.waitForIdle();
+    expect(recorded.at(-1)).toEqual([threadId, "own", "tree-4-4"]);
+    expect((await engine.projection()).threads[0]?.status).toBe("idle");
     reactor.stop();
     await service.stopAll();
     service.dispose();

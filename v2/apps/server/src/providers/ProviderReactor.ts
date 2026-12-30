@@ -25,6 +25,7 @@ import {
   type RuntimeProjection,
   requestGroup,
   requestMessage,
+  requestSubAgent,
   type ThreadAttachment,
   ThreadId,
   type ThreadProjection,
@@ -487,6 +488,7 @@ export class ProviderReactor {
 
   private async start(intent: StartIntent): Promise<void> {
     try {
+      await this.endOriginal(intent.thread);
       const input = await this.sessionInput(intent.thread, intent.cwd);
       const { forkOf, carries } = intent.thread;
       const session = forkOf
@@ -505,6 +507,27 @@ export class ProviderReactor {
       await this.status(intent.thread.threadId, "idle", { capabilities: this.sessionCapabilities(session) });
     } catch (error) {
       await this.fail(intent.thread.threadId, error, "Provider session failed to start.");
+    }
+  }
+
+  /**
+   * An agent that takes over a sub-agent's task starts only once that one has stopped. A failed chat closes its
+   * sub-agents' rows, but its process, and what the sub-agents do in the same files, can go on.
+   */
+  private async endOriginal({ startedBy: owner, nativeTaskId }: StartIntent["thread"]): Promise<void> {
+    if (!owner || !nativeTaskId) return;
+    const threadId = ThreadId.parse(owner);
+    await this.parked.get(owner)?.stopped;
+    if (!this.service.hasSession(threadId)) return;
+    const activityId = nativeTaskId.startsWith(`${owner}:`) ? nativeTaskId.slice(owner.length + 1) : nativeTaskId;
+    try {
+      await this.service.stopSubAgent({ threadId, activityId });
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "not_running" || code === "session_missing") return;
+      if (code !== "unsupported") throw error;
+      const { threads } = await this.engine.projection();
+      if (threads.find((thread) => thread.threadId === owner)?.status === "failed") await this.closeSession(owner);
     }
   }
 
@@ -939,6 +962,7 @@ ${prompt}`
           ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
           ...(intent.context ? { context: intent.context } : {}),
           ...(intent.fromThreadId ? { fromThreadId: intent.fromThreadId } : {}),
+          ...(intent.toSubAgent ? { toSubAgent: intent.toSubAgent } : {}),
         },
       });
     } catch (error) {
@@ -971,10 +995,11 @@ ${prompt}`
   }
 
   /** Tells the agent how to start the models the person's message names. */
-  private async pickNote({ text, fromThreadId }: SendIntent): Promise<string | undefined> {
+  private async pickNote({ text, fromThreadId, toSubAgent }: SendIntent): Promise<string | undefined> {
     // A quote or a log the person attached can hold names nobody picked.
     const said = authoredText(text);
-    if (fromThreadId || !MENTION.test(said)) return undefined;
+    // Words for a sub-agent are only passed on, so a model they name is not this agent's to start.
+    if (fromThreadId || toSubAgent || !MENTION.test(said)) return undefined;
     try {
       const [providers, accounts] = await Promise.all([
         this.service.knownProviders().catch(() => undefined),
@@ -1070,6 +1095,7 @@ ${prompt}`
         this.recordCheckpoint(threadId, active);
       }
       await this.status(threadId, "idle", active ? { turnId: active, cutShort: "stopped" } : {});
+      await this.waitForSubAgents(threadId);
     } catch (error) {
       await this.fail(threadId, error, "Provider interruption failed.");
     }
@@ -1084,6 +1110,7 @@ ${prompt}`
       this.endTurn(threadId, turnId);
       this.recordCheckpoint(threadId, turnId);
       await this.status(threadId, "idle", { turnId, cutShort: "stopped" });
+      await this.waitForSubAgents(threadId);
     } catch (error) {
       await this.fail(threadId, error, "Provider interruption failed.");
     }
@@ -1153,6 +1180,7 @@ ${prompt}`
       if (this.turnEnded(event.threadId, event.turnId)) return;
       this.activeTurns.set(event.threadId, event.turnId);
       this.track(this.status(event.threadId, "working", { turnId: event.turnId }));
+      if (!this.sending.has(event.threadId)) this.track(this.noteOwnTurn(event.threadId, event.turnId));
       return;
     }
     if (event.type === "activity") {
@@ -1205,10 +1233,11 @@ ${prompt}`
         ...(capabilities ? { capabilities } : {}),
         ...(failed ? { errorMessage: event.errorMessage ?? "The turn failed." } : {}),
       });
+      const settled = idle.then(() => this.waitForSubAgents(event.threadId));
       this.track(
         event.status === "completed" && !event.errorMessage
-          ? idle.then(() => this.suggestNextStep(event.threadId))
-          : idle,
+          ? settled.then(() => this.suggestNextStep(event.threadId))
+          : settled,
       );
       return;
     }
@@ -1375,6 +1404,15 @@ ${prompt}`
     const ended = this.endedTurns.get(threadId) ?? [];
     ended.push(turnId);
     this.endedTurns.set(threadId, ended.slice(-MAX_ENDED_TURNS));
+  }
+
+  /** A turn the agent started by itself had no send to take its files before. */
+  private async noteOwnTurn(threadId: string, turnId: string): Promise<void> {
+    const key = turnKey(threadId, turnId);
+    if (this.turnStarts.has(key)) return;
+    const start = await this.checkpoints?.capture(threadId);
+    // One that is over already may have changed files first, so what this saw is no start to undo to.
+    if (start && this.activeTurns.get(threadId) === turnId) this.turnStarts.set(key, start);
   }
 
   private recordCheckpoint(threadId: string, turnId: string): void {
@@ -1830,7 +1868,7 @@ ${prompt}`
       await this.service.respondToRequest({ threadId: ThreadId.parse(threadId), requestId, decision });
       await this.resolveRequest(threadId, requestId);
     } catch (error) {
-      if (await this.requestOpen(requestId)) await this.fail(threadId, error, "Approval response failed.");
+      await this.answerFailed(threadId, requestId, error, "Approval response failed.");
     }
   }
 
@@ -1843,7 +1881,7 @@ ${prompt}`
       await this.service.respondToUserInput({ threadId: ThreadId.parse(threadId), requestId, answers });
       await this.resolveRequest(threadId, requestId);
     } catch (error) {
-      if (await this.requestOpen(requestId)) await this.fail(threadId, error, "User input response failed.");
+      await this.answerFailed(threadId, requestId, error, "User input response failed.");
     }
   }
 
@@ -1885,10 +1923,41 @@ ${prompt}`
 
   /**
    * An answer can race a Stop or a session end, which close the request. The agent has nothing left to
-   * answer then, so its refusal is not a failure of the chat.
+   * answer then, so its refusal is not a failure of the chat. Neither is that of a sub-agent that is gone. One that
+   * still waits keeps its card, so the person can answer again.
    */
-  private async requestOpen(requestId: string): Promise<boolean> {
-    return ((await this.engine.projection()).requests ?? []).some((request) => request.requestId === requestId);
+  private async answerFailed(threadId: string, requestId: string, error: unknown, fallback: string): Promise<void> {
+    const open = ((await this.engine.projection()).requests ?? []).find((request) => request.requestId === requestId);
+    if (!open) return;
+    const asker = requestSubAgent(open);
+    if (!asker) {
+      await this.fail(threadId, error, fallback);
+      return;
+    }
+    const code = errorCode(error);
+    const gone = code === "request_gone" || code === "session_missing";
+    if (gone || !this.service.hasSession(ThreadId.parse(threadId))) {
+      await this.resolveRequest(threadId, requestId);
+      return;
+    }
+    const reason = error instanceof Error && error.message.trim() ? ` ${error.message.trim()}` : "";
+    await this.message(threadId, "system", `Your answer did not reach ${asker.name}.${reason} Try again.`);
+  }
+
+  /** The main agent's turn is over, but a sub-agent it left working asked something the person has not answered. */
+  private async waitForSubAgents(threadId: string): Promise<void> {
+    if (this.activeTurns.has(threadId)) return;
+    const { requests } = await this.engine.projection();
+    if (requests?.some((request) => request.threadId === threadId && requestSubAgent(request)))
+      await this.status(threadId, "waiting");
+  }
+
+  /** Nobody waits for the answer once the sub-agent that asked has ended. */
+  private async closeSubAgentRequests(threadId: string, activityId: string): Promise<void> {
+    const { requests } = await this.engine.projection();
+    for (const request of requests ?? [])
+      if (request.threadId === threadId && requestSubAgent(request)?.activityId === activityId)
+        await this.resolveRequest(threadId, request.requestId);
   }
 
   private request(
@@ -1920,8 +1989,13 @@ ${prompt}`
       .then((receipt) => receipt.status !== "rejected");
   }
 
-  /** Answering a request resumes the same turn, so the thread goes back to working, not idle. */
-  private resolveRequest(threadId: string, requestId: string): Promise<void> {
+  /**
+   * Answering a request resumes the same turn, so the thread goes back to working, not idle. A sub-agent can also
+   * ask after its main agent's turn, and then there is no turn to go back to.
+   */
+  private async resolveRequest(threadId: string, requestId: string): Promise<void> {
+    const open = ((await this.engine.projection()).requests ?? []).find((request) => request.requestId === requestId);
+    const running = this.activeTurns.has(threadId) || !open || !requestSubAgent(open);
     return this.dropRequest(threadId, requestId).then(async (resolved) => {
       // Already closed because the turn ended first, so the thread's status is already right.
       if (!resolved) return;
@@ -1929,7 +2003,7 @@ ${prompt}`
       const stillWaiting = (projection.requests ?? []).some(
         (request) => request.threadId === threadId && !isZliCard(request.requestId),
       );
-      await this.status(threadId, stillWaiting ? "waiting" : "working");
+      await this.status(threadId, stillWaiting ? "waiting" : running ? "working" : "idle");
     });
   }
 
@@ -1973,6 +2047,7 @@ ${prompt}`
       })
       .then(async () => {
         if (!activity.subAgent || activity.status === "running") return;
+        await this.closeSubAgentRequests(event.threadId, scopedActivityId(event.threadId, activity.activityId));
         const state = await this.engine.projection();
         if (
           state.threads.some((thread) => thread.threadId === event.threadId && thread.status === "idle") &&
@@ -2028,7 +2103,7 @@ ${prompt}`
     attachments: readonly ThreadAttachment[] = [],
     steered = false,
     /** Who sent it: with a thread, another agent did, so the chat shows it as that agent's, not the person's. */
-    { fromThreadId, queueId }: Pick<SendIntent, "fromThreadId" | "queueId"> = {},
+    { fromThreadId, queueId, toSubAgent }: Pick<SendIntent, "fromThreadId" | "queueId" | "toSubAgent"> = {},
   ): Promise<void> {
     if (this.deleted.has(threadId)) return Promise.resolve();
     const fromAgent = role === "user" && fromThreadId !== undefined;
@@ -2048,6 +2123,7 @@ ${prompt}`
             ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
             ...(steered ? { steered: true as const } : {}),
             ...(queueId ? { queueId } : {}),
+            ...(toSubAgent ? { toSubAgent } : {}),
           },
         },
       })
@@ -2084,6 +2160,10 @@ export function promptWithAttachments(text: string, attachments: readonly Thread
   if (images.length > 0) sections.push(`Attached images (read them from disk):\n${list(images)}`);
   if (texts.length > 0) sections.push(`Attached text the person pasted (read it from disk):\n${list(texts)}`);
   return sections.join("\n\n");
+}
+
+function errorCode(error: unknown): unknown {
+  return error instanceof Error && "code" in error ? error.code : undefined;
 }
 
 /** Provider call ids are only unique inside one session, and projected activities are keyed globally. */

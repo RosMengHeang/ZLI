@@ -88,6 +88,45 @@ describe("buildSubAgents & summarizeSubAgents", () => {
     expect(items[0]).toMatchObject({ status: "working", model: "sonnet" });
   });
 
+  it("calls a task stopped only when it did not finish, whatever its report says", () => {
+    const statusOf = (status: string) =>
+      buildSubAgents({
+        helpers: [],
+        activities: [],
+        providers: [],
+        worktrees,
+        hostWorktreeId: worktreeId,
+        seenAt: new Map(),
+        threads: [{ threadId: "lead", provider: "claude-code", status: "idle" }] as ThreadProjection[],
+        nativeActivities: [
+          { activityId: "call", threadId: "lead", subAgent: "Audit", status, detail: "Stopped" },
+        ] as ThreadActivityProjection[],
+      })[0]?.status;
+    expect([statusOf("failed"), statusOf("completed")]).toEqual(["stopped", "done"]);
+  });
+
+  it("lets a task be continued again when the agent that took it over never started", () => {
+    const attempt = (over: Partial<ThreadProjection>) =>
+      buildSubAgents({
+        helpers: [chatHelper({ threadId: "helper", startedBy: "lead" as ThreadId, nativeTaskId: "call", ...over })],
+        activities: [],
+        providers: [],
+        worktrees,
+        hostWorktreeId: worktreeId,
+        seenAt: new Map(),
+        threads: [{ threadId: "lead", provider: "claude-code", status: "idle" }] as ThreadProjection[],
+        nativeActivities: [
+          { activityId: "call", threadId: "lead", subAgent: "Audit", status: "failed" },
+        ] as ThreadActivityProjection[],
+      }).map((item) => [item.id, item.status]);
+    expect(attempt({ status: "failed" })).toEqual([
+      ["call", "failed"],
+      ["helper", "failed"],
+    ]);
+    expect(attempt({ status: "failed", providerSessionId: "session" })).toEqual([["helper", "failed"]]);
+    expect(attempt({ status: "starting" })).toEqual([["helper", "starting"]]);
+  });
+
   it("retains a task across accounts, counting active turn time instead of the recovery delay", () => {
     const first = chatHelper({
       threadId: "old",

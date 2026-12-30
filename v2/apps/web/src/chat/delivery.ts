@@ -169,6 +169,16 @@ export function rebuildPendingCommands(messageId: string): void {
   save(map);
 }
 
+/** Forgets an unanswered message unless what it sent still `fits`, so a changed one is not taken for a repeat. */
+export function forgetChangedDelivery(messageId: string, fits: (command: Record<string, unknown>) => boolean): void {
+  const state = load().get(messageId);
+  if (!state) return;
+  const same = Object.values(state.recipients).every(
+    (recipient) => recipient.status !== "unknown" || (recipient.command !== undefined && fits(recipient.command)),
+  );
+  if (!same) forgetDelivery(messageId);
+}
+
 /** Forgets a message, as when the person discards it. */
 export function forgetDelivery(messageId: string): void {
   const map = load();

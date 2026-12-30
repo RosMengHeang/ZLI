@@ -9,7 +9,7 @@ import {
   savedPermission,
 } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
-import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
+import { type ClaudeAgentCall, ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
 import {
   CursorAgentClient,
@@ -42,7 +42,7 @@ import {
   type MetroEnvSource,
 } from "./AcpProviderAdapter.js";
 import { ClaudeCodeProviderAdapter } from "./ClaudeCodeProviderAdapter.js";
-import { CodexProviderAdapter } from "./CodexProviderAdapter.js";
+import { CodexProviderAdapter, type CodexSubAgentRow } from "./CodexProviderAdapter.js";
 import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
 import { bareCodexConfig } from "./codexBare.js";
 import { DroidProviderAdapter } from "./DroidProviderAdapter.js";
@@ -246,6 +246,16 @@ export type ProviderRegistryOptions = {
   acpAgents?: readonly SavedAcpAgent[];
   /** Whether Claude guesses the person's next message after each turn. Read each time a Claude chat starts. */
   suggestPrompts?: () => boolean;
+  /** The chat's row for a Codex sub-agent from before Codex was started again. */
+  findCodexAgent?: (input: { threadId: string; agentThreadId: string }) => Promise<CodexSubAgentRow | undefined>;
+  /** The call that started a sub-agent before its session was picked up again, which can still wake up. */
+  findClaudeAgent?: (input: {
+    threadId: string;
+    agentId: string;
+    sessionId: string;
+    accountId?: string;
+    cwd: string;
+  }) => Promise<ClaudeAgentCall | undefined>;
 };
 
 export type { MetroEnvSource };
@@ -402,6 +412,7 @@ export function createProviderRegistry(
   };
   return new ProviderRegistry([
     new CodexProviderAdapter({
+      ...(options.findCodexAgent ? { findSubAgent: options.findCodexAgent } : {}),
       // One app server serves every Codex thread, so it starts without a worktree id and each thread adds its own.
       createClient: async ({ account }) =>
         CodexAppServerClient.connect({
@@ -436,6 +447,8 @@ export function createProviderRegistry(
         await trustFolder("claude-code", { cwd: input.cwd, account, trustedProjectPath });
         // Claude's config file sits in ZLI's own folder, so the tool host's token stays out of the project.
         const servers = await fileServers(worktreeId, input.cwd, callerThreadId);
+        const { findClaudeAgent } = options;
+        const sessionId = input.resumeSessionId;
         return ClaudeCodeClient.start({
           ...input,
           approveTool: runsWithoutAsking,
@@ -447,6 +460,18 @@ export function createProviderRegistry(
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
           // Nobody types in an unattended chat, so a guess there would only cost tokens.
           ...(!input.unattended && options.suggestPrompts?.() ? { promptSuggestions: true } : {}),
+          ...(findClaudeAgent && callerThreadId && sessionId
+            ? {
+                findAgent: (agentId: string) =>
+                  findClaudeAgent({
+                    threadId: callerThreadId,
+                    agentId,
+                    sessionId,
+                    ...(account ? { accountId: account.accountId } : {}),
+                    cwd: input.cwd,
+                  }),
+              }
+            : {}),
         });
       },
     }),

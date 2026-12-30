@@ -74,6 +74,64 @@ export function codexItemTool(
   };
 }
 
+/** One of Codex's own sub-agents, which runs as a thread of its own beside the one that started it. */
+export type CodexSubAgent = {
+  agentThreadId: string;
+  /** Its place in the agent tree, such as "/root/fix_tests". Only newer versions name one. */
+  path?: string;
+  prompt?: string;
+  model?: string;
+  /** `started` it, or gave it something more to do. */
+  kind: "started" | "messaged";
+};
+
+const MESSAGE_TOOLS: readonly unknown[] = ["sendInput", "resumeAgent", "sendMessage", "followupTask"];
+
+/**
+ * The sub-agent a thread started or wrote to. Codex reports it as collabAgentToolCall { tool, receiverThreadIds,
+ * prompt, model }, and with its newer sub-agents as subAgentActivity { kind, agentThreadId, agentPath }.
+ */
+export function codexSubAgent(
+  params: unknown,
+): { providerThreadId: string; providerTurnId: string; subAgent: CodexSubAgent } | undefined {
+  const parsed = ItemNotification.safeParse(params);
+  if (!parsed.success) return undefined;
+  const { item, threadId, turnId } = parsed.data;
+  const ids = { providerThreadId: threadId, providerTurnId: turnId };
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value : undefined);
+  if (item.type === "subAgentActivity") {
+    const agentThreadId = text(item.agentThreadId);
+    if (!agentThreadId || (item.kind !== "started" && item.kind !== "interacted")) return undefined;
+    const path = text(item.agentPath);
+    const model = text(item.model);
+    return {
+      ...ids,
+      subAgent: {
+        agentThreadId,
+        kind: item.kind === "started" ? "started" : "messaged",
+        ...(path ? { path } : {}),
+        ...(model ? { model } : {}),
+      },
+    };
+  }
+  if (item.type !== "collabAgentToolCall") return undefined;
+  const agentThreadId = Array.isArray(item.receiverThreadIds) ? text(item.receiverThreadIds[0]) : undefined;
+  if (!agentThreadId) return undefined;
+  const started = item.tool === "spawnAgent";
+  if (!started && !MESSAGE_TOOLS.includes(item.tool)) return undefined;
+  const prompt = started ? text(item.prompt) : undefined;
+  const model = started ? text(item.model) : undefined;
+  return {
+    ...ids,
+    subAgent: {
+      agentThreadId,
+      kind: started ? "started" : "messaged",
+      ...(prompt ? { prompt } : {}),
+      ...(model ? { model } : {}),
+    },
+  };
+}
+
 /**
  * A reasoning item { id, summary: string[], content: string[] }. summary is the readable summary
  * Codex shows by default; content is the raw reasoning, sent only when the model exposes it.
@@ -173,6 +231,12 @@ function itemShape(item: Record<string, unknown>): { name: string; input?: Recor
         },
       };
     }
+    case "collabagenttoolcall":
+      return item.tool === "sendInput" || item.tool === "sendMessage" || item.tool === "followupTask"
+        ? { name: "SendMessage", input: typeof item.prompt === "string" ? { message: item.prompt } : {} }
+        : undefined;
+    case "subagentactivity":
+      return item.kind === "interacted" ? { name: "SendMessage" } : undefined;
     case "imageview":
       return { name: "view", input: typeof item.path === "string" ? { path: item.path } : {} };
     default:
