@@ -335,6 +335,39 @@ class WindowTimeout extends Error {
   }
 }
 
+/**
+ * Runs `change`, which makes the page fill the screen or stop filling it, and waits until the window has settled.
+ * macOS animates both ways, and Electron loses a request to leave that comes during the animation: exitFullscreen()
+ * then never settles and the page stays full screen.
+ */
+export async function changeFullscreen(
+  { app, page }: DesktopFixture,
+  to: "enter" | "leave",
+  change: () => Promise<void>,
+): Promise<void> {
+  if (process.platform !== "darwin") {
+    await change();
+    return;
+  }
+  const window = await app.browserWindow(page);
+  const settled = await window.evaluateHandle((target, direction) => {
+    const state = { done: false };
+    const finish = () => {
+      state.done = true;
+    };
+    if (direction === "enter") target.once("enter-full-screen", finish);
+    else target.once("leave-full-screen", finish);
+    return state;
+  }, to);
+  await change();
+  await expect
+    .poll(() => settled.evaluate((state) => state.done), {
+      message: `the window finishes its animation to ${to} full screen`,
+      timeout: 15_000,
+    })
+    .toBe(true);
+}
+
 export async function closeDesktop(fixture: DesktopFixture): Promise<void> {
   await closeApp(fixture);
   await stopDesktopDaemon(fixture.root);
