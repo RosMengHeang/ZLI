@@ -23,12 +23,14 @@ import { AgentSection, settledAgent } from "./AgentSection.js";
 import {
   count,
   firstProject,
+  leftOutText,
   messageOf,
   NEW_PROJECT,
   nameOfMachine,
   Problem,
   ProjectSection,
   sentence,
+  TrackedSecrets,
 } from "./moveParts.js";
 import type { MoveApi, MoveRequest } from "./moves.js";
 import "./move.css";
@@ -325,10 +327,7 @@ function Contents({
   onChange(files: string[]): void;
 }) {
   const { source } = result;
-  const stays = [
-    ...(source.leftOut.length > 0 ? [`${count(source.leftOut.length, "file")} too big to send`] : []),
-    "sign-ins and keys",
-  ];
+  const stays = [...leftOutText(source.leftOut.filter((path) => !files.includes(path))), "sign-ins and keys"];
   return (
     <FormSection label="What goes">
       {result.notice ? <p className="form-section-hint">{result.notice}</p> : null}
@@ -339,6 +338,7 @@ function Contents({
         {source.attachments > 0 ? ` with ${count(source.attachments, "attachment")}` : ""}. Committed and new files go
         as they are, so check them for secrets. {sentence(stays.join(", "))} stay behind.
       </p>
+      <TrackedSecrets paths={source.envFiles} />
       {source.queued > 0 ? (
         <p className="form-section-hint">
           {count(source.queued, "queued message")} {source.queued === 1 ? "goes" : "go"} too. The agent starts on{" "}
@@ -348,7 +348,7 @@ function Contents({
       {source.ignored.length > 0 ? (
         <details className="move-ignored">
           <summary>
-            Files Git ignores stay behind too
+            Files Git ignores and .env files stay behind too
             {files.length > 0 ? `, except ${files.length}` : ""}
           </summary>
           <ul>

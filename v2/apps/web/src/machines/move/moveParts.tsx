@@ -1,4 +1,4 @@
-import type { MachineSummary, MoveProjectIdentity, MoveTarget } from "@zli-v2/contracts";
+import { isEnvFile, type MachineSummary, type MoveProjectIdentity, type MoveTarget } from "@zli-v2/contracts";
 import type { ReactNode } from "react";
 
 import { FormSection } from "../../ui/Choice.js";
@@ -69,5 +69,27 @@ export function ProjectSection({
 
 export const nameOfMachine = (entry: MachineSummary) => (entry.kind === "local" ? "this computer" : entry.label);
 export const count = (value: number, noun: string) => `${value.toLocaleString()} ${noun}${value === 1 ? "" : "s"}`;
+const named = (paths: readonly string[]) =>
+  [...paths.slice(0, 3), ...(paths.length > 3 ? [`${paths.length - 3} more`] : [])].join(", ");
+/** New files and folders that stay on this machine, for a list of what does. */
+export const leftOutText = (paths: readonly string[]) => {
+  const secrets = paths.filter(isEnvFile);
+  const others = paths.length - secrets.length;
+  return [
+    ...(secrets.length > 0 ? [`secrets in ${named(secrets)}`] : []),
+    ...(others > 0
+      ? [`${count(others, "new item")} (too big, a separate Git repository, or a name or path Git cannot read)`]
+      : []),
+  ];
+};
+/** Says which .env files go, since Git tracks them. */
+export function TrackedSecrets({ paths = [] }: { paths?: readonly string[] | undefined }) {
+  if (paths.length === 0) return null;
+  return (
+    <p className="form-section-hint">
+      Git tracks {named(paths)}, so {paths.length === 1 ? "it goes" : "they go"} too, with any secrets inside.
+    </p>
+  );
+}
 export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));

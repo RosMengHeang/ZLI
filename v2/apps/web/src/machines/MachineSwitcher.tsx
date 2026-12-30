@@ -53,7 +53,7 @@ export async function showMachine(machine: MachineBridge | undefined, machineId:
  */
 export function useMachineControls(
   machine: MachineBridge | undefined,
-  onError: (message: string) => void,
+  onError: (message: string | undefined) => void,
   /** Whether opening a sandbox also shows it. Showing one takes the window, which a half-filled form must avoid. */
   { showOpened = true }: { showOpened?: boolean } = {},
 ) {
@@ -73,6 +73,7 @@ export function useMachineControls(
 
   const run = (action: () => Promise<unknown>) => {
     setBusy(true);
+    onError(undefined);
     void action()
       .catch(fail)
       .finally(() => setBusy(false));
@@ -240,6 +241,14 @@ export function useMachineControls(
         run: () => run(() => machine.disconnect(entry.machineId)),
       });
     }
+    if (connected && entry.runtime === "running") {
+      list.push({
+        label: `Stop ZLI on ${kind}…`,
+        icon: "stop",
+        title: `Stops every agent and terminal there. Opening the ${kind} starts ZLI again, updated if needed.`,
+        run: () => run(() => machine.stop(entry.machineId)),
+      });
+    }
     if (state === "running" && CLOUD_PROVIDER_PLANS[provider].canPause) {
       list.push({
         label: "Pause sandbox",
@@ -270,7 +279,7 @@ export function useMachineControls(
       list.push({
         label: "Remove from ZLI",
         icon: "x",
-        title: `Forgets it here. The ${kind} itself stays.`,
+        title: `Hides it here. It stays in your ${CLOUD_PROVIDER_PLANS[provider].displayName} account and may still cost money.`,
         run: () => run(() => machine.remove(entry.machineId)),
       });
     }
@@ -361,7 +370,7 @@ function HostStatus({
         </Button>
       ) : entry.problem?.code === "host-key-changed" || entry.problem?.code === "revoked" ? null : (
         <Button size="xs" variant="secondary" disabled={busy} onClick={onConnect}>
-          {entry.cloud && isAsleep(entry) ? "Wake" : "Reconnect"}
+          {entry.cloud && isAsleep(entry) ? "Open" : "Reconnect"}
         </Button>
       )}
     </>
@@ -377,7 +386,7 @@ export function MachineRow({
   onError,
 }: {
   machine: MachineBridge | undefined;
-  onError(message: string): void;
+  onError(message: string | undefined): void;
 }) {
   const controls = useMachineControls(machine, onError);
   const { view, identity, shown, busy } = controls;
@@ -409,7 +418,7 @@ export function MachineRow({
       if (actions.length > 0) list.push({ heading: entry.label }, ...actions);
     }
     if (machine?.cloud) {
-      list.push({ label: "Sandboxes and servers…", icon: "globe", run: () => controls.openAdd("cloud") });
+      list.push({ label: "Cloud machines…", icon: "globe", run: () => controls.openAdd("cloud") });
     }
     if (controls.canAddMore) {
       list.push({ label: "Add a remote machine…", icon: "plus", run: () => controls.openAdd() });

@@ -71,8 +71,8 @@ export function MachinesSection() {
           <div className="account-add machine-add">
             <button type="button" disabled={busy} onClick={() => controls.openAdd("cloud")}>
               <Icon name="globe" size={18} />
-              <span className="account-add-label">Sandboxes and servers</span>
-              <span className="account-add-hint">Yours from every cloud service, in one list</span>
+              <span className="account-add-label">Cloud machines</span>
+              <span className="account-add-hint">Create, open, or delete machines, and add API keys</span>
             </button>
           </div>
         ) : null}
@@ -81,7 +81,7 @@ export function MachinesSection() {
             <button type="button" disabled={busy} onClick={() => controls.openAdd()}>
               <Icon name="plus" size={18} />
               <span className="account-add-label">Add a remote machine</span>
-              <span className="account-add-hint">ZLI desktop, SSH host, or cloud machine</span>
+              <span className="account-add-hint">Another ZLI desktop, or your own server over SSH</span>
             </button>
           </div>
         ) : null}

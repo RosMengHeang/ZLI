@@ -173,6 +173,17 @@ describe("Run on", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("names the .env files that stay and those Git sends", async () => {
+    const check = checkOf("me@example.com");
+    check.source = { ...check.source, leftOut: [".env", "a/.env", "b/.env", "c/.env"], envFiles: [".env.a", ".env.b"] };
+    setup([local, machineOf("ssh:box", "Box")], check);
+    await show();
+    await press("Local");
+    await press("Box");
+    expect(document.body.textContent).toContain("Secrets in .env, a/.env, b/.env, 1 more, sign-ins");
+    expect(document.body.textContent).toContain("Git tracks .env.a, .env.b, so they go too");
+  });
+
   it("asks for the agent when another account is signed in there", async () => {
     setup([local, machineOf("ssh:box", "Box")], checkOf("work@example.com"));
     await show();

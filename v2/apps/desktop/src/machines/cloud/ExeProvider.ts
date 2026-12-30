@@ -6,6 +6,8 @@ import { jsonRequest } from "./jsonRequest.js";
 const DEFAULT_EXE_API_URL = "https://exe.dev";
 /** Takes the sandbox in the user name, which exe.dev documents as the form that works from everywhere. */
 const SSH_GATEWAY = "vm.exe.xyz";
+/** Its `new` command may run for nine minutes. */
+const CREATE_TIMEOUT_MS = 10 * 60_000;
 
 type ExeVm = { vm_name?: string; status?: string; created_at?: string };
 
@@ -49,6 +51,7 @@ export class ExeProvider implements CloudProviderClient {
     const created = await this.#run<ExeVm>(
       apiKey,
       `new --json${input.name ? ` --name=${vmName(input.name.toLowerCase())}` : ""}`,
+      CREATE_TIMEOUT_MS,
     );
     if (!created.vm_name) {
       throw new CloudProviderError("exe", "invalid_response", "exe.dev did not return the new sandbox's name.");
@@ -92,7 +95,7 @@ export class ExeProvider implements CloudProviderClient {
     return { host: SSH_GATEWAY, port: 22, username };
   }
 
-  #run<T>(apiKey: string, command: string): Promise<T> {
+  #run<T>(apiKey: string, command: string, timeoutMs?: number): Promise<T> {
     return jsonRequest<T>({
       fetch: this.#fetch,
       provider: "exe",
@@ -100,6 +103,7 @@ export class ExeProvider implements CloudProviderClient {
       method: "POST",
       url: `${this.apiUrl}/exec`,
       body: command,
+      ...(timeoutMs ? { timeoutMs } : {}),
     });
   }
 }

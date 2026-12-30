@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { type HostKeyScan, type HostKeyTrustInput, SshHostAlias } from "@zli-v2/contracts";
 
-import { sshEnvironment } from "./sshCommand.js";
+import { readHostKeyArgs, sshEnvironment } from "./sshCommand.js";
 import { runToEnd, type SshSpawner } from "./sshProcess.js";
 
 export type ResolvedHost = { hostName: string; port: number; keyAlias?: string };
@@ -92,8 +93,41 @@ export class HostKeyTrust {
       sshEnvironment(this.options.env),
     );
     const keys = parseKeyscan(result.stdout);
-    if (keys.length === 0) throw new Error("The host did not offer a key. Check that it is running SSH.");
-    return keys;
+    if (keys.length > 0) return keys;
+    // The "# host SSH-2.0-…" line means a server did answer. Without one, ssh would only wait out the same timeout.
+    const answered = /^# .*SSH-/mu.test(result.stderr);
+    const read = answered ? await this.keyFromSsh(resolved) : { keys, stderr: result.stderr };
+    if (read.keys.length > 0) return read.keys;
+    const reason = read.stderr
+      .split(/\r?\n/u)
+      .filter((line) => line.trim() && !line.startsWith("#"))
+      .at(-1)
+      ?.trim()
+      .slice(0, 300);
+    throw new Error(`The host did not offer a key. Check that it is running SSH.${reason ? ` (${reason})` : ""}`);
+  }
+
+  /**
+   * Reads the server's key with ssh itself. The ssh-keyscan in Windows gives up on a server that offers the
+   * sntrup761 key exchange, as OpenSSH servers do by default since 9.0, while the ssh next to it picks another one.
+   */
+  private async keyFromSsh(resolved: ResolvedHost): Promise<{ keys: ScannedKey[]; stderr: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "zli-host-key-"));
+    try {
+      const knownHosts = join(dir, "known_hosts");
+      // The exit code says nothing here: a server that gave its key still refuses the sign-in.
+      const { stderr } = await runToEnd(
+        this.options.spawner,
+        "ssh",
+        readHostKeyArgs({ hostName: resolved.hostName, port: resolved.port, knownHosts }),
+        sshEnvironment(this.options.env),
+      );
+      const saved = existsSync(knownHosts) ? await readFile(knownHosts, "utf8") : "";
+      return { keys: parseKeyscan(saved), stderr };
+    } finally {
+      // Windows can hold the file for a moment after ssh is stopped.
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
+    }
   }
 
   /** Whether any known_hosts file already names this host. ZLI never replaces a key that is there. */

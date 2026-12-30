@@ -8,6 +8,7 @@ import {
   type FolderProgress,
   type FolderRoute,
   type FolderSend,
+  LOCAL_MACHINE_ID,
   type MachineId,
   MOVE_CHUNK_BYTES,
   MoveCheck,
@@ -39,6 +40,8 @@ export type MoveMachine = {
   label: string;
   /** Who runs it, for the first move there. Absent for this computer. */
   owner?: { title: string; message: string };
+  /** What the person does when the ZLI running there is too old. */
+  howToUpdate?: string;
   command(request: { protocolVersion: 1; commandId: CommandId; command: RuntimeCommand }): Promise<RpcResponse>;
   projection(): RuntimeProjection | undefined;
 };
@@ -59,6 +62,14 @@ export type MoveCoordinatorOptions = {
 
 const RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000];
 const CHECK_TIMEOUT_MS = 45_000;
+/** Stands for a project no machine has. */
+const NO_PROJECT = { name: "none", rootCommit: "0".repeat(40) };
+/**
+ * A package goes in pieces with several on the way, so a slow round trip does not leave the line idle. Together they
+ * are one chunk at most, so a terminal on the same connection waits no longer than for that.
+ */
+const PIECES_ON_THE_WAY = 4;
+const PIECE_BYTES = MOVE_CHUNK_BYTES / PIECES_ON_THE_WAY;
 const SPARE_BYTES = 200 * 1024 * 1024;
 const BUSY = new Set(["starting", "working", "waiting"]);
 
@@ -112,7 +123,7 @@ export class MoveCoordinator {
     if (from === to) throw new Error("The chat is already on this machine.");
     const target = this.options.machine(to);
     const [source, discovered] = await Promise.all([
-      this.#ask(from, { type: "machine.move.describe", threadId }, MoveSource),
+      this.#describe(from, { type: "machine.move.describe", threadId }, MoveSource),
       this.#ask(to, { type: "providers.discover" }, z.object({ providers: z.array(ProviderDiscovery) })),
     ]);
     const found = await this.#ask(
@@ -162,7 +173,7 @@ export class MoveCoordinator {
     const machine = this.options.machine(to);
     const agent = { ...(provider ? { provider } : {}), ...(accountId ? { accountId } : {}) };
     const [source, discovered] = await Promise.all([
-      this.#ask(from, { type: "machine.move.describe-folder", worktreeId, ...agent }, MoveFolderSource),
+      this.#describe(from, { type: "machine.move.describe-folder", worktreeId, ...agent }, MoveFolderSource),
       this.#ask(to, { type: "providers.discover" }, z.object({ providers: z.array(ProviderDiscovery) })),
     ]);
     const { project, commits } = source;
@@ -177,7 +188,7 @@ export class MoveCoordinator {
       source,
       target,
       providers: discovered.providers,
-      problems: folderProblems(source, target, machine.label),
+      problems: folderProblems(source, target, machine),
       ...(notice ? { notice } : {}),
       ...(remoteFolders.length > 0 ? { remoteFolders } : {}),
     });
@@ -200,7 +211,7 @@ export class MoveCoordinator {
       const source = await call(from, { type: "machine.move.describe-folder", worktreeId }, MoveFolderSource);
       const { project, commits } = source;
       const found = await call(to, { type: "machine.move.probe", project, commits }, MoveTarget);
-      const [problem] = folderProblems(source, found, target.label);
+      const [problem] = folderProblems(source, found, target);
       if (problem) throw new MoveRefused(problem);
       const have = projectId ? (found.have[projectId] ?? []) : [];
       const info = await call(from, { type: "machine.move.pack-folder", moveId, worktreeId, have }, MovePackageInfo);
@@ -417,26 +428,66 @@ export class MoveCoordinator {
       chunk.catch(() => undefined);
       return chunk;
     };
-    let offset = 0;
-    report(0);
-    let next = read(0);
-    while (offset < info.bytes) {
-      const { data } = await next;
-      // One chunk is on each link at a time, so a terminal on the same connection waits for one at most.
-      const expected = Math.min(info.bytes, offset + MOVE_CHUNK_BYTES);
-      if (expected < info.bytes) next = read(expected);
-      const status = await this.#call(
-        run,
+    let stopped = false;
+    const writing: Stoppable = {
+      get progress() {
+        return run.progress;
+      },
+      get cancelled() {
+        return stopped || run.cancelled;
+      },
+    };
+    const write = (offset: number, piece: Buffer) => {
+      const data = piece.toString("base64");
+      const status = this.#call(
+        writing,
         to,
         { type: "machine.move.write", moveId, offset, data, package: info },
         MoveStatus,
       );
-      if (status.stage !== "receiving") return;
-      const received = status.received ?? 0;
-      // After a lost reply the destination says how far it really got.
-      if (received !== expected && received < info.bytes) next = read(received);
-      offset = received;
-      report(offset);
+      status.catch(() => undefined);
+      return { end: offset + piece.byteLength, status };
+    };
+    let received = 0;
+    report(0);
+    while (received < info.bytes) {
+      let offset = received;
+      let chunk = Buffer.alloc(0);
+      let next = read(offset);
+      const sent: ReturnType<typeof write>[] = [];
+      try {
+        while (sent.length > 0 || offset < info.bytes) {
+          if (offset < info.bytes && sent.length < PIECES_ON_THE_WAY) {
+            if (chunk.byteLength === 0) {
+              chunk = Buffer.from((await next).data, "base64");
+              if (chunk.byteLength === 0) throw new Error("The package could not be read.");
+              const after = offset + chunk.byteLength;
+              if (after < info.bytes) next = read(after);
+            }
+            const piece = chunk.subarray(0, PIECE_BYTES);
+            chunk = chunk.subarray(PIECE_BYTES);
+            sent.push(write(offset, piece));
+            offset += piece.byteLength;
+            continue;
+          }
+          const first = sent.shift();
+          if (!first) break;
+          const status = await first.status;
+          if (status.stage !== "receiving") return;
+          received = status.received ?? 0;
+          report(Math.min(received, info.bytes));
+          // A piece that overtook a lost one changes nothing there, so sending starts again from what did arrive.
+          if (received < first.end) {
+            for (const { status: later } of sent) received = Math.max(received, (await later).received ?? 0);
+            break;
+          }
+        }
+      } catch (error) {
+        // A piece that is tried again after the clean-up would bring the package back.
+        stopped = true;
+        await Promise.allSettled(sent.map(({ status }) => status));
+        throw error;
+      }
     }
   }
 
@@ -516,13 +567,34 @@ export class MoveCoordinator {
     }
   }
 
+  /**
+   * Reading a big folder for the first time can take minutes, so that has no limit. An older ZLI would never answer,
+   * so another machine is asked for something quick first. This computer's runtime is never older.
+   */
+  async #describe<T>(
+    on: MachineId,
+    command: Extract<MoveCommand, { type: "machine.move.describe" | "machine.move.describe-folder" }>,
+    shape: z.ZodType<T>,
+  ): Promise<T> {
+    if (on !== LOCAL_MACHINE_ID) {
+      const { folders } = await this.#ask(
+        on,
+        { type: "machine.move.probe", project: NO_PROJECT, commits: [] },
+        MoveTarget,
+      );
+      if (command.type === "machine.move.describe-folder" && !folders)
+        throw new Error(tooOld(this.options.machine(on), "send"));
+    }
+    return this.#request(on, command, shape);
+  }
+
   /** One try with a limit. An older ZLI does not answer a command it does not know. */
   async #ask<T>(on: MachineId, command: RuntimeCommand, shape: z.ZodType<T>): Promise<T> {
-    const { label } = this.options.machine(on);
+    const { label, howToUpdate = "Stop it and start it, then try again." } = this.options.machine(on);
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(
-        () => reject(new Error(`${label} did not answer. If its ZLI is older than this one, stop it and start it.`)),
+        () => reject(new Error(`${label} did not answer. Its ZLI may be older than this one. ${howToUpdate}`)),
         this.options.checkTimeoutMs ?? CHECK_TIMEOUT_MS,
       );
     });
@@ -576,10 +648,12 @@ export function moveProblems(
   return problems;
 }
 
-function folderProblems(source: MoveFolderSource, target: MoveTarget, label: string): string[] {
-  return target.folders
-    ? moveProblems(source, target, label)
-    : [`The ZLI on ${label} is older and cannot take a folder for a new chat. Update it there, then try again.`];
+function folderProblems(source: MoveFolderSource, target: MoveTarget, machine: MoveMachine): string[] {
+  return target.folders ? moveProblems(source, target, machine.label) : [tooOld(machine, "take")];
+}
+
+function tooOld({ label, howToUpdate }: MoveMachine, verb: "send" | "take"): string {
+  return `The ZLI on ${label} is older and cannot ${verb} a folder for a new chat. ${howToUpdate ?? "Update it there, then try again."}`;
 }
 
 function remoteFoldersOf(projection: RuntimeProjection | undefined): RemoteFolderOption[] {

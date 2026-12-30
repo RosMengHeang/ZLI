@@ -153,6 +153,10 @@ describe("ZLI's own SSH config", () => {
       await expect(ssh.addKnownHostsLine(knownHostsPath, conflicting)).rejects.toThrow(
         /different ssh-ed25519 host key/i,
       );
+
+      await ssh.addKnownHostsLine(knownHostsPath, conflicting, { replace: true });
+      const lines = (await readFile(knownHostsPath, "utf8")).trim().split("\n");
+      expect(lines).toEqual([portFwd, caPort2222, "@cert-authority *.instabox.sh ssh-ed25519 AAAACAKEY", conflicting]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

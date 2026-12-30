@@ -1,9 +1,9 @@
 import type { CloudSandboxInfo } from "@zli-v2/contracts";
 
 import {
-  answered,
   ApiProvider,
   type ApiProviderOptions,
+  answered,
   createdOf,
   keyName,
   machineName,
@@ -21,6 +21,8 @@ type Instance = {
 };
 
 const IDLE_SECONDS = 1_800;
+/** It answers a create only once the instance runs. */
+const CREATE_TIMEOUT_MS = 5 * 60_000;
 
 /** Agent37 (https://www.agent37.com/docs). SSH runs over a WebSocket on the instance's own address. */
 export class Agent37Provider extends ApiProvider {
@@ -45,7 +47,7 @@ export class Agent37Provider extends ApiProvider {
       auto_sleep: true,
       idle_timeout_seconds: IDLE_SECONDS,
     };
-    return this.#read(await this.call(apiKey, "POST", "/instances", { body }));
+    return this.#read(await this.call(apiKey, "POST", "/instances", { body, timeoutMs: CREATE_TIMEOUT_MS }));
   }
 
   async resumeSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {
@@ -62,11 +64,16 @@ export class Agent37Provider extends ApiProvider {
     await this.call(apiKey, "DELETE", pathOf("instances", remoteId));
   }
 
-  async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {
+  /** An instance has the account's keys from its first start, while a key added later takes about two minutes. */
+  async prepareAccess(apiKey: string, publicKey: string): Promise<void> {
     const body = { name: keyName(publicKey), public_key: publicKey };
     await this.call(apiKey, "POST", "/ssh-keys", { body }).catch((error: unknown) => {
       if (!answered(error, 409)) throw error;
     });
+  }
+
+  async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {
+    await this.prepareAccess(apiKey, publicKey);
     const url = `wss://${encodeURIComponent(remoteId)}-22022.agent37.app`;
     return {
       host: "127.0.0.1",
@@ -105,6 +112,8 @@ function stateOf(status: string | undefined): CloudSandboxInfo["state"] {
     case "starting":
     case "waking":
     case "stopping":
+    case "restarting":
+    case "updating":
       return "creating";
     case "deleting":
     case "deleted":

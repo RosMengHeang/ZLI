@@ -311,9 +311,14 @@ export type MachineBridge = {
     saveKey(provider: CloudProviderId, apiKey: string): Promise<CloudProviderStatus>;
     clearKey(provider: CloudProviderId): Promise<CloudProviderStatus>;
     list(provider: CloudProviderId): Promise<CloudSandboxInfo[]>;
-    create(
-      input: CloudCreateInput,
-    ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;
+    create(input: CloudCreateInput): Promise<{
+      sandbox: CloudSandboxInfo;
+      view: MachineView;
+      connected?: boolean;
+      note?: string;
+      /** Why the machine that was just made is not connected. It exists and is in the list. */
+      problem?: string;
+    }>;
     resume(
       input: CloudSandboxActionInput,
     ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;

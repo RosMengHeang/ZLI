@@ -519,7 +519,7 @@ export const CLOUD_PROVIDER_PLANS: Readonly<Record<CloudProviderId, CloudProvide
     displayName: "Agent37",
     kind: "sandbox",
     specsSummary: "2 vCPU, 4 GB RAM",
-    idleSummary: "Sleeps after 30 idle minutes.",
+    idleSummary: "Sleeps 30 minutes after ZLI disconnects.",
     docsUrl: "https://www.agent37.com/docs",
     keyUrl: "https://www.agent37.com/dashboard/cloud/api-keys",
     keyPrefixHint: "sk_live_...",
@@ -623,7 +623,7 @@ export type CloudSandboxInfo = z.infer<typeof CloudSandboxInfo>;
 
 export const CloudKeyInput = z.object({
   provider: CloudProviderId,
-  apiKey: z.string().trim().min(4).max(512),
+  apiKey: z.string().trim().min(4).max(8_192),
 });
 export type CloudKeyInput = z.infer<typeof CloudKeyInput>;
 

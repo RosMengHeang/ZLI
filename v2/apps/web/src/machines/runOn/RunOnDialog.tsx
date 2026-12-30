@@ -23,7 +23,17 @@ import { Segmented } from "../../ui/Segmented.js";
 import { connectMachine } from "../connectMachine.js";
 import { machineStatus } from "../machineStatus.js";
 import { AgentSection, settledAgent } from "../move/AgentSection.js";
-import { count, firstProject, messageOf, NEW_PROJECT, Problem, ProjectSection, sentence } from "../move/moveParts.js";
+import {
+  count,
+  firstProject,
+  leftOutText,
+  messageOf,
+  NEW_PROJECT,
+  Problem,
+  ProjectSection,
+  sentence,
+  TrackedSecrets,
+} from "../move/moveParts.js";
 import type { MoveApi } from "../move/moves.js";
 import { useMachineView, wasCancelled } from "../useMachineView.js";
 import "../move/move.css";
@@ -316,14 +326,13 @@ export function RunOnDialog({
                   <p className="form-section-hint">
                     {sentence(
                       [
-                        ...(check.source.leftOut.length > 0
-                          ? [`${count(check.source.leftOut.length, "file")} too big to send`]
-                          : []),
+                        ...leftOutText(check.source.leftOut),
                         "sign-ins, keys, files Git ignores and attachments of this message",
                       ].join(", "),
                     )}{" "}
                     stay here. Your folder here does not change.
                   </p>
+                  <TrackedSecrets paths={check.source.envFiles} />
                 </FormSection>
               </>
             ) : null}

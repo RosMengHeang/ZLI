@@ -16,6 +16,7 @@ export type JsonRequest = {
   auth?: Record<string, string>;
   /** Returns the answer as the text it is, for a stream of events. */
   raw?: boolean;
+  timeoutMs?: number;
   onHeaders?(headers: { get(name: string): string | null } | undefined): void;
 };
 
@@ -35,7 +36,7 @@ export async function jsonRequest<T>(request: JsonRequest): Promise<T> {
         ...(request.auth ?? { Authorization: `Bearer ${request.apiKey}` }),
         ...(body !== undefined ? { "Content-Type": text ? "text/plain" : "application/json" } : {}),
       },
-      signal: AbortSignal.timeout(CLOUD_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(request.timeoutMs ?? CLOUD_REQUEST_TIMEOUT_MS),
       ...(body !== undefined ? { body: text ? body : JSON.stringify(body) } : {}),
     });
     ({ status, ok } = response);
@@ -72,10 +73,16 @@ export async function jsonRequest<T>(request: JsonRequest): Promise<T> {
   throw new CloudProviderError(
     provider,
     code ?? `http_${status}`,
-    redactCloudSecrets(detail?.slice(0, 400) || `${name} returned HTTP ${status}.`),
+    redactCloudSecrets(`${detail?.slice(0, 400) || `${name} returned HTTP ${status}.`}${nextStep(name, status)}`),
     ok ? undefined : status,
     status === 429 || status >= 500,
   );
+}
+
+function nextStep(name: string, status: number): string {
+  if (status === 429 || status >= 500) return " Wait a minute, then try again.";
+  if (status === 402) return ` Check billing in your ${name} account.`;
+  return "";
 }
 
 /** The reason in an answer's `error`, or in its `errors` list. Providers send it as text or as an object. */

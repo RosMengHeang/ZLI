@@ -39,7 +39,7 @@ import { TeamGit } from "./buddies/teamGit.js";
 import { WatchJudge } from "./buddies/WatchJudge.js";
 import { WatchReactor } from "./buddies/WatchReactor.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
-import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
+import { DaemonSupervisor, daemonEndpointPath } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
 import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
@@ -182,7 +182,7 @@ export async function startRuntime(options: {
   const database = new Database({ path: databasePath });
   const logger = new StructuredLogger();
   const engine = new Engine({ database, environment, logger });
-  const daemonSupervisor = new DaemonSupervisor({ endpointPath: `${databasePath}.daemon.json` });
+  const daemonSupervisor = new DaemonSupervisor({ endpointPath: daemonEndpointPath(databasePath) });
   const terminalService = new TerminalService(new RemotePtyFactory({ connect: () => daemonSupervisor.connect() }));
   const worktreeSetup = new WorktreeSetupRunner(engine, terminalService);
   const worktreeReactor = new WorktreeReactor(engine, new WorktreeService(new GitProcess()), {

@@ -10,8 +10,8 @@ test("cloud setup lists every service and keeps their inputs separate", async ()
     await page.getByRole("button", { name: "Settings" }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("tab", { name: "Machines" }).click();
-    await settings.getByRole("button", { name: /Sandboxes and servers/u }).click();
-    const sandboxes = page.getByRole("dialog", { name: "Sandboxes and servers" });
+    await settings.getByRole("button", { name: /Cloud machines/u }).click();
+    const sandboxes = page.getByRole("dialog", { name: "Cloud machines" });
     await expect(sandboxes.getByRole("list", { name: "Sandboxes" }).getByRole("listitem")).toHaveCount(13);
     await expect(sandboxes.getByRole("list", { name: "Cloud servers" }).getByRole("listitem")).toHaveCount(4);
     await sandboxes.getByRole("button", { name: "Connect InstaBox" }).click();

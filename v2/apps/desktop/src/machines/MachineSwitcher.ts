@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 
 import { machineChats, type ProjectionChange, type TerminalClientMessage } from "@zli-v2/client-runtime";
 import {
+  CLOUD_PROVIDER_PLANS,
   CommandId,
   LOCAL_MACHINE_ID,
   type MachineChats,
@@ -72,6 +73,8 @@ export type MachineSwitcherOptions = {
 };
 
 const CHATS_INTERVAL_MS = 1_000;
+const KEY_SPREAD_MS = 150_000;
+const KEY_RETRY_MS = 10_000;
 const SANDBOX_RETRY_DELAYS_MS: readonly number[] = [2_000, 4_000, 8_000];
 
 export class MachineEpochError extends Error {
@@ -354,17 +357,23 @@ export class MachineSwitcher {
     const delays = remote.config.cloud ? (this.options.sandboxRetryDelaysMs ?? SANDBOX_RETRY_DELAYS_MS) : [];
     let attempt = 0;
     let renewed = !remote.config.cloud;
+    // Agent37 gives a machine that already runs a new key within about two minutes.
+    const signInDeadline = remote.config.cloud?.provider === "agent37" ? Date.now() + KEY_SPREAD_MS : 0;
     for (;;) {
       try {
         return await remote.planSetup();
       } catch (error) {
         const code = remote.summary().problem?.code;
-        if (code === "auth-failed" && !renewed) {
+        const cloud = remote.config.cloud;
+        const tunnel = cloud !== undefined && CLOUD_PROVIDER_PLANS[cloud.provider].sshAccess === "tunnel";
+        // Through a tunnel the service itself says which machine this is, and one it moved has a new host key.
+        if ((code === "auth-failed" || (code === "host-key-changed" && tunnel)) && !renewed) {
           renewed = true;
           await this.#runBeforeConnect(remote, true);
           continue;
         }
-        const delay = code === "unreachable" ? delays[attempt++] : undefined;
+        const waitsForKey = code === "auth-failed" && Date.now() < signInDeadline;
+        const delay = waitsForKey ? KEY_RETRY_MS : code === "unreachable" ? delays[attempt++] : undefined;
         if (delay === undefined) throw error;
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
