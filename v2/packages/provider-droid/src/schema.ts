@@ -81,7 +81,8 @@ function classifyNotification(record: Record<string, unknown>): DroidNotificatio
     }
     case "create_message": {
       const message = asRecord(record.message);
-      if (message?.role === "user" && Array.isArray(message.content)) {
+      // A task's report came as a user message until Droid 1.42, which sends it as a system one.
+      if ((message?.role === "user" || message?.role === "system") && Array.isArray(message.content)) {
         const results = [];
         for (const entry of message.content) {
           const block = asRecord(entry);

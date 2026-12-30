@@ -189,6 +189,36 @@ const execArgs = [
 ];
 
 describe("DroidClient", () => {
+  it.each(["user", "system"])("finishes a background task reported in a %s message", async (role) => {
+    const { client, children, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({ type: "tool_call", toolUse: { id: "call", name: "Task", input: { description: "Review" } } });
+    droid.notify({ type: "tool_result", toolUseId: "call", content: "Task launched in background.\ntask_id: job-1" });
+    droid.notify({
+      type: "create_message",
+      message: {
+        id: "task-completion:1",
+        role,
+        visibility: "llm_only",
+        content: [
+          {
+            type: "text",
+            text: "Background task completed.\ntask_id: job-1\ntype: worker\nreason: completed\noutput: All good",
+          },
+        ],
+      },
+    });
+    await tick();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        tool: expect.objectContaining({ callId: "call", status: "completed", output: "All good" }),
+      }),
+    );
+    await client.close();
+  });
+
   it.each(["notice", "poll"])("settles a timeout from a %s without a trailing newline", async (source) => {
     const { client, children, events } = await harness();
     await client.sendTurn({ text: "Delegate" });
