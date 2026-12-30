@@ -210,7 +210,7 @@ export function BrowserPane({
       ? openRequest
       : undefined;
 
-  // The worktree on screen, or null once the pane is gone. Opening a tab waits for its page to load, and by then
+  // The worktree on screen, or null once the pane is gone. Opening a tab waits for the desktop, and by then
   // the pane may have closed or moved on; showing the native page would leave it stuck over the app.
   const shownWorktreeRef = useRef<string | null | undefined>(null);
   useEffect(() => {
