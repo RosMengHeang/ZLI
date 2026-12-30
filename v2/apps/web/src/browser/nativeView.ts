@@ -55,7 +55,9 @@ export function takeNativeViewPlace(bridge: ZliBridge): NativeViewPlace {
       if (index === -1) return;
       owned.places.splice(index, 1);
       place.show = undefined;
-      if (index === owned.places.length) apply();
+      // The desktop shows a restored tab by itself, so `shown` can be false with a page still up.
+      owned.shown = true;
+      apply();
     },
   };
 }

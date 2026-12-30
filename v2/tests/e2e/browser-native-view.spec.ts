@@ -230,6 +230,76 @@ test("the page steps aside while something fills the screen, and comes back afte
   });
 });
 
+test("a page still loading when the panel closes never shows over the chat", async () => {
+  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
+  const { root, repo } = await createGitFixture();
+  let fixture: DesktopFixture | undefined;
+  let finishPage: (() => void) | undefined;
+  // The page appears at once but keeps loading until the test lets it finish, like a site with slow images.
+  const server = createServer((request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    if (request.url !== "/") {
+      response.end();
+      return;
+    }
+    response.write(PAGE);
+    finishPage = () => response.end();
+  });
+  try {
+    const pageUrl = `http://127.0.0.1:${await listen(server)}/`;
+    fixture = await launchDesktop(repo, root);
+    const desktop = fixture;
+    const page = desktop.page;
+    const browserPanel = page.getByRole("complementary", { name: "Browser panel", exact: true });
+    await togglePanel(page, "Browser");
+    await browserPanel.getByRole("button", { name: "Open repo", exact: true }).click();
+    await expect(browserPanel.getByText("Open a page in this worktree")).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("textbox", { name: "Browser URL" }).fill(pageUrl);
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    await expect.poll(async () => (await nativeViews(desktop, pageUrl)).length, { timeout: 20_000 }).toBe(1);
+
+    await togglePanel(page, "Browser");
+    await expect(browserPanel).toHaveCount(0);
+    finishPage?.();
+    // Nothing tells the test that a page was not shown, so it watches for long enough that it would have been.
+    const until = Date.now() + 3_000;
+    while (Date.now() < until) {
+      expect((await nativeViews(desktop, pageUrl)).filter((view) => view.visible)).toEqual([]);
+      await page.waitForTimeout(100);
+    }
+
+    await togglePanel(page, "Browser");
+    await expectPageShown(desktop, pageUrl);
+    await togglePanel(page, "Browser");
+    await expectPageHidden(desktop, pageUrl);
+  } finally {
+    finishPage?.();
+    if (fixture) await closeDesktop(fixture);
+    server.close();
+  }
+});
+
+test("closing the panel right after opening a tab leaves no page over the chat", async () => {
+  await withBrowserPage(async (desktop) => {
+    const page = desktop.page;
+    const browserPanel = page.getByRole("complementary", { name: "Browser panel", exact: true });
+    for (const delay of [0, 0, 2, 5]) {
+      if (!(await browserPanel.isVisible())) await togglePanel(page, "Browser");
+      await expect(browserPanel.getByRole("button", { name: "New browser tab", exact: true })).toBeEnabled();
+      // Both clicks run inside the page: a click from the test takes longer than the desktop needs to answer.
+      await page.evaluate(async (ms) => {
+        document.querySelector<HTMLButtonElement>('.tool-panel button[aria-label="New browser tab"]')?.click();
+        if (ms > 0) await new Promise((done) => setTimeout(done, ms));
+        document.querySelector<HTMLButtonElement>('.topbar-tools button[aria-label="Right panel"]')?.click();
+      }, delay);
+      await expect(browserPanel).toHaveCount(0);
+      await page.waitForTimeout(500);
+      const visible = (await nativeViews(desktop, "")).filter((view) => view.visible);
+      expect(visible, `closed ${delay} ms after opening a tab`).toEqual([]);
+    }
+  });
+});
+
 async function listen(server: Server): Promise<number> {
   return new Promise((resolvePort, reject) => {
     server.once("error", reject);

@@ -212,6 +212,52 @@ async function renderPane(
 }
 
 describe("BrowserPane", () => {
+  it("keeps the page hidden when the panel closes before the page has loaded", async () => {
+    const fake = createBridge(baseTab);
+    let loaded: (tab: BrowserTabProjection) => void = () => undefined;
+    vi.mocked(fake.bridge.browser.create).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          loaded = resolve;
+        }),
+    );
+    await renderPane(fake.bridge, false);
+    expect(fake.bridge.browser.create).toHaveBeenCalled();
+    fake.calls.length = 0;
+
+    await act(async () => root?.unmount());
+    root = undefined;
+    // The runtime shows a restored tab as soon as it is asked for, so closing has to hide it.
+    expect(fake.calls).toEqual(["hide"]);
+
+    await act(async () => loaded(baseTab));
+    expect(fake.calls).toEqual(["hide"]);
+  });
+
+  it("does not show a page that finished loading after the chat moved to another worktree", async () => {
+    const elsewhere = { ...worktree, worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000012") };
+    const fake = createBridge(baseTab, [], [], { worktrees: [elsewhere] });
+    let loaded: (tab: BrowserTabProjection) => void = () => undefined;
+    vi.mocked(fake.bridge.browser.create).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          loaded = resolve;
+        }),
+    );
+    await renderPane(fake.bridge, false);
+    await act(async () => {
+      root?.render(
+        <RuntimeProvider bridge={fake.bridge}>
+          <BrowserPane worktree={elsewhere} />
+        </RuntimeProvider>,
+      );
+    });
+    expect(fake.calls.at(-1)).toBe("hide");
+
+    await act(async () => loaded(baseTab));
+    expect(fake.bridge.browser.activate).not.toHaveBeenCalled();
+  });
+
   it("hides the native view while obscured and on unmount, and shows it again with fresh bounds", async () => {
     const fake = createBridge(baseTab);
     const view = await renderPane(fake.bridge, false);
