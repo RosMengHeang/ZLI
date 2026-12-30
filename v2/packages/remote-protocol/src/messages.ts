@@ -2,12 +2,15 @@ import {
   BrowserProfileId,
   BrowserTabId,
   BrowserTabProjection,
+  BrowserViewport,
   ChatSwitchAction,
   ChatSwitchAnswer,
   ChatSwitchSummary,
   EnvironmentId,
   MobileDevice,
   MobilePanelInput,
+  MobileProposal,
+  MobileProposalIdInput,
   PhoneRunAnswer,
   PhoneRunGroup,
   ScratchAnswer,
@@ -228,6 +231,16 @@ export const SavedFileAnswer = z.union([
 ]);
 export type SavedFileAnswer = z.infer<typeof SavedFileAnswer>;
 
+/** The most proposals a phone is sent; an agent may only have a few waiting anyway. */
+export const MAX_PHONE_PROPOSALS = 100;
+
+/** How a proposal stands after the person answered it from the phone, or why the answer was not used. */
+export const ProposalAnswer = z.union([
+  z.object({ proposal: MobileProposal }),
+  z.object({ error: z.string().min(1).max(2_000) }),
+]);
+export type ProposalAnswer = z.infer<typeof ProposalAnswer>;
+
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.pair"), deviceName: DeviceName }),
@@ -284,6 +297,15 @@ export const ClientControl = z.discriminatedUnion("type", [
     requestId: z.string().min(1).max(200),
     name: z.string().min(1).max(255),
     dataBase64: z.string().min(1).max(MAX_PHONE_FILE_CHARS),
+  }),
+  /** The phone shows what agents ask to run, so the desktop keeps it posted from now on. Answered with gateway.proposals. */
+  z.object({ type: z.literal("gateway.proposals.follow") }),
+  /** Runs or dismisses a proposal. It names only the proposal, so what runs is what the desktop holds. */
+  z.object({
+    type: z.literal("gateway.proposal.answer"),
+    requestId: z.string().min(1).max(200),
+    proposalId: MobileProposalIdInput.shape.proposalId,
+    answer: z.enum(["run", "dismiss"]),
   }),
   /** The phone lists chats on the desktop's other machines. Answered with gateway.machines, now and when they change. */
   z.object({ type: z.literal("gateway.machines.follow") }),
@@ -346,6 +368,19 @@ export const ClientControl = z.discriminatedUnion("type", [
     maxWidth: z.number().int().min(200).max(1920).optional(),
     maxHeight: z.number().int().min(200).max(1920).optional(),
     quality: z.number().int().min(20).max(95).optional(),
+    /** The phone answers every frame with gateway.browser.received, so the desktop sends no faster than it can show them. */
+    paced: z.boolean().optional(),
+  }),
+  /** The phone has read one frame of a paced stream. Only sent to a desktop whose gateway.ready says browserPhone. */
+  z.object({ type: z.literal("gateway.browser.received"), browserTabId: BrowserTabId }),
+  /**
+   * Lays a watched page out at the phone's own size, or back at the desktop's with null. The desktop undoes it when the
+   * phone stops watching. Also only for a desktop that says browserPhone.
+   */
+  z.object({
+    type: z.literal("gateway.browser.fit"),
+    browserTabId: BrowserTabId,
+    viewport: BrowserViewport.nullable(),
   }),
   /** Stops streaming frames for a desktop browser tab. */
   z.object({ type: z.literal("gateway.browser.unsubscribe"), browserTabId: BrowserTabId }),
@@ -435,6 +470,8 @@ export const ServerControl = z.discriminatedUnion("type", [
     scratch: z.boolean().optional(),
     /** The gateway takes gateway.file.save. Older desktops close the connection on it. */
     files: z.boolean().optional(),
+    /** The gateway takes gateway.proposals.follow and gateway.proposal.answer. Older desktops close the connection on them. */
+    proposals: z.boolean().optional(),
     /** gateway.switch takes the `prompts` action. Older desktops close the connection on it. */
     prompts: z.boolean().optional(),
     /** The gateway takes gateway.machines.follow and gateway.machine.open. Left out while the person has it off. */
@@ -446,6 +483,8 @@ export const ServerControl = z.discriminatedUnion("type", [
     devices: z.boolean().optional(),
     /** The gateway supports gateway.browser.* tab listing, control, and CDP screencast streaming. */
     browser: z.boolean().optional(),
+    /** The gateway takes gateway.browser.received and .fit. Without it a phone must not send them: older desktops hang up. */
+    browserPhone: z.boolean().optional(),
     /** The gateway supports gateway.tunnel.* and loopback preview tunneling is enabled on this host. */
     previewTunnel: z.boolean().optional(),
     /**
@@ -475,7 +514,17 @@ export const ServerControl = z.discriminatedUnion("type", [
     mimeType: z.literal("image/jpeg"),
     width: z.number().int().positive(),
     height: z.number().int().positive(),
+    /** The part of the picture's width and height the page fills, from its top left, when the desktop shrank it. */
+    filled: z.number().positive().max(1).optional(),
     seq: z.number().int().nonnegative(),
+  }),
+  /** What a tap on a streamed page left focused, so the phone can open its keyboard. Only sent to a paced phone. */
+  z.object({
+    type: z.literal("gateway.browser.focus"),
+    browserTabId: BrowserTabId,
+    editable: z.boolean(),
+    /** A password, which the phone must not show while it is typed. */
+    secret: z.boolean(),
   }),
   /** A browser control or stream error on the desktop. */
   z.object({
@@ -518,6 +567,13 @@ export const ServerUpdate = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("gateway.scratch"), requestId: z.string().min(1).max(200), answer: ScratchAnswer }),
   z.object({ type: z.literal("gateway.file.saved"), requestId: z.string().min(1).max(200), answer: SavedFileAnswer }),
+  /** Every command or file change agents wait on. */
+  z.object({ type: z.literal("gateway.proposals"), proposals: z.array(MobileProposal).max(MAX_PHONE_PROPOSALS) }),
+  z.object({
+    type: z.literal("gateway.proposal.answered"),
+    requestId: z.string().min(1).max(200),
+    answer: ProposalAnswer,
+  }),
   z.object({ type: z.literal("gateway.machines"), machines: z.array(PhoneMachine).max(MAX_PHONE_MACHINES) }),
   /** Why the connection to another machine is about to close, sent sealed because a close carries only a code. */
   z.object({ type: z.literal("gateway.machine.closed"), message: z.string().min(1).max(300) }),

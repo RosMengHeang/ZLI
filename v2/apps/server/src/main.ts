@@ -39,7 +39,7 @@ import { TeamGit } from "./buddies/teamGit.js";
 import { WatchJudge } from "./buddies/WatchJudge.js";
 import { WatchReactor } from "./buddies/WatchReactor.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
-import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
+import { DaemonSupervisor, daemonEndpointPath } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
 import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
@@ -75,6 +75,7 @@ import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
 import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
+import { IdleCompactor } from "./providers/IdleCompactor.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
@@ -181,7 +182,7 @@ export async function startRuntime(options: {
   const database = new Database({ path: databasePath });
   const logger = new StructuredLogger();
   const engine = new Engine({ database, environment, logger });
-  const daemonSupervisor = new DaemonSupervisor({ endpointPath: `${databasePath}.daemon.json` });
+  const daemonSupervisor = new DaemonSupervisor({ endpointPath: daemonEndpointPath(databasePath) });
   const terminalService = new TerminalService(new RemotePtyFactory({ connect: () => daemonSupervisor.connect() }));
   const worktreeSetup = new WorktreeSetupRunner(engine, terminalService);
   const worktreeReactor = new WorktreeReactor(engine, new WorktreeService(new GitProcess()), {
@@ -402,7 +403,6 @@ export async function startRuntime(options: {
     metroEnv: (worktreeId: string | undefined) => projectionMetroEnv(engine, worktreeId),
     instructionsDir: join(dirname(databasePath), "instructions"),
     privateDir: dirname(databasePath),
-    claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
     suggestPrompts,
     acpAgents: savedAcpAgents,
   };
@@ -531,6 +531,10 @@ export async function startRuntime(options: {
   });
   const mock = mockLimits ? mockPlanLimits() : undefined;
   let usageLimitResumer: UsageLimitResumer | undefined;
+  const idleCompactor = new IdleCompactor(engine, {
+    // Shorter for tests, which cannot wait out a real break.
+    ...(process.env.ZLI_IDLE_COMPACT_AWAY_MS ? { minAwayMs: Number(process.env.ZLI_IDLE_COMPACT_AWAY_MS) } : {}),
+  });
   const planLimits = new PlanLimits({
     // The usual login shows only when its provider is available; the harness has no real CLIs, so it shows all.
     targets: async (): Promise<LimitTarget[]> => {
@@ -694,6 +698,7 @@ export async function startRuntime(options: {
         if (saved.suggestPrompts === false) await providerReactor.clearSuggestions();
         return saved;
       },
+      idleCompact: (plan) => idleCompactor.setPlan(plan),
     },
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
@@ -835,6 +840,7 @@ export async function startRuntime(options: {
       await signInBroker.stop();
       providerReactor.stop();
       usageLimitResumer?.stop();
+      idleCompactor.stop();
       unfollowTurns();
       chatTitler.stop();
       checkpoints.stop();

@@ -1,3 +1,4 @@
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,5 +111,91 @@ describe("HostKeyTrust", () => {
   it("never replaces a key known_hosts already has", async () => {
     const { trust } = await trustFixture({ known: true });
     await expect(trust.trust({ host: "devbox", fingerprint: fingerprintOf(KEY) })).rejects.toThrow(/does not replace/u);
+  });
+});
+
+/** What ssh-keyscan on Windows prints for a server that offers a key exchange it cannot do. */
+const UNREADABLE =
+  "# devbox.lab:2222 SSH-2.0-OpenSSH_9.9\nchoose_kex: unsupported KEX method sntrup761x25519-sha512@openssh.com\n";
+
+/** A host ssh-keyscan gets no key from. `saved` is what ssh writes to the known_hosts file it was given. */
+async function noKeyscanFixture(options: { keyscanError: string; saved?: string; sshError?: string }) {
+  const dir = await mkdtemp(join(tmpdir(), "zli-hostkeys-"));
+  dirs.push(dir);
+  const zliKnownHosts = join(dir, "known_hosts");
+  const files: string[] = [];
+  const fake = fakeSpawner((call: SpawnCall) => {
+    if (call.tool === "ssh-keyscan") {
+      call.child.errors.write(options.keyscanError);
+      call.child.exit(1);
+    } else if (call.args.includes("-G")) {
+      call.child.output.write("hostname devbox.lab\nport 2222\n");
+      call.child.exit(0);
+    } else {
+      const option = call.args.find((arg) => arg.startsWith("UserKnownHostsFile="));
+      const file = option?.slice("UserKnownHostsFile=".length).replace(/"/gu, "") ?? "";
+      files.push(file);
+      if (options.saved) writeFileSync(file, options.saved);
+      call.child.errors.write(options.sshError ?? "zli@devbox.lab: Permission denied (publickey).\n");
+      call.child.exit(255);
+    }
+  });
+  const trust = new HostKeyTrust({ spawner: fake.spawner, env: { PATH: "x" }, userKnownHosts: [], zliKnownHosts });
+  const reads = () => fake.calls.filter((call) => call.tool === "ssh" && !call.args.includes("-G"));
+  return { trust, zliKnownHosts, files, reads };
+}
+
+describe("a server ssh-keyscan cannot read", () => {
+  const saved = `[devbox.lab]:2222 ssh-ed25519 ${KEY}\n`;
+
+  it("gets the key with ssh, trusts nothing, and leaves no file behind", async () => {
+    const { trust, zliKnownHosts, files } = await noKeyscanFixture({ keyscanError: UNREADABLE, saved });
+    expect((await trust.scan("devbox")).keys).toEqual([{ type: "ssh-ed25519", fingerprint: fingerprintOf(KEY) }]);
+    expect(existsSync(zliKnownHosts)).toBe(false);
+    expect(files).toHaveLength(1);
+    expect(files[0]).not.toBe(zliKnownHosts);
+    expect(existsSync(files[0] ?? "")).toBe(false);
+  });
+
+  it("offers the server no key, no agent and nothing from the person's config", async () => {
+    const { trust, reads } = await noKeyscanFixture({ keyscanError: UNREADABLE, saved });
+    await trust.scan("devbox");
+    const args = reads()[0]?.args ?? [];
+    expect(args.slice(0, 2)).toEqual(["-F", "none"]);
+    expect(args).toEqual(
+      expect.arrayContaining(["PreferredAuthentications=none", "PubkeyAuthentication=no", "IdentityAgent=none"]),
+    );
+    // ssh keeps the first value it is given for an option.
+    expect(args.find((arg) => arg.startsWith("StrictHostKeyChecking="))).toBe("StrictHostKeyChecking=accept-new");
+    expect(args.slice(-5)).toEqual(["-p", "2222", "--", "devbox.lab", "exit"]);
+  });
+
+  it("pins the key of a sandbox under its alias", async () => {
+    const { trust, zliKnownHosts } = await noKeyscanFixture({ keyscanError: UNREADABLE, saved });
+    await trust.pin("zli-sandbox", { hostName: "127.0.0.1", port: 50_000 });
+    expect(await readFile(zliKnownHosts, "utf8")).toBe(`zli-sandbox ssh-ed25519 ${KEY}\n`);
+  });
+
+  it("still refuses a fingerprint the host does not offer", async () => {
+    const { trust, zliKnownHosts } = await noKeyscanFixture({ keyscanError: UNREADABLE, saved });
+    await expect(trust.trust({ host: "devbox", fingerprint: fingerprintOf(OTHER_KEY) })).rejects.toThrow(
+      /Nothing was trusted/u,
+    );
+    expect(existsSync(zliKnownHosts)).toBe(false);
+  });
+
+  it("says why when ssh cannot read the key either", async () => {
+    const { trust, files } = await noKeyscanFixture({
+      keyscanError: UNREADABLE,
+      sshError: "Unable to negotiate with 1.2.3.4 port 2222: no matching key exchange method found.\n",
+    });
+    await expect(trust.scan("devbox")).rejects.toThrow(/did not offer a key.*no matching key exchange method/su);
+    expect(existsSync(files[0] ?? "")).toBe(false);
+  });
+
+  it("does not wait on ssh as well when no SSH server answered", async () => {
+    const { trust, reads } = await noKeyscanFixture({ keyscanError: "" });
+    await expect(trust.scan("devbox")).rejects.toThrow("The host did not offer a key. Check that it is running SSH.");
+    expect(reads()).toHaveLength(0);
   });
 });

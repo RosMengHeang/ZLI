@@ -29,21 +29,20 @@ import {
   useAccounts,
   validateDraft,
 } from "../accounts/accounts.js";
+import { listSavedAcpAgents, removeAcpAgent } from "../agent/acpAgentsClient.js";
 import { type AgentStatus, agentStatus, agentUsable, statusLine } from "../agent/agentStatus.js";
 import { agentOff, loginOff, useOffList } from "../agent/agentsOff.js";
-import { listSavedAcpAgents, removeAcpAgent } from "../agent/acpAgentsClient.js";
 import { InstallAgentButton } from "../agent/InstallAgent.js";
 import { listedDiscoveries, planLabel, providerDisplayName, signInCommand } from "../agent/providers.js";
-import { AddAgentDialog } from "./AddAgentDialog.js";
 import { accountTag, accountTags, OWN_LOGIN_LABEL } from "../chat/agentModels.js";
 import { FreeResets } from "../limits/FreeResets.js";
 import {
+  detailWindows,
   formatPercent,
   formatResetIn,
   reloadPlanLimits,
   resetText,
   useKnownPlanLimits,
-  detailWindows,
   windowGroups,
   windowLabel,
   windowLengthLabel,
@@ -61,9 +60,10 @@ import { ProviderMark } from "../ui/ProviderMark.js";
 import { Switch } from "../ui/Switch.js";
 import { installCommand } from "../welcome/welcome.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
+import { AddAgentDialog } from "./AddAgentDialog.js";
 import { updateAppSettings } from "./appSettings.js";
 import { SettingsGroup, SettingsPageHeader, SettingsSkeleton } from "./SettingsLayout.js";
-import { ClaudeContextGroup, CompactingGroup, SidebarUsageGroup } from "./SidebarUsageSettings.js";
+import { CompactingGroup, SidebarUsageGroup } from "./SidebarUsageSettings.js";
 import { watchTerminalSignIn } from "./terminalSignIns.js";
 import { useBackgroundSignIns } from "./useBackgroundSignIns.js";
 import "./providers.css";
@@ -316,11 +316,6 @@ function ProviderHeader({ row, off = false, actions }: { row: ProviderRow; off?:
   );
 }
 
-/** Settings that belong to one agent, shown under its accounts. */
-function agentSettingsFor(provider: ListedProviderKind): ReactNode {
-  return provider === "claude-code" ? <ClaudeContextGroup /> : null;
-}
-
 export function AccountsSection({
   projection,
   onSignIn,
@@ -404,12 +399,10 @@ export function AccountsSection({
   );
   // Plan limits read from these same logins, so the sidebar card is set up here too. It works without the
   // sign-in check, so it shows while that check runs or after it fails.
-  // Claude context moves to Claude Code's own detail once the list shows; until then it stays reachable here.
   const usageGroups = (
     <>
       <SidebarUsageGroup providers={discovered} />
       <CompactingGroup />
-      {discovered ? null : <ClaudeContextGroup />}
     </>
   );
 
@@ -696,7 +689,6 @@ export function AccountsSection({
             </li>
           </ul>
         </SettingsGroup>
-        {agentSettingsFor(row.provider)}
       </>
     );
   };
@@ -956,7 +948,6 @@ export function AccountsSection({
             ) : null}
           </ul>
         </SettingsGroup>
-        {agentSettingsFor(provider)}
       </>
     );
   };

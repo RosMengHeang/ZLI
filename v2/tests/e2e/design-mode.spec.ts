@@ -26,9 +26,15 @@ const PAGE = [
   '<body style="margin: 0">',
   '<main style="padding: 24px">',
   '<h1 class="hero-title" style="margin: 0 0 12px">Checkout</h1>',
-  '<button id="pay" style="padding: 8px 16px" onclick="document.title = \'clicked\'">Pay now</button>',
-  '<section style="height: 600px"></section>',
+  '<button id="pay" autofocus style="padding: 8px 16px" onclick="document.title = \'clicked\'">Pay now</button>',
+  '<section style="height: 600px"><p style="position: absolute; top: 300px; margin: 0">Terms</p></section>',
   "</main>",
+  // Keeps focus inside itself the way modal popups do.
+  "<script>",
+  "const popup = document.querySelector('main'); let last = document.querySelector('#pay');",
+  "document.addEventListener('focusin', (event) => { if (popup.contains(event.target)) last = event.target; else last.focus(); });",
+  "document.addEventListener('focusout', (event) => { if (event.relatedTarget && !popup.contains(event.relatedTarget)) last.focus(); });",
+  "</script>",
   "</body>",
 ].join("");
 
@@ -133,8 +139,13 @@ test("annotates the page, sends the annotations to a chat agent in one message, 
     await expect(page.getByRole("button", { name: "Send 1 annotation" })).toBeEnabled();
     // Annotate stays on after a pick, and the page never saw the click.
     await expect(annotate).toHaveAttribute("aria-pressed", "true");
+    // Clicking something else while the note is still empty moves the pick there.
+    // This one is in view, so the page does not scroll, and its note stays clear of the heading.
+    await clickInPage("section p");
+    await expect(panel).toContainText('<p> "Terms"', { timeout: 15_000 });
     await clickInPage("h1");
-    await expect(panel).toContainText("2 annotations", { timeout: 15_000 });
+    await expect(panel).toContainText('<h1> "Checkout"', { timeout: 15_000 });
+    await expect(panel).toContainText("2 annotations");
     await writeNote("Bigger, tighter.");
     await expect(panel).toContainText("Bigger, tighter.");
     const title = await page.evaluate(

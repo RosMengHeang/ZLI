@@ -86,6 +86,7 @@ import type { FetchLike as CloudFetch } from "./machines/cloud/CloudProvider.js"
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { cloudProviders } from "./machines/cloud/providers.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
+import { MachineLog } from "./machines/MachineLog.js";
 import { MachineStore } from "./machines/MachineStore.js";
 import { localMachineLabel, MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
@@ -255,7 +256,9 @@ let mainWindow: BrowserWindow | undefined;
 let tray: TrayController | undefined;
 const keepAwake = new KeepAwake(powerSaveBlocker);
 let notifier: AgentNotifier | undefined;
-let mobileAccess: { stop(): Promise<void> } | undefined;
+let mobileAccess: Awaited<ReturnType<typeof registerMobileAccess>> | undefined;
+/** What agents ask to run. Phones can connect before it is there. */
+let agentProposals: ProposalStore | undefined;
 let peerHost: PeerHostManager | undefined;
 let peerUpstreamResolver: (() => Promise<{ url: string; token: string; environmentId: string }>) | undefined;
 /** Which machine the main window shows: this computer, or the one remote host. */
@@ -711,6 +714,7 @@ async function main(): Promise<void> {
       filesFolder: process.env.ZLI_DATABASE_PATH
         ? `${databasePath}.phone-files`
         : join(app.getPath("userData"), "phone-files"),
+      proposals: () => agentProposals,
       scratch: async () => {
         const client = runtime;
         if (!client || !scratchFolderPath) return { error: "ZLI is still starting. Try again in a moment." };
@@ -827,6 +831,15 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     });
   const settingsStore = mobileSettings;
   const liveWorktrees = () => (runtime?.projection()?.worktrees ?? []).filter((entry) => entry.status !== "cancelled");
+  const proposals = new ProposalStore({
+    worktrees: liveWorktrees,
+    command: runtimeCommand,
+    onChange: (list) => {
+      sendToMobileWindows("zli:mobile:proposals", list);
+      mobileAccess?.proposalsChanged(list);
+    },
+  });
+  agentProposals = proposals;
   const devHost: MobileDevHost = {
     runner: fakeMobile?.runner ?? withDefaultEnv(createNodeProcessRunner(), mobileEnv),
     fs: nodeMobileFileSystem,
@@ -838,11 +851,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     worktreePath: (worktreeId) => liveWorktrees().find((entry) => entry.worktreeId === worktreeId)?.path,
     manager: () => mobile?.manager,
     settings: () => settingsStore.get(),
-    proposals: new ProposalStore({
-      worktrees: liveWorktrees,
-      command: runtimeCommand,
-      onChange: (list) => sendToMobileWindows("zli:mobile:proposals", list),
-    }),
+    proposals,
     send: sendToMobileWindows,
     now: () => new Date(),
   };
@@ -1146,6 +1155,8 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  const machineLog = new MachineLog(join(dataDir, "machines.log"));
+  machines.onView((view) => machineLog.view(view));
   machines.onView((view) => {
     for (const machine of view.machines) {
       if (machine.kind === "local") continue;
@@ -1179,6 +1190,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     zliKnownHostsPath: zliKnownHosts,
     confirm: confirmAction,
     hostKeys,
+    log: (subject, text) => void machineLog.write(subject, text),
   });
   peerHost = new PeerHostManager({
     ...(process.env.ZLI_TEST_PROVIDER === "mock" ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"] } : {}),
@@ -1420,7 +1432,7 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
   });
   ipcMain.handle("zli:browser:create", async (_event, input: unknown) => {
     if (!browserManager) throw new Error("Browser is not ready.");
-    return browserManager.create(input);
+    return browserManager.create(input, { untilLoaded: false });
   });
   ipcMain.handle("zli:browser:close", (_event, input: unknown) =>
     browserManager?.close(BrowserTabIdInput.parse(input).browserTabId),

@@ -11,7 +11,7 @@ canvas {touch-action:none;user-select:none;-webkit-touch-callout:none}
 <script>
 const screenView=document.querySelector('canvas'), context=screenView.getContext('2d');
 const send=data=>window.ReactNativeWebView.postMessage(JSON.stringify(data));
-let decoder, width, height, pointer, lastMove=0, failed=false, first=true;
+let decoder, width, height, pointer, lastMove=0, failed=false, first=true, behindSince;
 function fit(){
   const scale=Math.min(innerWidth/screenView.width,innerHeight/screenView.height);
   screenView.style.width=screenView.width*scale+'px';
@@ -44,12 +44,16 @@ function receive({data}){
     if(e.kind==='video'){
       width=e.width;height=e.height;
       decoder?.close();
+      behindSince=undefined;
       decoder=new VideoDecoder({output:frame=>{
         try{draw(frame,frame.displayWidth,frame.displayHeight)}finally{frame.close()}
       },error:fallback});
       decoder.configure({codec:e.codec,optimizeForLatency:true});
     }else if(e.kind==='frame'){
-      if(decoder.decodeQueueSize>12)return fallback();
+      if(!decoder)return;
+      // A decoder that is starting up, or was in the background, falls behind for a moment and catches up.
+      if(decoder.decodeQueueSize<=12)behindSince=undefined;
+      else if(performance.now()-(behindSince??=performance.now())>2000)return fallback();
       const bytes=Uint8Array.from(atob(e.data),c=>c.charCodeAt(0));
       decoder.decode(new EncodedVideoChunk({type:e.key?'key':'delta',timestamp:e.timestamp,data:bytes}));
     }

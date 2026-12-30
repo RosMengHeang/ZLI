@@ -73,7 +73,7 @@ describe("limiting websites", () => {
     ["boat", { mode: "allow", allow: names }, { mode: "open" }],
     [
       "superserve",
-      { network: { allow_out: names, deny_out: ["0.0.0.0/0"] } },
+      { network: { allow_out: [...names, "1.1.1.1/32", "8.8.8.8/32"], deny_out: ["0.0.0.0/0"] } },
       { network: { allow_out: [], deny_out: [] } },
     ],
     ["createos", { egress: names }, { egress: [] }],

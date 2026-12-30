@@ -369,11 +369,14 @@ export function claudeContextTokens(value: unknown): number | undefined {
   if (record?.type !== "assistant" || isSubagent(record)) return undefined;
   const usage = asRecord(asRecord(record.message)?.usage);
   if (!usage) return undefined;
-  return sumCounts(
-    tokenCount(usage.input_tokens),
-    tokenCount(usage.cache_creation_input_tokens),
-    tokenCount(usage.cache_read_input_tokens),
-    tokenCount(usage.output_tokens),
+  // Messages Claude Code writes itself, such as a usage limit notice, carry zero counts.
+  return (
+    sumCounts(
+      tokenCount(usage.input_tokens),
+      tokenCount(usage.cache_creation_input_tokens),
+      tokenCount(usage.cache_read_input_tokens),
+      tokenCount(usage.output_tokens),
+    ) || undefined
   );
 }
 
@@ -384,7 +387,7 @@ export function claudeContextTokens(value: unknown): number | undefined {
 export function claudeCompactedTokens(value: unknown): number | undefined {
   const record = asRecord(value);
   if (record?.type !== "system" || record.subtype !== "compact_boundary") return undefined;
-  return tokenCount(asRecord(record.compact_metadata)?.post_tokens);
+  return tokenCount(asRecord(record.compact_metadata)?.post_tokens) || undefined;
 }
 
 /**

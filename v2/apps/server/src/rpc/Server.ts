@@ -36,6 +36,7 @@ import {
   type GitChangesCommand,
   HISTORY_COMMAND_TYPES,
   type HistoryCommand,
+  type IdleCompactPlan,
   ISSUE_COMMAND_TYPES,
   type IssueCommand,
   isAppDraft,
@@ -189,7 +190,11 @@ type RpcServerOptions = {
     saveSettings?(settings: UsageSettings): Promise<UsageSettings>;
   };
   /** Settings applied when chat agents start. Without it, agent settings commands are answered as unavailable. */
-  agentSettings?: { read(): AgentSettings; save(settings: AgentSettings): Promise<AgentSettings> };
+  agentSettings?: {
+    read(): AgentSettings;
+    save(settings: AgentSettings): Promise<AgentSettings>;
+    idleCompact?(plan: IdleCompactPlan): void;
+  };
   /** Folders found in past Claude Code and Codex sessions. Without it, the scan is answered as unavailable. */
   history?: Pick<AgentHistoryScanner, "scan">;
   /** Looks for agent CLIs again without the cache. */
@@ -1095,6 +1100,11 @@ export class RpcServer {
       send(client, { type: "response", response: { commandId: request.commandId, accepted: false, error } });
     if (!this.agentSettings) {
       reject({ code: "unavailable", message: "Agent settings are not available here.", retryable: false });
+      return true;
+    }
+    if (command.type === "agentSettings.idleCompact") {
+      this.agentSettings.idleCompact?.(command.plan);
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true } });
       return true;
     }
     try {

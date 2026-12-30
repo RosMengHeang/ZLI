@@ -101,8 +101,6 @@ export function claudeSessionArgs(
     mcpConfig?: string;
     /** The session's display name. Naming it up front saves the request Claude Code otherwise makes to name it. */
     name?: string;
-    /** Tokens at which Claude summarizes older context, from 100k to 1M. Omitted keeps Claude's own setting. */
-    autoCompactTokens?: number;
     /** A file of instructions added after Claude Code's own system prompt. */
     appendSystemPromptFile?: string;
     /** ZLI's data folder: an unattended agent's file tools are refused on ZLI's own files there. */
@@ -134,7 +132,6 @@ export function claudeSessionArgs(
   } else if (input.resumeSessionId) args.push("--resume", input.resumeSessionId);
   else if (input.sessionId) args.push("--session-id", input.sessionId);
   if (input.name?.trim()) args.push("--name", input.name.trim());
-  if (input.autoCompactTokens !== undefined) args.push("--autocompact", String(input.autoCompactTokens));
   if (input.appendSystemPromptFile) args.push("--append-system-prompt-file", input.appendSystemPromptFile);
   if (input.mcpConfig && !input.judging) args.push("--mcp-config", input.mcpConfig);
   return args;

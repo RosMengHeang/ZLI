@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   EnvironmentId,
   type MoveAgentChoice,
   type MoveCommand,
-  type MoveFolderSource,
+  MoveFolderSource,
   type MovePackageInfo,
   type MoveSource,
   type MoveStatus,
@@ -18,7 +18,7 @@ import {
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
-import { GitProcess } from "../git/GitProcess.js";
+import { GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { Engine } from "../orchestration/Engine.js";
 import { findSession } from "./agentSessions.js";
 import { freeBranch, MoveService } from "./MoveService.js";
@@ -169,8 +169,22 @@ async function deliver(from: Machine, to: Machine, threadId: string, moveId: str
 async function transfer(from: Machine, to: Machine, moveId: string, info: MovePackageInfo) {
   for (let offset = 0; offset < info.bytes; ) {
     const { data } = await from.call<{ data: string }>({ type: "machine.move.read", moveId, offset });
-    const status = await to.call({ type: "machine.move.write", moveId, offset, data, package: info });
-    offset = status.received ?? 0;
+    const chunk = Buffer.from(data, "base64");
+    // The desktop has several pieces on the way at once.
+    const size = Math.ceil(chunk.byteLength / 4);
+    const answers = await Promise.all(
+      [0, 1, 2, 3].map((index) => {
+        const piece = chunk.subarray(index * size, (index + 1) * size).toString("base64");
+        return to.call({
+          type: "machine.move.write",
+          moveId,
+          offset: offset + Math.min(index * size, chunk.byteLength),
+          data: piece,
+          package: info,
+        });
+      }),
+    );
+    offset = answers.at(-1)?.received ?? 0;
   }
 }
 
@@ -669,6 +683,71 @@ describe("sending a folder for a new chat", () => {
     expect(await run(repo, "status", "--porcelain")).toBe(status);
     expect((await live(here)).map((thread) => thread.threadId)).toEqual([CHAT]);
     await expect(readdir(join(here.moves, MOVE))).rejects.toThrow();
+  });
+
+  it("keeps .env files that are not in Git here, and names those that are and so go", async () => {
+    await writeFile(join(repo, ".gitignore"), "nothing\n");
+    await mkdir(join(repo, "app"));
+    await writeFile(join(repo, "app", ".env.local"), "KEY=untracked\n");
+    await writeFile(join(repo, "app", ".env.example"), "KEY=\n");
+    await writeFile(join(repo, "app", ".env.shared"), "KEY=tracked\n");
+    await run(repo, "add", "app/.env.shared");
+    const { source, opened } = await sendFolder(here, there);
+    expect(source).toMatchObject({
+      blockers: [],
+      leftOut: [".env", "app/.env.local"],
+      envFiles: ["app/.env.shared"],
+    });
+    const path = (await there.projection()).worktrees.find((tree) => tree.worktreeId === opened.worktreeId)?.path ?? "";
+    expect((await readdir(join(path, "app"))).sort()).toEqual([".env.example", ".env.shared"]);
+    await expect(stat(join(path, ".env"))).rejects.toThrow();
+    expect(await readFile(join(repo, "app", ".env.local"), "utf8")).toBe("KEY=untracked\n");
+  });
+
+  it("sends an untracked folder that holds a big ignored file", async () => {
+    await mkdir(join(repo, "shots", "logs"), { recursive: true });
+    await writeFile(join(repo, ".gitignore"), ".env\nlogs/\n");
+    await writeFile(join(repo, "shots", "a.txt"), "a\n");
+    await writeFile(join(repo, "shots", "logs", "device.log"), "");
+    await truncate(join(repo, "shots", "logs", "device.log"), 60 * 1024 * 1024);
+    const { source, opened } = await sendFolder(here, there);
+    expect(source).toMatchObject({ blockers: [], leftOut: [] });
+    const path = (await there.projection()).worktrees.find((tree) => tree.worktreeId === opened.worktreeId)?.path ?? "";
+    expect(await readdir(join(path, "shots"))).toEqual(["a.txt"]);
+  });
+
+  it("sends the rest of a folder that has a Git repository of its own in it, and names that one", async () => {
+    await mkdir(join(repo, "tools", "own"), { recursive: true });
+    await run(join(repo, "tools", "own"), "init");
+    await writeFile(join(repo, "tools", "own", "x.txt"), "x\n");
+    await writeFile(join(repo, "tools", "a.txt"), "a\n");
+    const { source, opened } = await sendFolder(here, there);
+    expect(source).toMatchObject({ blockers: [], leftOut: ["tools/own"] });
+    const path = (await there.projection()).worktrees.find((tree) => tree.worktreeId === opened.worktreeId)?.path ?? "";
+    expect(await readdir(join(path, "tools"))).toEqual(["a.txt"]);
+  });
+
+  it.runIf(process.platform === "win32")("sends the rest of a folder that has a file named nul in it", async () => {
+    await writeFile(`\\\\?\\${repo}\\nul`, "x");
+    const { source, opened } = await sendFolder(here, there);
+    expect(source).toMatchObject({ blockers: [], leftOut: ["nul"], windowsUnsafe: [] });
+    expect(opened.stage).toBe("live");
+    await rm(`\\\\?\\${repo}\\nul`);
+  });
+
+  it("says why Git could not read the folder, without its warnings, in an answer the desktop accepts", async () => {
+    const warnings = "warning: LF will be replaced by CRLF the next time Git touches it\n".repeat(400);
+    const stderr = `${warnings}error: open("a.txt"): Permission denied\nhint: try again\n`;
+    const real = git.run.bind(git);
+    const spy = vi.spyOn(git, "run").mockImplementation(async (args, options) => {
+      if (args[0] === "add") throw new GitProcessError(`git add failed. ${stderr}`, 128, args, "", stderr);
+      return real(args, options);
+    });
+    closing.push(() => spy.mockRestore());
+    const source = await here.call({ type: "machine.move.describe-folder", worktreeId: TREE });
+    expect(MoveFolderSource.parse(source).blockers).toEqual([
+      'Git could not read this folder\'s files: error: open("a.txt"): Permission denied',
+    ]);
   });
 
   it("makes one worktree when every step is repeated by a new process", async () => {

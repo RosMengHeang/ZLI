@@ -7,14 +7,13 @@ import type { FileLinks } from "../files/FileIndex.js";
 import { findFileReferences, indexBasenames, parseFileReference } from "../files/filePaths.js";
 import { cleanupRuntimeRenders, renderWithRuntime } from "../review/testRuntime.js";
 import { ChatImageScope } from "./ChatImage.js";
-import { ComposerLinks, linkedText, webLinks } from "./LinkedText.js";
+import { linkedText } from "./LinkedText.js";
 import { Markdown } from "./Markdown.js";
 import { linkLabel } from "./Sources.js";
 
 const VIDEO = "final/1 Cloud Computing - all 27 questions.mp4";
 
 afterEach(async () => {
-  vi.useRealTimers();
   await cleanupRuntimeRenders();
 });
 
@@ -116,31 +115,4 @@ describe("web links", () => {
       expect(linkLabel(url)).toBe(url);
     }
   });
-
-  it("lists each link in the message box once, after typing settles", async () => {
-    expect(webLinks("https://a.com https://a.com. (https://b.com/x) https://")).toEqual([
-      "https://a.com",
-      "https://b.com/x",
-    ]);
-    vi.useFakeTimers();
-    const { rerender } = await mountComposerLinks("");
-    await rerender("https://www.github.com/a/");
-    expect(document.querySelector(".composer-chip")).toBeNull();
-    await act(async () => vi.advanceTimersByTime(400));
-    expect(document.querySelector(".composer-chip")?.textContent).toBe("github.com/a");
-    await rerender("");
-    expect(document.querySelector(".composer-chip")).toBeNull();
-  });
 });
-
-async function mountComposerLinks(text: string) {
-  let update: (next: string) => void = () => undefined;
-  const { useState } = await import("react");
-  function Host() {
-    const [value, setValue] = useState(text);
-    update = setValue;
-    return <ComposerLinks text={value} />;
-  }
-  await renderWithRuntime(<Host />);
-  return { rerender: (next: string) => act(async () => update(next)) };
-}

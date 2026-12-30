@@ -4,11 +4,11 @@
 .browser-tab:hover { background: var(--zli-hover); }
 .browser-tab.is-active { background: var(--zli-card); color: var(--zli-text); box-shadow: var(--zli-shadow-block); }
 .browser-tab > button:first-child { display: inline-flex; align-items: center; gap: var(--zli-space-1-5); min-width: 90px; max-width: 200px; height: 28px; padding: 0 var(--zli-space-1) 0 var(--zli-space-2-5); overflow: hidden; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: default; font-size: 12px; text-align: left; }
-.browser-tab > button:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-tab > button:first-child .browser-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-tab > button:first-child svg { color: var(--zli-dim); }
 .browser-tab-close { margin-right: var(--zli-space-1); }
 /* A narrow panel wraps the toolbar onto a second row instead of squeezing the address under its buttons. */
-.browser-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1) var(--zli-space-1-5); min-height: 44px; flex: 0 0 auto; padding: 6px var(--zli-space-2); border-bottom: 1px solid var(--zli-border); }
+.browser-toolbar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1) var(--zli-space-1-5); min-height: 44px; flex: 0 0 auto; padding: 6px var(--zli-space-2); border-bottom: 1px solid var(--zli-border); }
 .browser-controls { display: flex; gap: 0; }
 .browser-address { position: relative; display: flex; min-width: 0; flex: 1 1 200px; align-items: center; gap: var(--zli-space-1-5); }
 .browser-address-icon { position: absolute; left: var(--zli-space-2-5); display: inline-flex; color: var(--zli-dim); pointer-events: none; }
@@ -48,3 +48,14 @@
 .browser-surface > .browser-frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; pointer-events: none; }
 /* The branch, only while several of the same task run side by side. */
 .browser-branch { max-width: 140px; overflow: hidden; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Shared by this panel and a buddy's browser window: a site's icon, and what shows while a page loads. */
+.chrome-tile { display: grid; width: 16px; height: 16px; flex: 0 0 auto; place-items: center; border-radius: 4px; font-size: 9px; font-weight: 700; }
+.chrome-favicon { width: 16px; height: 16px; flex: 0 0 auto; border-radius: 3px; object-fit: contain; }
+.chrome-spinner { width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid var(--zli-border-strong); border-top-color: var(--zli-blue); border-radius: 50%; animation: chrome-spin 0.8s linear infinite; }
+@keyframes chrome-spin { to { transform: rotate(360deg); } }
+.chrome-load { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; overflow: hidden; pointer-events: none; }
+/* Held back a moment, so a page that opens at once does not flash it. */
+.chrome-load::before { position: absolute; inset: 0; background: var(--zli-blue); content: ""; opacity: 0; transform-origin: 0 50%; animation: chrome-load 1.4s var(--zli-ease) 150ms infinite; }
+@keyframes chrome-load { 0% { opacity: 1; transform: translateX(-100%) scaleX(0.4); } 50% { opacity: 1; transform: translateX(25%) scaleX(0.5); } 100% { opacity: 1; transform: translateX(100%) scaleX(0.4); } }
+@media (prefers-reduced-motion: reduce) { .chrome-spinner { animation: none; } .chrome-load::before { opacity: 0.7; animation: none; } }

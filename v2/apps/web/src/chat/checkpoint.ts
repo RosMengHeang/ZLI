@@ -1,4 +1,9 @@
-import { redactSecrets, type ThreadActivityProjection, type ThreadMessageProjection } from "@zli-v2/contracts";
+import {
+  redactSecrets,
+  type ThreadActivityProjection,
+  type ThreadMessageProjection,
+  type ThreadTurnProjection,
+} from "@zli-v2/contracts";
 
 import {
   type CheckRun,
@@ -9,7 +14,7 @@ import {
   referencesIn,
   typedText,
 } from "../sessions/evidence.js";
-import { compactionReply, isCompactCommand, isCompactionRequest } from "./compaction.js";
+import { compactionReply, isCompactCommand, isCompactionRequest, nativeCompactionEnd } from "./compaction.js";
 
 /**
  * What ZLI keeps from a chat when it compacts, built from the stored history without asking any model: the
@@ -105,7 +110,7 @@ export function checkpointContext(checkpoint: CompactionCheckpoint | undefined):
   if (!body) return undefined;
   return [
     "<kept-by-zli>",
-    "ZLI kept this from the conversation before it was compacted. The person's words are quoted as they wrote them, and the files and checks come from ZLI's record of tool steps. Where the summary and this disagree, this is right.",
+    "ZLI kept this from the conversation when compacting was asked for. The person's words are quoted as they wrote them, and the files and checks come from ZLI's record of tool steps. Where the summary and this disagree, this is right.",
     body,
     "</kept-by-zli>",
   ].join("\n\n");
@@ -137,18 +142,19 @@ export function pendingNativeCheckpoint(
   thread: readonly ThreadMessageProjection[],
   all: readonly ThreadMessageProjection[],
   activities: readonly ThreadActivityProjection[],
+  turns: readonly ThreadTurnProjection[],
 ): CompactionCheckpoint | undefined {
   for (let index = thread.length - 1; index >= 0; index -= 1) {
     const message = thread[index];
     if (!message || message.role === "assistant" || message.role === "system") continue;
     if (!isCompactionRequest(message) || !isCompactCommand(message.text)) return undefined;
-    // A compaction the agent said it skipped or failed left its context as it was: nothing to restore.
+    // A compaction that was skipped, stopped or failed left the context as it was: nothing to restore.
     const reply = thread
       .slice(index + 1)
       .filter((entry) => entry.role === "assistant")
       .map((entry) => entry.text)
       .join("\n\n");
-    if (compactionReply(reply)) return undefined;
+    if (compactionReply(reply) || nativeCompactionEnd(message, thread, turns) !== "completed") return undefined;
     return checkpointBefore(message.messageId, all, activities);
   }
   return undefined;

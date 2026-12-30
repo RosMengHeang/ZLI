@@ -32,6 +32,25 @@ describe("CdpSession", () => {
     expect(commands).toEqual(["Browser.getVersion", "Page.enable"]);
   });
 
+  it("attaches once for commands sent at the same time, and tries again after a failed attach", async () => {
+    let attached = 0;
+    let refuse = true;
+    const session = new CdpSession({
+      attach: async () => {
+        attached += 1;
+        if (refuse) throw new Error("Target closed");
+      },
+      detach: () => undefined,
+      sendCommand: async () => ({}),
+      on: () => undefined,
+      removeListener: () => undefined,
+    });
+    await expect(session.start()).rejects.toThrow("Target closed");
+    refuse = false;
+    await Promise.all([session.send("Page.enable"), session.send("Runtime.enable"), session.start()]);
+    expect(attached).toBe(2);
+  });
+
   it("is busy while a command runs and while a second listener watches", async () => {
     let answer: (value: unknown) => void = () => undefined;
     const session = new CdpSession({

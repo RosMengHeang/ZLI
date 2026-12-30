@@ -288,6 +288,14 @@ not cover, add it to the primitives instead of styling it locally.
   screen's box has the same @ list, for models only. The text box stays a real text box
   with the names drawn over it, so in the box the logo has only the width of
   the "@" and must not grow past it.
+- A skill picked with $ and a web address read the same way, in the line of
+  text and never as a chip above the box. A skill is the puzzle icon and its
+  bold name in the text color, since no maker stands behind it. An address is
+  the site's icon and the address without "https://", in the link blue. Ctrl+click
+  opens it from the box. In the sent message a pull request or issue
+  shortens to its number, and a skill the sentence names is not repeated as a
+  tag under it. Typing, pasting, undo, copy, and the caret work as if the
+  text were plain. Files, "#" items, people, and quotes stay chips.
 - In a narrow tile the row keeps every control and drops words: the
   reasoning level under 560px, and the model name, the rule, and the
   context meter under 360px. Only the model name truncates before that.
@@ -316,6 +324,13 @@ not cover, add it to the primitives instead of styling it locally.
   composer's agent and model pickers and an approach picker, and a footer that
   says how many worktrees it creates beside the Start runs button. The typed
   message is the prompt for every run; an approach adds one line after it.
+- The context ring shows in every chat once it has started. Without a reading
+  from the agent it stays empty and its popup says so; it never shows 0.
+  When the next message will compact a long chat first, a chip beside Send
+  says so with the size (Compact 240k). Pressing it keeps the full history
+  (Keep 240k). In a narrow tile the chip drops the word and keeps the size.
+- Compacting is housekeeping: it never marks a chat unread, sends a Finished
+  notification, or moves the chat up the sidebar.
 - Hovering a sent user message shows a quiet Try N ways button to its left.
   It opens the same popover with the message quoted, and the runs start from
   the files as they were before that message.

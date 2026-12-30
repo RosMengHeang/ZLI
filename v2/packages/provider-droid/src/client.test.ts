@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type DroidChild, DroidClient, type DroidProviderEvent, type DroidSpawnOptions } from "./client.js";
 import { droidArgs, droidSessionSettings } from "./protocol.js";
@@ -74,8 +74,13 @@ class FakeProcess implements DroidChild {
     );
   }
 
+  /** Without a method, every request but the context reading that follows each turn. */
   requests(method?: string): Json[] {
-    return this.messages().filter((message) => message.type === "request" && (!method || message.method === method));
+    return this.messages().filter(
+      (message) =>
+        message.type === "request" &&
+        (method ? message.method === method : message.method !== "droid.get_context_stats"),
+    );
   }
 
   responses(): Json[] {
@@ -188,7 +193,179 @@ const execArgs = [
   "/work/tree",
 ];
 
+describe("DroidClient context", () => {
+  const usage = (events: DroidProviderEvent[]) =>
+    events.flatMap((event) => (event.type === "usage.updated" ? [event.usage] : []));
+
+  it("adds the session's context to a finished turn's usage", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.get_context_stats"] = () => ({ used: 41_000, remaining: 159_000, limit: 200_000 });
+    });
+    const turn = await client.sendTurn({ text: "Hello" });
+    completeTurn(child(children), turn.providerTurnId, { tokenUsage: { inputTokens: 30, outputTokens: 12 } });
+    await tick();
+    expect(usage(events)).toEqual([
+      { inputTokens: 30, outputTokens: 12 },
+      { inputTokens: 30, outputTokens: 12, contextTokens: 41_000, contextWindow: 200_000 },
+    ]);
+    await client.close();
+  });
+
+  it("keeps a turn's usage when the CLI is too old to report its context", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.get_context_stats"] = () => ({ error: { code: -32601, message: "Method not found" } });
+    });
+    const turn = await client.sendTurn({ text: "Hello" });
+    completeTurn(child(children), turn.providerTurnId, { tokenUsage: { inputTokens: 30, outputTokens: 12 } });
+    await tick();
+    expect(usage(events)).toEqual([{ inputTokens: 30, outputTokens: 12 }]);
+    expect(events.some((event) => event.type === "protocol.error")).toBe(false);
+    await client.close();
+  });
+
+  it("compacts its own session as a turn, with the focus, and reports what is left", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => ({ newSessionId: "sess-1", removedCount: 9 });
+      droid.handlers["droid.get_context_stats"] = () => ({ used: 18_000, remaining: 182_000, limit: 200_000 });
+    });
+    const turn = await client.compactSession({ instructions: "Keep the API decisions" });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe("turn.completed"));
+    const droid = child(children);
+    expect(droid.requests("droid.compact_session")[0]?.params).toMatchObject({
+      customInstructions: "Keep the API decisions",
+    });
+    expect(droid.requests("droid.add_user_message")).toEqual([]);
+    expect(droid.requests("droid.load_session")).toEqual([]);
+    expect(events.slice(-3)).toEqual([
+      { type: "turn.started", providerTurnId: turn.providerTurnId },
+      {
+        type: "usage.updated",
+        providerTurnId: turn.providerTurnId,
+        usage: { contextTokens: 18_000, contextWindow: 200_000 },
+      },
+      { type: "turn.completed", providerTurnId: turn.providerTurnId, status: "completed" },
+    ]);
+    await client.close();
+  });
+
+  it("carries on in the new session when compacting gives the chat one", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => ({ newSessionId: "sess-2", removedCount: 9 });
+    });
+    await client.compactSession();
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe("turn.completed"));
+    expect(child(children).requests("droid.load_session")[0]?.params).toMatchObject({ sessionId: "sess-2" });
+    expect(events).toContainEqual({ type: "session.identified", sessionId: "sess-2" });
+    await client.close();
+  });
+
+  it("says when compacting failed and still takes the next message", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => ({ error: { code: -32000, message: "No credits" } });
+    });
+    await client.compactSession();
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe("turn.completed"));
+    expect(client.transcript()[0]?.text).toMatch(/^Compaction failed: .*No credits/u);
+    await client.sendTurn({ text: "Next" });
+    expect(child(children).requests("droid.add_user_message")).toHaveLength(1);
+    await client.close();
+  });
+
+  it("stays on the full session when the compacted one arrives after Stop", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => undefined;
+    });
+    await client.compactSession();
+    const droid = child(children);
+    const id = droid.requests("droid.compact_session")[0]?.id;
+    await client.interruptTurn();
+    droid.send({
+      jsonrpc: "2.0",
+      type: "response",
+      factoryApiVersion: "1.0.0",
+      id,
+      result: { newSessionId: "sess-late", removedCount: 3 },
+    });
+    await tick();
+    expect(droid.requests("droid.load_session")).toEqual([]);
+    expect(events).not.toContainEqual({ type: "session.identified", sessionId: "sess-late" });
+    await client.close();
+  });
+
+  it("sends the next message in the new session when Stop lands while it loads", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => ({ newSessionId: "sess-2", removedCount: 3 });
+      droid.handlers["droid.load_session"] = () => undefined;
+    });
+    await client.compactSession();
+    const droid = child(children);
+    await vi.waitFor(() => expect(droid.requests("droid.load_session")).toHaveLength(1));
+    await client.interruptTurn();
+    // The stopped turn has settled, so only the load can hold the next message back.
+    droid.notify({ type: "droid_working_state_changed", newState: "idle" });
+    const sending = client.sendTurn({ text: "Next" });
+    await tick();
+    expect(droid.requests("droid.add_user_message")).toEqual([]);
+    const id = droid.requests("droid.load_session")[0]?.id;
+    droid.send({ jsonrpc: "2.0", type: "response", factoryApiVersion: "1.0.0", id, result: {} });
+    await sending;
+    expect(events).toContainEqual({ type: "session.identified", sessionId: "sess-2" });
+    expect(droid.requests("droid.add_user_message")).toHaveLength(1);
+    await client.close();
+  });
+
+  it("stops while compacting without ending the turn twice", async () => {
+    const { client, children, events } = await harness({}, (droid) => {
+      droid.handlers["droid.compact_session"] = () => undefined;
+    });
+    await client.compactSession();
+    const droid = child(children);
+    const id = droid.requests("droid.compact_session")[0]?.id;
+    await client.interruptTurn();
+    droid.send({
+      jsonrpc: "2.0",
+      type: "response",
+      factoryApiVersion: "1.0.0",
+      id,
+      result: { newSessionId: "sess-1", removedCount: 3 },
+    });
+    await tick();
+    expect(events.filter((event) => event.type === "turn.completed")).toMatchObject([{ status: "interrupted" }]);
+    await client.close();
+  });
+});
+
 describe("DroidClient", () => {
+  it.each(["user", "system"])("finishes a background task reported in a %s message", async (role) => {
+    const { client, children, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({ type: "tool_call", toolUse: { id: "call", name: "Task", input: { description: "Review" } } });
+    droid.notify({ type: "tool_result", toolUseId: "call", content: "Task launched in background.\ntask_id: job-1" });
+    droid.notify({
+      type: "create_message",
+      message: {
+        id: "task-completion:1",
+        role,
+        visibility: "llm_only",
+        content: [
+          {
+            type: "text",
+            text: "Background task completed.\ntask_id: job-1\ntype: worker\nreason: completed\noutput: All good",
+          },
+        ],
+      },
+    });
+    await tick();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool.updated",
+        tool: expect.objectContaining({ callId: "call", status: "completed", output: "All good" }),
+      }),
+    );
+    await client.close();
+  });
+
   it.each(["notice", "poll"])("settles a timeout from a %s without a trailing newline", async (source) => {
     const { client, children, events } = await harness();
     await client.sendTurn({ text: "Delegate" });

@@ -3,25 +3,25 @@ import { useId, useState } from "react";
 import { Collapse } from "../ui/Collapse.js";
 import { formatTokens } from "../usage/usage.js";
 import { type CompactionCheckpoint, checkpointMarkdown } from "./checkpoint.js";
-import type { Compaction } from "./compaction.js";
+import type { CompactedTokens, Compaction } from "./compaction.js";
 import { Markdown } from "./Markdown.js";
 
 export type CompactionState = "compacting" | "done" | "stopped";
 
 /**
- * The quiet line where a chat was compacted: "Compacted · saved ~42k tokens". Under it opens the summary the
+ * The quiet line where a chat was compacted: "Compacted 240k → 18k tokens". Under it opens the summary the
  * agent wrote, and what ZLI kept word for word from before: the person's requests and instructions, what they
  * pointed at, and the files and checks its record shows. The messages above the line stay as they were.
  */
 export function CompactionDivider({
   compaction,
   state,
-  saved,
+  tokens,
   kept,
 }: {
   compaction: Compaction;
   state: CompactionState;
-  saved: number | undefined;
+  tokens: CompactedTokens | undefined;
   kept?: CompactionCheckpoint | undefined;
 }) {
   const [open, setOpen] = useState(false);
@@ -38,7 +38,9 @@ export function CompactionDivider({
           ? "Nothing to compact"
           : outcome === "failed"
             ? `Compacting failed${detail ? ` · ${clip(detail)}` : ""}`
-            : `Compacted${saved ? ` · saved ~${formatTokens(saved)} tokens` : ""}`;
+            : tokens
+              ? `Compacted ${formatTokens(tokens.before)} → ${tokens.estimated ? "~" : ""}${formatTokens(tokens.after)} tokens`
+              : "Compacted";
   const summary = state === "done" ? compaction.summary?.trim() : undefined;
   // Kept once the compaction went through; a skipped or failed one left the conversation as it was.
   const keptText = state === "done" && !outcome && kept ? checkpointMarkdown(kept) : "";

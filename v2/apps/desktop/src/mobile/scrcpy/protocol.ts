@@ -28,6 +28,7 @@ export const ControlType = {
   setClipboard: 9,
   setDisplayPower: 10,
   rotateDevice: 11,
+  resetVideo: 17,
 } as const;
 
 /** Android MotionEvent and KeyEvent action codes. */
@@ -129,6 +130,11 @@ export function encodeRotateDevice(): Buffer {
   return Buffer.from([ControlType.rotateDevice]);
 }
 
+/** Asks for the codec config and a key frame again, which a decoder that joins late needs. */
+export function encodeResetVideo(): Buffer {
+  return Buffer.from([ControlType.resetVideo]);
+}
+
 /** A random 31-bit session id, written as eight hex digits in the socket name and server arguments. */
 export function scrcpySocketName(scid: number): string {
   return `scrcpy_${scidHex(scid)}`;
@@ -158,7 +164,7 @@ export function scrcpyServerArgs(
     "tunnel_forward=true",
     "video_codec=h264",
     `max_size=${options.maxSize ?? 1280}`,
-    `max_fps=${options.maxFps ?? 30}`,
+    `max_fps=${options.maxFps ?? 60}`,
     `video_bit_rate=${options.bitRate ?? 4_000_000}`,
     "control=true",
     "cleanup=true",

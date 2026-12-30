@@ -190,7 +190,11 @@ describe("planHost", () => {
   it("installs, updates, or leaves the host alone by version", () => {
     expect(planHost({ ...probe, installed: undefined }, PKG)).toMatchObject({ state: "missing", node });
     expect(planHost({ ...probe, installed: "ffffffffffffffff" }, PKG)).toMatchObject({ state: "outdated" });
-    expect(planHost({ ...probe, installed: PKG.version }, PKG)).toEqual({ state: "current" });
+    const runtime = '{"zliRemote":1,"state":"stopped"}';
+    expect(planHost({ ...probe, installed: PKG.version, runtime }, PKG)).toEqual({ state: "current" });
+    // Its launcher is gone, or the Node.js it names is, so nothing there can start.
+    expect(planHost({ ...probe, installed: PKG.version }, PKG)).toMatchObject({ state: "outdated" });
+    expect(planHost({ ...probe, installed: PKG.version, runtime: "" }, PKG)).toMatchObject({ state: "outdated" });
   });
 });
 

@@ -113,7 +113,7 @@ export type AcpSpawnOptions = {
 
 export type AcpClientOptions = {
   /** Tools that run without asking the person, by the name the agent gives them: ZLI's own trusted tools. */
-  approveTool?: (name: string) => boolean;
+  approveTool?: (name: string, mode: AcpPermissionMode) => boolean;
   /** ZLI's data folder: a permission request that reads or writes ZLI's own files there is refused. */
   privateDir?: string;
   cwd: string;
@@ -187,7 +187,7 @@ export class AcpClient {
   private readonly listeners = new Set<(event: AcpProviderEvent) => void>();
   private readonly completed: AcpTranscriptTurn[] = [];
   private readonly permissions = new Map<string, PendingPermission>();
-  private approveTool?: (name: string) => boolean;
+  private approveTool?: (name: string, mode: AcpPermissionMode) => boolean;
   private privateDir?: string;
   private sessionId = "";
   private imageInput = false;
@@ -838,7 +838,7 @@ export class AcpClient {
         return;
       }
     }
-    if (typeof toolTitle === "string" && this.approveTool?.(toolTitle)) {
+    if (typeof toolTitle === "string" && this.approveTool?.(toolTitle, this.permissionMode)) {
       this.connection.respond(id, permissionOutcome(pickOption(options, ["allow_once", "allow_always"], "allow")));
       return;
     }

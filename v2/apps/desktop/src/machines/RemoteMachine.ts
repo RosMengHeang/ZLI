@@ -45,6 +45,12 @@ import { type RunResult, runToEnd, type SshChild, type SshSpawner } from "./sshP
 
 /** The bridge on the host puts the runtime's real token into the hello; this placeholder never authenticates. */
 const BRIDGE_TOKEN = "ssh-bridge";
+/** After a drop ZLI keeps trying at the last pace: a computer that slept all night is back within that time. */
+const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 3_000, 8_000, 15_000, 30_000];
+/** Refusals in a row before it stops. More of them could get this computer blocked by the host. */
+const MAX_REFUSALS = 3;
+/** Failures that a later try may get past without anyone changing anything. */
+const PASSING: ReadonlySet<MachineProblem["code"]> = new Set(["unreachable", "other"]);
 
 export type RemoteMachineDeps = {
   spawner: SshSpawner;
@@ -59,6 +65,11 @@ export type RemoteMachineDeps = {
   sshConfigFile?: string | undefined;
   /** Runs before opening an SSH transport (including automatic reconnects) so expiring cloud certs can refresh. */
   prepareSsh?: () => Promise<void>;
+};
+
+const NO_HELLO: MachineProblem = {
+  code: "incompatible",
+  message: "ZLI there did not answer in a way this version understands. Stop ZLI there, then open it again.",
 };
 
 type LauncherReport = { state: "running" | "stopped"; environmentId?: string };
@@ -86,6 +97,7 @@ export class RemoteMachine {
   #state: State = { link: "idle", runtime: "unknown", problem: undefined, step: undefined };
   #client: RuntimeClient | undefined;
   #generation = 0;
+  #refusals = 0;
   #environmentId: string | undefined;
   /** The runtime's state from a setup check made just before connecting, used once. */
   #probed: LauncherReport | undefined;
@@ -321,9 +333,16 @@ export class RemoteMachine {
 
   /** Stops the runtime and its agents on the host. The caller asks the person first. */
   async stop(): Promise<void> {
+    // Access may have run out while the link stayed open. Renew it first, so a failure changes nothing.
+    await this.deps.prepareSsh?.();
     this.#probed = undefined;
     this.#closeClient();
-    await this.#launcher("stop", 30_000);
+    try {
+      await this.#launcher("stop", 30_000);
+    } catch (error) {
+      this.#set({ link: "disconnected" });
+      throw error;
+    }
     this.#lastProjection = undefined;
     this.#set({ link: "idle", runtime: "stopped", problem: undefined });
   }
@@ -349,11 +368,15 @@ export class RemoteMachine {
       client = await this.deps.connectClient({
         token: BRIDGE_TOKEN,
         environmentId,
-        reconnectDelaysMs: this.deps.reconnectDelaysMs ?? [1_000, 3_000, 8_000],
+        reconnectDelaysMs: this.deps.reconnectDelaysMs ?? RECONNECT_DELAYS_MS,
+        keepReconnecting: true,
         connectTransport: () => this.#openTransport(generation, environmentId),
       });
     } catch (error) {
-      if (generation === this.#generation && this.#state.link === "connecting") this.#set({ link: "failed" });
+      // Still connecting means SSH worked and ZLI on the host did not answer the hello.
+      if (generation === this.#generation && this.#state.link === "connecting") {
+        this.#set({ link: "failed", problem: this.#state.problem ?? NO_HELLO });
+      }
       throw error;
     }
     if (generation !== this.#generation) {
@@ -361,6 +384,14 @@ export class RemoteMachine {
       return;
     }
     this.#client = client;
+    this.#refusals = 0;
+    // The link may have dropped again already; then the client is reconnecting and says so when it is back.
+    if (client.connected()) this.#set({ link: "connected", runtime: "running", problem: undefined });
+    const offConnection = client.subscribeConnection((connected) => {
+      if (generation !== this.#generation || !connected) return;
+      this.#refusals = 0;
+      this.#set({ link: "connected", runtime: "running", problem: undefined });
+    });
     const offProjection = client.subscribe((projection, change) => {
       if (generation !== this.#generation) return;
       this.#lastProjection = projection;
@@ -371,6 +402,7 @@ export class RemoteMachine {
       for (const listener of this.#terminalListeners) listener(message);
     });
     this.#unsubscribeClient = () => {
+      offConnection();
       offProjection();
       offTerminal();
     };
@@ -400,7 +432,7 @@ export class RemoteMachine {
     if (generation !== this.#generation) throw new Error("This connection was replaced.");
     this.#set({ link: "connecting" });
     try {
-      await this.deps.prepareSsh?.();
+      await this.#prepareLink(generation);
       if (generation !== this.#generation) throw new Error("This connection was replaced.");
       const { transport, preface } = await openSshTransport({
         spawn: () => this.deps.spawner("ssh", this.#args("connect"), sshEnvironment(this.deps.env)),
@@ -420,21 +452,49 @@ export class RemoteMachine {
         this.#closeClient();
         throw new RemoteMachineError(problem);
       }
-      this.#set({ link: "connected", runtime: "running", problem: undefined });
       return transport;
     } catch (error) {
       if (generation === this.#generation && !(error instanceof RemoteMachineError)) {
-        if (error instanceof BridgeStoppedError) this.#set({ link: "disconnected", runtime: "stopped" });
-        else if (error instanceof SshLinkError) {
-          this.#set({ link: "disconnected", problem: this.#linkProblem(error.end) });
+        if (error instanceof BridgeStoppedError) {
+          this.#set({ link: "disconnected", runtime: "stopped" });
+          this.#refused();
+        } else if (error instanceof SshLinkError) {
+          const problem = this.#linkProblem(error.end);
+          this.#set({ link: "disconnected", problem });
+          if (problem && !PASSING.has(problem.code)) this.#refused();
         } else this.#set({ link: "disconnected" });
       }
       throw error;
     }
   }
 
+  /** Renews a sandbox's access, and keeps the service's reason when it cannot. */
+  async #prepareLink(generation: number): Promise<void> {
+    try {
+      await this.deps.prepareSsh?.();
+    } catch (error) {
+      if (generation === this.#generation) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.#set({ link: "disconnected", problem: { code: "other", message } });
+        if ((error as { retryable?: unknown } | undefined)?.retryable !== true) this.#refused();
+      }
+      throw error;
+    }
+  }
+
+  /** Counts an answer that trying again rarely changes, and gives up after a few. Opening it starts over. */
+  #refused(): void {
+    this.#refusals += 1;
+    if (this.#refusals >= MAX_REFUSALS) this.#closeClient();
+  }
+
   #linkEnded(generation: number, end: TransportEnd): void {
-    if (generation !== this.#generation || end.closedByUs) return;
+    if (generation !== this.#generation) return;
+    if (end.closedByUs) {
+      // ZLI hung up during a reconnect because the hello went unanswered.
+      if (this.#client && this.#state.link === "connecting") this.#set({ link: "disconnected", problem: NO_HELLO });
+      return;
+    }
     if (!end.reachedHost) return;
     if (end.code === 4 || end.code === 3) {
       this.#set({ link: "disconnected", runtime: "stopped", problem: undefined });

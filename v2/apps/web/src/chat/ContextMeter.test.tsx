@@ -14,10 +14,10 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function render(context: ContextUsage, session?: SessionUsage) {
+function render(context: ContextUsage | undefined, session?: SessionUsage) {
   const host = document.createElement("div");
   document.body.append(host);
-  act(() => createRoot(host).render(<ContextMeter context={context} session={session} />));
+  act(() => createRoot(host).render(<ContextMeter agentName="Droid" context={context} session={session} />));
   return host.querySelector<HTMLButtonElement>(".composer-context");
 }
 
@@ -84,7 +84,7 @@ describe("ContextMeter", () => {
     document.body.append(host);
     const context: ContextUsage = { tokens: 9_000, cacheExpiresAt: 10_000_000 };
     const show = (now: number) => {
-      act(() => createRoot(host).render(<ContextMeter context={context} now={() => now} />));
+      act(() => createRoot(host).render(<ContextMeter agentName="Droid" context={context} now={() => now} />));
       act(() =>
         host.querySelector(".composer-context")?.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })),
       );
@@ -97,6 +97,16 @@ describe("ContextMeter", () => {
     };
     expect(show(10_000_000 - 38 * 60_000 - 5_000)).toBe("Prompt cache: 38 min left");
     expect(show(10_000_000 + 1)).toBe("Prompt cache expired. The next message rereads this thread at full price.");
+  });
+
+  it("stays as an empty ring that says so when the agent has not reported its context", () => {
+    const meter = render(undefined);
+    expect(meter?.getAttribute("aria-label")).toBe("Context: no reading yet");
+    expect(meter?.textContent).toBe("");
+    expect(ringFill(meter)).toBeUndefined();
+    act(() => meter?.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+    expect(document.querySelector(".context-popup-tokens")?.textContent).toBe("No reading from Droid yet.");
+    expect(document.querySelector(".context-popup")?.textContent).not.toMatch(/\d/u);
   });
 
   it("shows the token count alone when the agent does not report its window", () => {
@@ -163,7 +173,7 @@ describe("ContextMeter compacting", () => {
     act(() =>
       root.render(
         <CompactActionContext.Provider value={action}>
-          <ContextMeter context={{ tokens: 180_000, window: 200_000 }} />
+          <ContextMeter agentName="Droid" context={{ tokens: 180_000, window: 200_000 }} />
         </CompactActionContext.Provider>,
       ),
     );

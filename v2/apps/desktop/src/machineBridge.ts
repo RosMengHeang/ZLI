@@ -46,6 +46,7 @@ const CloudActionResult = z.object({
   view: MachineView,
   connected: z.boolean().optional(),
   note: z.string().optional(),
+  problem: z.string().optional(),
 });
 
 const PeerJoinResult = z.object({

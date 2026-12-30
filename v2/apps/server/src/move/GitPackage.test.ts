@@ -197,18 +197,22 @@ describe("moving a branch's work", () => {
     expect(await readFile(join(source, ".env"), "utf8")).toBe("SECRET=1\n");
   });
 
-  it("never overwrites an ignored file that is in the way", async () => {
+  it.each([
+    ["one Git tracks there is in the way", true],
+    ["one it does not track stays there", false],
+  ])("never overwrites an ignored .env: %s", async (_name, tracked) => {
     const { root, source, target, bundle } = await setup();
     const away = join(root, "away");
     const left = await send(source, target, bundle, away);
     await writeFile(join(away, ".gitignore"), "nothing\n");
     await writeFile(join(away, ".env"), "THEIRS=1\n");
+    if (tracked) await run(away, "add", ".env");
     const back = await packWork(git, away, { moveId, bundlePath: join(root, "back.bundle"), have: [left.head] });
     await fetchWork(git, source, { moveId, bundlePath: join(root, "back.bundle"), package: back });
     const returned = await returnWork(git, source, { left, package: back });
     expect(await readFile(join(source, ".env"), "utf8")).toBe("SECRET=1\n");
-    expect(returned).toBe(false);
-    expect(sameWork(await readWork(git, source), left)).toBe(true);
+    expect(returned).toBe(!tracked);
+    expect(sameWork(await readWork(git, source), left)).toBe(tracked);
   });
 
   it("packs while another Git holds the index, and waits for it to come home", async () => {

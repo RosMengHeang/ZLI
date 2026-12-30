@@ -37,7 +37,7 @@ export function compactView(
   const context = withKnownWindow(latestContext(usage), thread.model);
   const way = compactionMode(thread);
   const asking = queuedMessages(projection, thread.threadId).some((entry) =>
-    isCompactionRequest({ messageId: entry.queueId, threadId: thread.threadId, role: "user", text: entry.text }),
+    isCompactionRequest({ role: "user", text: entry.text }),
   );
   const working = thread.status === "working" || thread.status === "starting";
   const just = endsWithCompaction(own);

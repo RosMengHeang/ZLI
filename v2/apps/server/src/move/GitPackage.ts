@@ -2,9 +2,10 @@ import { copyFile, lstat, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { isEnvFile } from "@zli-v2/contracts";
 import * as z from "zod";
 
-import { DEFAULT_UNTRACKED_LIMITS, oversizedUntracked } from "../checkpoints/untrackedLimits.js";
+import { DEFAULT_UNTRACKED_LIMITS, oversizedUntracked, windowsRefusesName } from "../checkpoints/untrackedLimits.js";
 import type { GitProcess } from "../git/GitProcess.js";
 import { whenUnlocked } from "../git/whenUnlocked.js";
 
@@ -20,7 +21,7 @@ export const WorkState = z.object({
   head: ObjectId,
   stagedTree: ObjectId,
   filesTree: ObjectId,
-  /** Untracked paths left out because of their size. */
+  /** Untracked paths left out: .env files, too big, a Git repository of their own, or not readable by Git here. */
   leftOut: z.array(z.string().min(1).max(4_000)).max(2_000),
 });
 export type WorkState = z.infer<typeof WorkState>;
@@ -93,6 +94,13 @@ const filesTree = (git: Git, cwd: string, leftOut: readonly string[]) =>
     return line(git, ["write-tree"], cwd, env);
   });
 
+/** Every .env file Git tracks or, with `--others`, one that is neither tracked nor ignored. */
+export async function envFiles(git: Git, cwd: string, which: "--cached" | "--others"): Promise<string[]> {
+  const args = ["ls-files", which, "--exclude-standard", "-z", "--", ":(glob,icase)**/.env*"];
+  const { stdout } = await git.run(args, { cwd, timeoutMs: GIT_TIMEOUT_MS });
+  return [...new Set(stdout.split("\0").filter((path) => path && isEnvFile(path)))];
+}
+
 export async function readWork(git: Git, cwd: string): Promise<WorkState> {
   const [head, branch, unmerged] = await Promise.all([
     optionalLine(git, ["rev-parse", "--verify", "HEAD"], cwd),
@@ -102,7 +110,12 @@ export async function readWork(git: Git, cwd: string): Promise<WorkState> {
   if (!head) throw new MoveError("This project has no commits yet. Make a first commit, then move the chat.");
   if (!branch) throw new MoveError("This folder is not on a branch. Check out a branch, then move the chat.");
   if (unmerged) throw new MoveError("This folder has merge conflicts. Finish the merge, then move the chat.");
-  const leftOut = await oversizedUntracked(git, cwd, DEFAULT_UNTRACKED_LIMITS);
+  const [oversized, secrets] = await Promise.all([
+    oversizedUntracked(git, cwd, DEFAULT_UNTRACKED_LIMITS),
+    envFiles(git, cwd, "--others"),
+  ]);
+  const inside = (path: string) => oversized.some((left) => path === left || path.startsWith(`${left}/`));
+  const leftOut = [...oversized, ...secrets.filter((path) => !inside(path))].sort();
   const [staged, files] = await Promise.all([stagedTree(git, cwd), filesTree(git, cwd, leftOut)]);
   return { branch, head, stagedTree: staged, filesTree: files, leftOut };
 }
@@ -379,12 +392,11 @@ export function plainRemote(url: string): string | undefined {
 
 /** Paths a tree holds that Windows cannot store, and paths that differ only by case. */
 export function pathProblems(paths: readonly string[]): { windowsUnsafe: string[]; caseClashes: string[] } {
-  const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu;
   const bad = (path: string) =>
     path.length > 240 ||
     path
       .split("/")
-      .some((part) => reserved.test(part) || /[<>:"|?*\\]|[. ]$/u.test(part) || [...part].some((c) => c < " "));
+      .some((part) => windowsRefusesName(part) || /[<>:"|?*\\]/u.test(part) || [...part].some((c) => c < " "));
   const seen = new Map<string, string>();
   const caseClashes: string[] = [];
   for (const path of paths) {

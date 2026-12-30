@@ -77,7 +77,9 @@ export class SuperserveProvider extends ApiProvider {
   }
 
   async setWebsites(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void> {
-    const network = { allow_out: withSubdomains(domains ?? []), deny_out: domains ? ["0.0.0.0/0"] : [] };
+    // Without its two DNS servers, no name resolves once traffic is limited.
+    const allowed = domains ? [...withSubdomains(domains), "1.1.1.1/32", "8.8.8.8/32"] : [];
+    const network = { allow_out: allowed, deny_out: domains ? ["0.0.0.0/0"] : [] };
     await this.call(apiKey, "PATCH", pathOf("sandboxes", remoteId), { body: { network } });
   }
 

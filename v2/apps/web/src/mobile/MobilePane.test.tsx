@@ -450,7 +450,7 @@ describe("MobilePane", () => {
     expect(touches(fake)).toEqual(["down 540,1200", "up 540,800"]);
   });
 
-  it("sends wheel swipes with moves when scrcpy carries input, in its own frame size", async () => {
+  it("scrolls with the wheel as it turns when scrcpy carries input, in its own frame size", async () => {
     vi.useFakeTimers();
     const fake = createMobile({ devices: [emulator] });
     fake.mobile.startStream.mockImplementation(async (deviceId: string) => ({
@@ -466,18 +466,64 @@ describe("MobilePane", () => {
     });
     await advance(0);
     const screen = sizedScreen(container);
+    const scrolls = () =>
+      fake.mobile.input.mock.calls
+        .map(([input]) => input as MobilePanelInput)
+        .filter((input) => input.type === "scroll");
     await act(async () => {
       wheel(screen, 100, 135, 300);
+      wheel(screen, 100, 135, 300);
+      wheel(screen, 50, 135, 300);
     });
+    // The first notch goes at once; the rest of the burst follows together.
+    expect(scrolls()).toEqual([{ deviceId: emulator.deviceId, type: "scroll", x: 270, y: 600, dx: 0, dy: 1 }]);
     await advance(1_000);
-    expect(touches(fake)).toEqual([
-      "down 270,600",
-      "move 270,550",
-      "move 270,500",
-      "move 270,450",
-      "move 270,400",
-      "up 270,400",
-    ]);
+    expect(scrolls().map((input) => input.dy)).toEqual([1, 1.5]);
+    expect(touches(fake)).toEqual([]);
+  });
+
+  it("keeps the first video frame when it arrives before the screen is ready for it", async () => {
+    let output: ((frame: unknown) => void) | undefined;
+    class Decoder {
+      state = "configured";
+      constructor(init: { output(frame: unknown): void }) {
+        output = init.output;
+      }
+      configure() {}
+      decode() {}
+      close() {}
+    }
+    vi.stubGlobal("VideoDecoder", Decoder);
+    const drawImage = vi.fn();
+    const context = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage } as unknown as RenderingContext);
+    try {
+      const fake = createMobile({ devices: [emulator] });
+      let start: ((info: MobileStreamInfo) => void) | undefined;
+      fake.mobile.startStream.mockImplementation(
+        () =>
+          new Promise<MobileStreamInfo>((resolve) => {
+            start = resolve;
+          }),
+      );
+      const container = await render(bridgeWith(fake.mobile));
+      const frame = { displayWidth: 540, displayHeight: 1200, close: vi.fn() };
+      await act(async () => {
+        fake.stream({ type: "config", deviceId: emulator.deviceId, codec: "avc1.42c028", width: 540, height: 1200 });
+        output?.(frame);
+      });
+      expect(drawImage).not.toHaveBeenCalled();
+      await act(async () => {
+        start?.({ deviceId: emulator.deviceId, mode: "video", width: 540, height: 1200 });
+      });
+      expect(drawImage).toHaveBeenCalledWith(frame, 0, 0);
+      expect(frame.close).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("canvas")?.hidden).toBe(false);
+    } finally {
+      context.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("draws a trail while dragging in screenshot mode and sends only the press and release", async () => {
