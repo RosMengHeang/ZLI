@@ -16,7 +16,7 @@ overrides:
   node-forge: 1.5.0
   source-map-js: 1.2.2
   '@electron/asar': 4.3.4
-  glob@<15.0.5: 15.0.5
+  glob@<15.0.21: 15.0.21
   minimatch@>=7.0.0 <11.0.33: 11.0.33
   css-what@>=2.0.0 <8.1.0: 8.1.0
   terser@>=5.0.0 <5.51.3: 5.51.4
@@ -3562,8 +3562,8 @@ packages:
     resolution: {integrity: sha512-VilgtJj/ALgGY77fiLam5iD336eSWi96Q15JSAG1zi8NRBysm3LXKdGnHb4m5cuyxvOLQQKWpBZAT6ni4FI2iQ==}
     engines: {node: '>=6'}
 
-  glob@15.0.5:
-    resolution: {integrity: sha512-mjC33OaVpvGP6fgQfG4IC/NdDnC50EgW0mTvOqMdW43l8UW7tU5iSUEhR8YgZ3z8lEiCCJKVocWcTmQgpnLIzw==}
+  glob@15.0.21:
+    resolution: {integrity: sha512-UMX6Kc86y1UWPutrMn4XqfqDsCQMwvZN58FhO9SKYQ4F4Ygj/u6E66XkbGSc2Fgkk8ePiGGqcxHSUhA8GBJceQ==}
     engines: {node: 20 || >=22}
 
   global-agent@3.0.0:
@@ -5985,7 +5985,7 @@ snapshots:
 
   '@electron/asar@4.3.4':
     dependencies:
-      glob: 15.0.5
+      glob: 15.0.21
       minimatch: 11.0.33
 
   '@electron/fuses@1.8.0':
@@ -6217,7 +6217,7 @@ snapshots:
       expo-server: 58.0.6
       fetch-nodeshim: 0.4.10
       getenv: 2.0.0
-      glob: 15.0.5
+      glob: 15.0.21
       lan-network: 0.2.1
       multitars: 1.0.2
       node-forge: 1.5.0
@@ -6267,7 +6267,7 @@ snapshots:
       chalk: 4.1.2
       debug: 4.4.3
       getenv: 2.0.0
-      glob: 15.0.5
+      glob: 15.0.21
       semver: 7.8.5
       slugify: 1.6.9
       xcode: 4.0.0
@@ -6286,7 +6286,7 @@ snapshots:
       '@expo/platforms': 58.0.1
       '@expo/require-utils': 58.0.5(typescript@6.0.3)
       getenv: 2.0.0
-      glob: 15.0.5
+      glob: 15.0.21
       resolve-workspace-root: 2.0.1
       semver: 7.8.5
       slugify: 1.6.9
@@ -6338,7 +6338,7 @@ snapshots:
       chalk: 4.1.2
       debug: 4.4.3
       getenv: 2.0.0
-      glob: 15.0.5
+      glob: 15.0.21
       ignore: 5.3.2
       minimatch: 11.0.33
       resolve-from: 5.0.0
@@ -6414,7 +6414,7 @@ snapshots:
       chalk: 4.1.2
       debug: 4.4.3
       getenv: 2.0.0
-      glob: 15.0.5
+      glob: 15.0.21
       hermes-parser: 0.36.1
       jsc-safe-url: 0.2.4
       lightningcss: 1.33.0
@@ -8572,7 +8572,7 @@ snapshots:
 
   getenv@2.0.0: {}
 
-  glob@15.0.5:
+  glob@15.0.21:
     dependencies:
       minimatch: 11.0.33
       path-scurry: 4.1.8
@@ -9606,7 +9606,7 @@ snapshots:
 
   rimraf@2.6.3:
     dependencies:
-      glob: 15.0.5
+      glob: 15.0.21
 
   roarr@2.15.4:
     dependencies:
