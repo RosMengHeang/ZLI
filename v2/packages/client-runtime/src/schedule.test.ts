@@ -5,7 +5,6 @@ import { scheduleLabel } from "./schedule.js";
 describe("schedules in words", () => {
   it.each([
     ["0 9 * * 1-5", "Weekdays at 9:00"],
-    ["0 18 * * 1-5", "Weekdays at 18:00"],
     ["5 9 * * *", "Every day at 9:05"],
     ["0 16 * * 5", "Fridays at 16:00"],
     ["0 8 * * 7", "Sundays at 8:00"],

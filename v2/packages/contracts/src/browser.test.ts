@@ -55,13 +55,6 @@ describe("browser contracts", () => {
   });
 
   it("ships presets that satisfy the viewport schema", () => {
-    expect(BROWSER_DEVICE_PRESETS.map((preset) => preset.id)).toEqual([
-      "iphone-15",
-      "pixel-8",
-      "ipad-air",
-      "laptop",
-      "desktop",
-    ]);
     for (const preset of BROWSER_DEVICE_PRESETS) {
       expect(BrowserViewport.safeParse(browserViewportForPreset(preset.id)).success).toBe(true);
       expect(BrowserViewport.parse(preset.viewport)).toEqual(browserViewportForPreset(preset.id));

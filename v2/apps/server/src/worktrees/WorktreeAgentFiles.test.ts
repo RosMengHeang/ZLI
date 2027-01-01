@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { isConfined } from "./confinedPath.js";
 import {
   EXCLUDE_END,
@@ -26,24 +27,38 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return (await execFileAsync("git", args, { cwd })).stdout;
 }
 
-/** A repository with one commit and a linked worktree, the way ZLI lays them out. */
-async function repository() {
-  const root = await mkdtemp(join(tmpdir(), "zli-agent-files-"));
-  roots.push(root);
-  const repo = join(root, "repo");
-  await mkdir(repo);
+const copyRepository = repositoryTemplate(async (repo) => {
   await git(repo, "init", "-b", "main");
   await git(repo, "config", "user.email", "zli-tests@example.invalid");
   await git(repo, "config", "user.name", "ZLI Tests");
   await writeFile(join(repo, "README.md"), "initial\n");
   await git(repo, "add", "README.md");
   await git(repo, "commit", "-m", "initial");
+});
+
+/** A repository with one commit and a linked worktree, the way ZLI lays them out. */
+async function repository() {
+  const root = await mkdtemp(join(tmpdir(), "zli-agent-files-"));
+  roots.push(root);
+  const repo = join(root, "repo");
+  await copyRepository(repo);
   const worktree = join(root, "repo-worktrees", "feature");
   await git(repo, "worktree", "add", "-b", "feature", worktree);
   const exclude = join(repo, ".git", "info", "exclude");
   const files = new WorktreeAgentFiles({ statePath: join(root, "data", "worktree-files.json") });
   await files.load();
   return { root, repo, worktree, exclude, files };
+}
+
+/** A plain folder in place of the worktree, for tests that never look at git. */
+async function plainFolder() {
+  const root = await mkdtemp(join(tmpdir(), "zli-agent-files-plain-"));
+  roots.push(root);
+  const worktree = join(root, "plain");
+  await mkdir(worktree);
+  const files = new WorktreeAgentFiles({ statePath: join(root, "data", "worktree-files.json") });
+  await files.load();
+  return { root, worktree, files };
 }
 
 const contents = '{\n  "mcpServers": { "zli": { "type": "stdio", "command": "zli" } }\n}\n';
@@ -87,7 +102,7 @@ describe("WorktreeAgentFiles", () => {
   });
 
   it("stops managing a file the person changed after ZLI wrote it", async () => {
-    const { worktree, files } = await repository();
+    const { worktree, files } = await plainFolder();
     const path = join(worktree, ".gemini", "settings.json");
     expect(await files.writeFile(worktree, ".gemini/settings.json", contents)).toBe(true);
     await writeFile(path, '{ "theme": "mine" }\n');
@@ -97,7 +112,7 @@ describe("WorktreeAgentFiles", () => {
   });
 
   it("removes its own file when there is nothing left to give the agent", async () => {
-    const { worktree, files } = await repository();
+    const { worktree, files } = await plainFolder();
     expect(await files.writeFile(worktree, ".qwen/settings.json", contents)).toBe(true);
     expect(await files.writeFile(worktree, ".qwen/settings.json", undefined)).toBe(false);
     await expect(stat(join(worktree, ".qwen", "settings.json"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -130,7 +145,7 @@ describe("WorktreeAgentFiles", () => {
   });
 
   it("keeps a folder ZLI made once the person puts something in it", async () => {
-    const { worktree, files } = await repository();
+    const { worktree, files } = await plainFolder();
     await files.writeFile(worktree, ".factory/mcp.json", contents);
     await writeFile(join(worktree, ".factory", "notes.md"), "mine\n");
     await files.removeAll();
@@ -162,7 +177,7 @@ describe.skipIf(process.platform === "win32")("links in a worktree", () => {
   });
 
   it("does not write through a link that leaves the worktree, or to a linked file", async () => {
-    const { root, worktree, files } = await repository();
+    const { root, worktree, files } = await plainFolder();
     const outside = join(root, "outside");
     await mkdir(outside);
     await symlink(outside, join(worktree, ".cursor"), "dir");
@@ -179,7 +194,7 @@ describe.skipIf(process.platform === "win32")("links in a worktree", () => {
   });
 
   it("does not remove a file once a link replaces a folder above it", async () => {
-    const { root, worktree, files } = await repository();
+    const { root, worktree, files } = await plainFolder();
     expect(await files.writeFile(worktree, ".factory/mcp.json", contents)).toBe(true);
     const outside = join(root, "outside");
     await mkdir(outside);
@@ -191,7 +206,7 @@ describe.skipIf(process.platform === "win32")("links in a worktree", () => {
   });
 
   it("tells apart paths that stay inside the worktree", async () => {
-    const { root, worktree } = await repository();
+    const { root, worktree } = await plainFolder();
     await mkdir(join(worktree, "real"));
     await symlink(join(worktree, "real"), join(worktree, "linked"), "dir");
     await writeFile(join(worktree, "file"), "");

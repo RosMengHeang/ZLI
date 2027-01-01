@@ -7,25 +7,46 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GitProcess } from "../git/GitProcess.js";
 import { ReviewService } from "../review/ReviewService.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { FileService, FileServiceError, parseStatus } from "./FileService.js";
 
 const directories: string[] = [];
 
-async function repository(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "zli-files-"));
-  directories.push(directory);
-  const root = join(directory, "repo");
+async function writeProject(root: string): Promise<void> {
   await mkdir(join(root, "src"), { recursive: true });
+  await writeFile(join(root, "README.md"), "# Demo\nHello World\n");
+  await writeFile(join(root, "src", "app.ts"), "export const greeting = 'hello';\nconsole.log(greeting);\n");
+}
+
+const copyRepository = repositoryTemplate(async (root) => {
   const git = new GitProcess();
   await git.run(["init", "-q"], { cwd: root });
   await git.run(["config", "user.email", "zli-files@example.invalid"], { cwd: root });
   await git.run(["config", "user.name", "ZLI Files"], { cwd: root });
   await git.run(["config", "core.autocrlf", "false"], { cwd: root });
   await writeFile(join(root, ".gitignore"), "dist/\n*.log\n");
-  await writeFile(join(root, "README.md"), "# Demo\nHello World\n");
-  await writeFile(join(root, "src", "app.ts"), "export const greeting = 'hello';\nconsole.log(greeting);\n");
+  await writeProject(root);
   await git.run(["add", "."], { cwd: root });
   await git.run(["commit", "-q", "-m", "base"], { cwd: root });
+});
+
+/** A "repo" folder inside a temp folder of its own, so tests can put files next to it. */
+async function emptyRoot(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "zli-files-"));
+  directories.push(directory);
+  return join(directory, "repo");
+}
+
+async function repository(): Promise<string> {
+  const root = await emptyRoot();
+  await copyRepository(root);
+  return root;
+}
+
+/** The same files without Git, for reading and writing, which only use the file system. */
+async function project(): Promise<string> {
+  const root = await emptyRoot();
+  await writeProject(root);
   return root;
 }
 
@@ -195,7 +216,7 @@ describe("FileService.diff", () => {
 
 describe("FileService.read", () => {
   it("reads UTF-8 text with a stable version", async () => {
-    const root = await repository();
+    const root = await project();
     const service = new FileService();
     const first = await service.read(root, "src/app.ts");
     expect(first).toMatchObject({
@@ -211,7 +232,7 @@ describe("FileService.read", () => {
   });
 
   it("strips a BOM and detects CRLF while keeping the content intact", async () => {
-    const root = await repository();
+    const root = await project();
     await writeFile(join(root, "win.txt"), Buffer.from("\uFEFFone\r\ntwo\r\n", "utf8"));
     expect(await new FileService().read(root, "win.txt")).toMatchObject({
       content: "one\r\ntwo\r\n",
@@ -222,7 +243,7 @@ describe("FileService.read", () => {
   });
 
   it("marks binary and invalid UTF-8 files without content", async () => {
-    const root = await repository();
+    const root = await project();
     await writeFile(join(root, "image.bin"), Buffer.from([0x89, 0x50, 0x00, 0x47]));
     await writeFile(join(root, "latin1.txt"), Buffer.from([0x63, 0x61, 0x66, 0xe9]));
     const service = new FileService();
@@ -234,7 +255,7 @@ describe("FileService.read", () => {
   });
 
   it("does not load files over the editable limit", async () => {
-    const root = await repository();
+    const root = await project();
     await writeFile(join(root, "big.txt"), "a".repeat(MAX_EDITABLE_FILE_BYTES + 1));
     const result = await new FileService().read(root, "big.txt");
     expect(result).toMatchObject({ tooLarge: true, binary: false, size: MAX_EDITABLE_FILE_BYTES + 1 });
@@ -242,7 +263,10 @@ describe("FileService.read", () => {
   });
 
   it("rejects paths outside the worktree, folders, and missing files", async () => {
-    const root = await repository();
+    const root = await project();
+    // Present, so that refusing it is not just a missing file.
+    await mkdir(join(root, ".git"));
+    await writeFile(join(root, ".git", "config"), "[core]\n");
     const service = new FileService();
     for (const path of ["../outside.txt", "src/../../x", "/etc/passwd", "C:/Windows/win.ini", "src\\app.ts"]) {
       await expect(service.read(root, path)).rejects.toThrow("That file is outside the worktree.");
@@ -253,7 +277,7 @@ describe("FileService.read", () => {
   });
 
   it("refuses symlinks that point outside the worktree", async () => {
-    const root = await repository();
+    const root = await project();
     const outside = join(root, "..", "secret.txt");
     await writeFile(outside, "secret");
     try {
@@ -273,7 +297,7 @@ describe("FileService.read", () => {
 
 describe("FileService.readData", () => {
   it("returns the bytes of images and PDFs with their type", async () => {
-    const root = await repository();
+    const root = await project();
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
     await writeFile(join(root, "src", "logo.PNG"), png);
     const result = await new FileService().readData(root, "src/logo.PNG");
@@ -282,7 +306,7 @@ describe("FileService.readData", () => {
   });
 
   it("refuses other file types, oversized files, and paths outside the worktree", async () => {
-    const root = await repository();
+    const root = await project();
     const service = new FileService();
     await expect(service.readData(root, "src/app.ts")).rejects.toThrow("ZLI previews images and PDFs only");
     await writeFile(join(root, "huge.pdf"), Buffer.alloc(MAX_PREVIEW_FILE_BYTES + 1));
@@ -300,7 +324,7 @@ describe("FileService.readImage", () => {
   }
 
   it("reads an image an agent saved by absolute path in the temp folder", async () => {
-    const root = await repository();
+    const root = await project();
     const temp = await folder("zli-temp-");
     const shot = join(temp, "shots", "3-terminal-style.png");
     await mkdir(join(temp, "shots"));
@@ -310,7 +334,7 @@ describe("FileService.readImage", () => {
   });
 
   it("refuses images outside the worktree and temp folder, and files that are not images", async () => {
-    const root = await repository();
+    const root = await project();
     const temp = await folder("zli-temp-");
     const elsewhere = await folder("zli-elsewhere-");
     await writeFile(join(elsewhere, "private.png"), png);
@@ -324,7 +348,7 @@ describe("FileService.readImage", () => {
   });
 
   it("reads Droid's screenshots for the usual login and saved ones, and nothing else in their folders", async () => {
-    const root = await repository();
+    const root = await project();
     const temp = await folder("zli-temp-");
     const data = await folder("zli-data-");
     const userHome = join(data, "home");
@@ -353,7 +377,7 @@ describe("FileService.readImage", () => {
   });
 
   it("still reads the usual login's screenshots when no login is saved", async () => {
-    const root = await repository();
+    const root = await project();
     const temp = await folder("zli-temp-");
     const userHome = await folder("zli-home-");
     const shot = join(userHome, ".factory", "temp", "capture", "dark.png");
@@ -372,7 +396,7 @@ describe("FileService.readVideo", () => {
   }
 
   it("reads a video in parts that join into the file, by relative and absolute path", async () => {
-    const root = await repository();
+    const root = await project();
     const temp = await folder("zli-temp-");
     const bytes = Buffer.alloc(VIDEO_CHUNK_BYTES + 1_000, 7);
     bytes.writeUInt32BE(0xdeadbeef, VIDEO_CHUNK_BYTES + 10);
@@ -393,7 +417,7 @@ describe("FileService.readVideo", () => {
   });
 
   it("refuses other folders and files that are not videos", async () => {
-    const root = await repository();
+    const root = await project();
     const temp = await folder("zli-temp-");
     const elsewhere = await folder("zli-elsewhere-");
     await writeFile(join(elsewhere, "private.mp4"), "x");
@@ -411,7 +435,7 @@ describe("FileService.readVideo", () => {
 
 describe("FileService.write", () => {
   it("saves with the read version and returns the new version", async () => {
-    const root = await repository();
+    const root = await project();
     const service = new FileService();
     const read = await service.read(root, "README.md");
     const saved = await service.write(root, {
@@ -427,7 +451,7 @@ describe("FileService.write", () => {
   });
 
   it("restores the BOM when asked", async () => {
-    const root = await repository();
+    const root = await project();
     await writeFile(join(root, "bom.txt"), Buffer.from("\uFEFFold", "utf8"));
     const service = new FileService();
     const read = await service.read(root, "bom.txt");
@@ -436,7 +460,7 @@ describe("FileService.write", () => {
   });
 
   it("reports a conflict when the file changed on disk, unless overwriting", async () => {
-    const root = await repository();
+    const root = await project();
     const service = new FileService();
     const read = await service.read(root, "README.md");
     await writeFile(join(root, "README.md"), "changed elsewhere\n");
@@ -457,7 +481,7 @@ describe("FileService.write", () => {
   });
 
   it("creates files only when the version is new", async () => {
-    const root = await repository();
+    const root = await project();
     const service = new FileService();
     const created = await service.write(root, { path: "src/deep/new.ts", content: "a", expectedVersion: "new" });
     expect(created.status).toBe("saved");
@@ -475,7 +499,7 @@ describe("FileService.write", () => {
   });
 
   it("rejects unsafe write paths", async () => {
-    const root = await repository();
+    const root = await project();
     const service = new FileService();
     await expect(service.write(root, { path: "../x.txt", content: "x", expectedVersion: "new" })).rejects.toThrow(
       "That file is outside the worktree.",

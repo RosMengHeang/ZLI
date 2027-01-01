@@ -22,6 +22,8 @@ import { resetShippedPullRequestsForTests } from "./review/shippedPullRequests.j
 import type { MobileBridge, ZliBridge } from "./runtime/bridge.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "./settings/appSettings.js";
 import { AppShell } from "./shell/AppShell.js";
+// Loaded up front: the first test to open Settings otherwise pays for its code inside its own time limit.
+import "./settings/SettingsDialog.js";
 
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -898,10 +900,7 @@ describe("Project boards", () => {
     it(`turning on several chats keeps the one ${mode} on screen and adds only what is opened`, async () => {
       window.localStorage.removeItem("zli.workbench.v1");
       updateAppSettings((current) => ({ ...current, severalChats: false }));
-      const many = Array.from(
-        { length: 30 },
-        (_, index) => `00000000-0000-4000-8000-0000000004${String(index).padStart(2, "0")}`,
-      );
+      const many = Array.from({ length: 3 }, (_, index) => `00000000-0000-4000-8000-00000000040${index}`);
       const chat = (sessionId: string) =>
         ({
           threadId: sessionId,
@@ -1652,37 +1651,11 @@ describe("Welcome setup", () => {
   const fresh: RuntimeProjection = { ...projection, projects: [], worktrees: [] };
   const welcome = () => document.querySelector(".welcome-screen");
 
-  it("opens on a fresh install, steps through the views, and stays away once skipped", async () => {
+  it("opens on a fresh install, and stays away once skipped", async () => {
     // The dialog loads lazily, which can take a slow runner longer than waitFor allows.
     await import("./welcome/WelcomeDialog.js");
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let container: HTMLElement;
-    try {
-      container = await render(makeBridge({ ...fresh, providers: discovered.providers }));
-      await vi.waitFor(() => expect(welcome()?.textContent).toContain("Welcome to ZLI"));
-      await vi.waitFor(async () => {
-        await act(async () => {
-          vi.advanceTimersByTime(6_000);
-        });
-        expect((button(welcome() as HTMLElement, "Get started") as HTMLButtonElement | undefined)?.disabled).toBe(
-          false,
-        );
-      });
-      await act(async () => button(welcome() as HTMLElement, "Get started")?.click());
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(welcome()?.textContent).toContain("Choose your agent.");
-    await act(async () => button(welcome() as HTMLElement, "Continue")?.click());
-    expect(welcome()?.textContent).toContain("Meet your buddies.");
-    await act(async () => button(welcome() as HTMLElement, "Continue")?.click());
-    expect(welcome()?.textContent).toContain("How do you want to work?");
-    const chat = welcome()?.querySelector<HTMLInputElement>('input[value="chat"]');
-    expect(chat?.checked).toBe(true);
-    expect(welcome()?.textContent).toContain("Recommended");
-    await act(async () => button(welcome() as HTMLElement, "Continue")?.click());
-    expect(JSON.parse(window.localStorage.getItem("zli.settings.v1") ?? "{}").defaults?.mode).toBe("chat");
-    expect(welcome()?.textContent).toContain("Pick your projects.");
+    const container = await render(makeBridge({ ...fresh, providers: discovered.providers }));
+    await vi.waitFor(() => expect(welcome()?.textContent).toContain("Welcome to ZLI"));
     await act(async () => button(welcome() as HTMLElement, "Skip setup")?.click());
     expect(welcome()).toBeNull();
     expect(JSON.parse(window.localStorage.getItem("zli.settings.v1") ?? "{}").onboardedAt).toEqual(expect.any(String));

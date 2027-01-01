@@ -54,6 +54,9 @@ const AGENTS: readonly ListedProviderKind[] = [
   "grok",
 ];
 
+/** The CLIs with a command that lists their servers and says whether each one connects. */
+const HAS_MCP_LIST = new Set<ListedProviderKind>(["cursor-agent", "droid", "opencode", "gemini", "qwen"]);
+
 const FIXTURE_TOKEN = { signIn: "zli-check-signin-token", header: "zli-check-header-token" };
 const FIXTURE_TOOLS: Record<string, string> = {
   "zli-check-local": "zli_check_local_ping",
@@ -265,18 +268,20 @@ describe.skipIf(!RUN)("agent CLIs find the connectors ZLI hands them", () => {
         }
       });
 
-      it("lists every connector with its own MCP command", (context) => {
-        const result = results.get(provider);
-        if (!installed() || !result?.listed) context.skip();
-        for (const name of names) {
-          expect(result?.listed?.has(name), `${provider} mcp list shows ${name}\n${result?.listOutput}`).toBe(true);
-        }
-        if (provider === "codex") return;
-        for (const name of Object.keys(FIXTURE_TOOLS)) {
-          expect(result?.listed?.get(name), `${provider} connects to ${name}\n${result?.listOutput}`).toBe("connected");
-        }
-        for (const [name, tools] of result?.cliTools ?? []) expect(tools).toContain(FIXTURE_TOOLS[name]);
-      });
+      if (HAS_MCP_LIST.has(provider))
+        it("lists every connector with its own MCP command", (context) => {
+          const result = results.get(provider);
+          if (!installed() || !result?.listed) context.skip();
+          for (const name of names) {
+            expect(result?.listed?.has(name), `${provider} mcp list shows ${name}\n${result?.listOutput}`).toBe(true);
+          }
+          for (const name of Object.keys(FIXTURE_TOOLS)) {
+            expect(result?.listed?.get(name), `${provider} connects to ${name}\n${result?.listOutput}`).toBe(
+              "connected",
+            );
+          }
+          for (const [name, tools] of result?.cliTools ?? []) expect(tools).toContain(FIXTURE_TOOLS[name]);
+        });
     });
   }
 });

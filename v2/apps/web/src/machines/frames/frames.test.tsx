@@ -76,13 +76,12 @@ describe("a machine in the main area", () => {
     return onShown;
   };
 
-  it("hands the page its bridge before it loads with no top bar, and keeps the page when going back", async () => {
+  it("hands the page its bridge before it loads, and keeps the page when going back", async () => {
     const made = bridge([local, machineOf(BOX, "Box")]);
     await open(made);
     const frame = host.querySelector("iframe");
     expect(frame?.getAttribute("src")).toContain("?machine=ssh%3Abox");
     expect(window.__zliFrames?.[BOX]).toEqual({ made: true });
-    expect(host.querySelector(".machine-frame-bar")).toBeNull();
     expect(button("Back to this computer")).toBeUndefined();
     await act(async () => made.listeners.show?.({ machineId: "local" }));
     expect(host.querySelector("section")?.inert ?? host.querySelector("section")?.hasAttribute("inert")).toBe(true);

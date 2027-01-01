@@ -1,5 +1,9 @@
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { CommandId, EnvironmentId, MAX_MESSAGES_PER_THREAD, type ThreadMessageProjection } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { Engine, type ProjectEvent } from "./Engine.js";
@@ -76,6 +80,25 @@ async function longChat(engine: Engine) {
   }
 }
 
+// Saying a thousand messages is slow, so the tests that only need such a chat get a copy of one.
+let folder: string;
+let copies = 0;
+beforeAll(async () => {
+  folder = mkdtempSync(join(tmpdir(), "zli-history-"));
+  const database = new Database({ path: join(folder, "long.sqlite") });
+  const engine = new Engine({ database, environment, projectEvent: withChats });
+  await longChat(engine);
+  await engine.flushProjection();
+  database.close();
+});
+afterAll(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+
+function longChatCopy(): Database {
+  const path = join(folder, `${++copies}.sqlite`);
+  copyFileSync(join(folder, "long.sqlite"), path);
+  return new Database({ path });
+}
+
 const ids = (messages: readonly ThreadMessageProjection[]) => messages.map((message) => message.messageId);
 const range = (from: number, to: number) =>
   Array.from({ length: to - from }, (_, index) => `${threadId}-m${from + index}`);
@@ -100,10 +123,7 @@ describe("older messages", () => {
   });
 
   it("reads the whole conversation in the order it was said, across chats and after a restart", async () => {
-    const database = new Database({ path: ":memory:" });
-    const engine = makeEngine(database);
-    await longChat(engine);
-    await engine.flushProjection();
+    const database = longChatCopy();
 
     const reopened = makeEngine(database);
     const all = await reopened.history({ threadIds: [threadId, otherId], window: true });
@@ -116,8 +136,7 @@ describe("older messages", () => {
   });
 
   it("forgets a deleted chat's stored messages", async () => {
-    const engine = makeEngine();
-    await longChat(engine);
+    const engine = makeEngine(longChatCopy());
     await engine.history({ threadIds: [threadId], limit: 1 });
     await register(engine, "C:\\remove");
     const after = await engine.history({ threadIds: [threadId], window: true });
@@ -125,8 +144,7 @@ describe("older messages", () => {
   });
 
   it("rebuilds a chat's older messages from the event log when they were dropped before they could be stored", async () => {
-    const engine = makeEngine();
-    await longChat(engine);
+    const engine = makeEngine(longChatCopy());
     await engine.history({ threadIds: [threadId], limit: 1 });
     // As if this chat passed the kept count on a version that dropped what fell out of it.
     engine.database.execute("DELETE FROM message_archive");
@@ -140,8 +158,7 @@ describe("older messages", () => {
   });
 
   it("says the oldest messages are lost when the event log no longer has them", async () => {
-    const engine = makeEngine();
-    await longChat(engine);
+    const engine = makeEngine(longChatCopy());
     await engine.history({ threadIds: [threadId], limit: 1 });
     engine.database.execute("DELETE FROM message_archive");
     engine.database.execute("INSERT INTO message_history_gaps (thread_id, state) VALUES (?, 'unknown')", [threadId]);

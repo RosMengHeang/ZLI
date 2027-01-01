@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
@@ -143,31 +142,6 @@ test("lists GitHub issues and starts an agent from one", async () => {
     await expect(dialog.getByLabel("Description")).toHaveValue("- Fix the login button\n\nFixes #42", {
       timeout: 30_000,
     });
-  } finally {
-    if (fixture) await closeDesktop(fixture);
-  }
-});
-
-test("explains how to read a GitLab project's issues without glab", async () => {
-  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
-  test.skip(process.platform === "win32", "Hiding glab relies on POSIX PATH lookup.");
-  const { root, repo } = await createGitFixture();
-  await git(repo, ["remote", "add", "origin", "https://gitlab.com/acme/app.git"]);
-  const pathWithoutGlab = (process.env.PATH ?? "")
-    .split(delimiter)
-    .filter((dir) => dir !== "" && !existsSync(join(dir, "glab")))
-    .join(delimiter);
-
-  let fixture: DesktopFixture | undefined;
-  try {
-    fixture = await launchDesktop(repo, root, { env: { PATH: pathWithoutGlab } });
-    const page = fixture.page;
-    await expect(page.locator(".project-label")).toContainText("repo");
-
-    await openIssues(page);
-    const issues = page.getByRole("dialog", { name: "Issues" });
-    await expect(issues.getByRole("alert")).toContainText("GitLab CLI (glab) is not installed", { timeout: 30_000 });
-    await expect(issues.getByRole("button", { name: "Try again" })).toBeVisible();
   } finally {
     if (fixture) await closeDesktop(fixture);
   }

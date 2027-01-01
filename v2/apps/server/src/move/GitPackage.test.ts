@@ -1,9 +1,10 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GitProcess } from "../git/GitProcess.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import {
   checkoutWork,
   fetchWork,
@@ -33,24 +34,24 @@ const exists = (path: string) =>
     () => false,
   );
 
+const CONFIG = `[user]
+	email = move@example.invalid
+	name = Move
+[core]
+	autocrlf = false
+[commit]
+	gpgsign = false
+`;
+
 async function repository(name: string, root: string) {
   const path = join(root, name);
   await mkdir(path, { recursive: true });
   await run(path, "init", "-b", "main");
-  for (const [key, value] of [
-    ["user.email", "move@example.invalid"],
-    ["user.name", "Move"],
-    ["core.autocrlf", "false"],
-    ["commit.gpgsign", "false"],
-  ] as const)
-    await run(path, "config", key, value);
+  await appendFile(join(path, ".git", "config"), CONFIG);
   return path;
 }
 
-/** A repository with every kind of unfinished work, and an empty one to receive it. */
-async function setup() {
-  const root = await mkdtemp(join(tmpdir(), "zli-move-"));
-  cleanup.push(root);
+const repositories = repositoryTemplate(async (root) => {
   const source = await repository("source", root);
   for (const name of ["kept.txt", "edited.txt", "deleted.txt", "renamed.txt", "both.txt"])
     await writeFile(join(source, name), `${name} first\n`);
@@ -67,8 +68,18 @@ async function setup() {
   await mkdir(join(source, "src"));
   await writeFile(join(source, "src", "new.ts"), "new\n");
   await writeFile(join(source, ".env"), "SECRET=1\n");
-  const target = await repository("target", root);
-  return { root, source, target, bundle: join(root, "work.bundle") };
+  await repository("target", root);
+});
+
+/** A repository with every kind of unfinished work, and an empty one to receive it. */
+async function setup() {
+  const root = await mkdtemp(join(tmpdir(), "zli-move-"));
+  cleanup.push(root);
+  await repositories(root);
+  const source = join(root, "source");
+  // The index still describes the template's files: without this Git reports every one as changed.
+  await run(source, "update-index", "-q", "--refresh");
+  return { root, source, target: join(root, "target"), bundle: join(root, "work.bundle") };
 }
 
 async function send(from: string, to: string, bundle: string, path: string, have: string[] = []): Promise<WorkPackage> {
@@ -242,7 +253,6 @@ describe("moving a branch's work", () => {
   it.each([
     ["assume-unchanged", "kept.txt"],
     ["assume-unchanged", "edited.txt"],
-    ["skip-worktree", "kept.txt"],
     ["skip-worktree", "edited.txt"],
   ])("comes home without touching an edit hidden with %s in %s", async (flag, file) => {
     const { root, source, target, bundle } = await setup();

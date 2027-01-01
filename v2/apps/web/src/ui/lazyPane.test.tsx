@@ -2,7 +2,7 @@
 
 import { act, Suspense, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import { ErrorBoundary } from "./ErrorBoundary.js";
 import { lazyPane } from "./lazyPane.js";
@@ -79,13 +79,19 @@ describe("lazyPane", () => {
   });
 
   it("falls back to the boundary when loading is slow, and hands a failed load to the error boundary", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const slow = await show(lazyPane(() => new Promise<typeof Counter>(() => undefined)));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 250)));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
     expect(slow.host.textContent).toBe("Loading");
     act(() => root?.unmount());
 
     const failed = await show(lazyPane<{ name: string }>(() => Promise.reject(new Error("Gone"))));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(failed.host.textContent).toContain("Gone");
   });
 });

@@ -67,8 +67,25 @@ test("compacts a long chat by itself before its cache expires while another chat
     await startChat();
     await sendChatMessage(page, "something else");
     await expect(page.locator(".chat-log")).toContainText("Mock response: something else");
-    // Past the shortened break, the runtime has compacted the first chat without it being open.
-    await page.waitForTimeout(10_000);
+    // Past the shortened break, the runtime compacts the first chat without it being open.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const projection = await window.zli?.runtime.getProjection();
+            const messages = projection?.messages ?? [];
+            const first = messages.find((message) => message.text.includes("[long-away]"))?.threadId;
+            const asked = messages.some(
+              (message) => message.threadId === first && message.role === "user" && message.text.trim() === "/compact",
+            );
+            const status = projection?.threads.find((thread) => thread.threadId === first)?.status;
+            return asked && status === "idle";
+          }),
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    // The window draws from the same projection a moment later.
+    await page.waitForTimeout(500);
     const row = page.locator("aside").getByText("[long-away] explain this project").first();
     await expect(page.locator("aside").getByText("Finished")).toHaveCount(0);
     if (process.env.ZLI_E2E_SHOTS) await page.screenshot({ path: `${process.env.ZLI_E2E_SHOTS}/away.png` });

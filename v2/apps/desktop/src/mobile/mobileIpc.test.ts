@@ -147,17 +147,9 @@ describe("mobile IPC handlers", () => {
 
   it("keeps the existing channels, and says when the mobile service is not running", async () => {
     const { handle, settings } = handlers();
+    // The channels no other test here calls.
     expect(Object.keys(handle)).toEqual(
-      expect.arrayContaining([
-        "zli:mobile:status",
-        "zli:mobile:devices",
-        "zli:mobile:boot",
-        "zli:mobile:shutdown",
-        "zli:mobile:input",
-        "zli:mobile:screenshot",
-        "zli:mobile:settings-get",
-        "zli:mobile:settings-set",
-      ]),
+      expect.arrayContaining(["zli:mobile:status", "zli:mobile:shutdown", "zli:mobile:input", "zli:mobile:screenshot"]),
     );
     await handle["zli:mobile:settings-set"]?.({ agentTools: false });
     expect(settings.set).toHaveBeenCalledWith({ agentTools: false });

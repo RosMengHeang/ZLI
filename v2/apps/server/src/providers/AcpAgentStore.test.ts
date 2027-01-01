@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { AcpAgentStore } from "./AcpAgentStore.js";
-import { AcpRegistryClient } from "./AcpRegistryClient.js";
 
 const tempDirs: string[] = [];
 
@@ -66,65 +65,5 @@ describe("AcpAgentStore", () => {
     expect(await reloaded.remove("acp:auggie")).toBe(true);
     expect(await reloaded.remove("acp:auggie")).toBe(false);
     expect((await reloaded.list()).map((agent) => agent.id)).toEqual(["acp:my-local-agent", "acp:my-local-agent-2"]);
-  });
-});
-
-describe("AcpRegistryClient", () => {
-  it("fetches, caches, and resolves npx and uvx distributions", async () => {
-    const dir = await makeTempDir();
-    let calls = 0;
-    const client = new AcpRegistryClient({
-      cachePath: join(dir, "cache.json"),
-      binsDir: join(dir, "bins"),
-      fetchImpl: (async () => {
-        calls += 1;
-        return new Response(
-          JSON.stringify({
-            version: "1.0.0",
-            agents: [
-              {
-                id: "auggie",
-                name: "Auggie CLI",
-                version: "1.3.0",
-                distribution: {
-                  npx: { package: "@augmentcode/auggie@1.3.0", args: ["--acp"], env: { FOO: "bar" } },
-                },
-              },
-              {
-                id: "py-agent",
-                name: "Py Agent",
-                distribution: {
-                  uvx: { package: "py-acp-agent", args: ["serve"] },
-                },
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }) as typeof fetch,
-    });
-
-    const first = await client.list();
-    expect(first.agents).toHaveLength(2);
-    expect(first.fromCache).toBe(false);
-    expect(calls).toBe(1);
-
-    // Second call uses cache
-    const second = await client.list();
-    expect(second.fromCache).toBe(true);
-    expect(calls).toBe(1);
-
-    const npxLaunch = await client.resolveAndInstall("auggie");
-    expect(npxLaunch.launch).toEqual({
-      command: process.platform === "win32" ? "npx.cmd" : "npx",
-      args: ["-y", "@augmentcode/auggie@1.3.0", "--acp"],
-      env: { FOO: "bar" },
-    });
-
-    const uvxLaunch = await client.resolveAndInstall("py-agent");
-    expect(uvxLaunch.launch).toEqual({
-      command: "uvx",
-      args: ["py-acp-agent", "serve"],
-    });
   });
 });

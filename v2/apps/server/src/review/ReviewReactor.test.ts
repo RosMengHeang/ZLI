@@ -10,7 +10,7 @@ import {
   type RuntimeEventEnvelope,
   WorktreeId,
 } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { GitProcess } from "../git/GitProcess.js";
@@ -105,7 +105,7 @@ describe("ReviewReactor", () => {
 });
 
 const cleanup: Array<() => unknown> = [];
-afterEach(async () => {
+afterAll(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
@@ -186,9 +186,15 @@ async function setup() {
   return { paths, run, change, send, merging, mergeInBuilder, error };
 }
 
+// One repository for all three, in this order: each starts where no merge is left, and the last moves a branch.
 describe("ReviewReactor abort", () => {
+  let shared: Awaited<ReturnType<typeof setup>>;
+  beforeAll(async () => {
+    shared = await setup();
+  }, 30_000);
+
   it("aborts the merge of the worktree it names and leaves the project's other merges alone", async () => {
-    const { send, merging, mergeInBuilder, error } = await setup();
+    const { send, merging, mergeInBuilder, error } = shared;
     await mergeInBuilder();
     expect(await merging()).toEqual({ main: false, builder: true });
 
@@ -206,8 +212,19 @@ describe("ReviewReactor abort", () => {
     expect(await merging()).toEqual({ main: false, builder: false });
   });
 
+  it("does not take a merge in the target for its own because it once merged there", async () => {
+    const { paths, run, send, merging, mergeInBuilder } = shared;
+    await send({ type: "review.merge", worktreeId: FEATURE, targetRef: "builder" });
+    await send({ type: "review.abortMerge", worktreeId: FEATURE });
+    expect(await merging()).toEqual({ main: false, builder: false });
+    await mergeInBuilder();
+    await send({ type: "review.abortMerge", worktreeId: FEATURE });
+    expect(await merging()).toEqual({ main: false, builder: true });
+    await run(paths.builder, "merge", "--abort");
+  });
+
   it("still aborts once the source branch has moved on, but not a pull of the same branch", async () => {
-    const { paths, run, change, send, merging } = await setup();
+    const { paths, run, change, send, merging } = shared;
     await send({ type: "review.merge", worktreeId: FEATURE, targetRef: "main" });
     await change(paths.feature, "work goes on");
     await send({ type: "review.abortMerge", worktreeId: FEATURE });
@@ -218,15 +235,5 @@ describe("ReviewReactor abort", () => {
     expect(await merging()).toEqual({ main: true, builder: false });
     await send({ type: "review.abortMerge", worktreeId: FEATURE });
     expect(await merging()).toEqual({ main: true, builder: false });
-  });
-
-  it("does not take a merge in the target for its own because it once merged there", async () => {
-    const { send, merging, mergeInBuilder } = await setup();
-    await send({ type: "review.merge", worktreeId: FEATURE, targetRef: "builder" });
-    await send({ type: "review.abortMerge", worktreeId: FEATURE });
-    expect(await merging()).toEqual({ main: false, builder: false });
-    await mergeInBuilder();
-    await send({ type: "review.abortMerge", worktreeId: FEATURE });
-    expect(await merging()).toEqual({ main: false, builder: true });
   });
 });

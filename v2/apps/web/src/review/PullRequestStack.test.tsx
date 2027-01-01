@@ -90,7 +90,7 @@ async function render(
       </RuntimeProvider>,
     );
   });
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   return host;
 }
 

@@ -1,5 +1,17 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, truncate, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +32,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { Database } from "../db/Database.js";
 import { GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { Engine } from "../orchestration/Engine.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { findSession } from "./agentSessions.js";
 import { freeBranch, MoveService } from "./MoveService.js";
 
@@ -92,23 +105,29 @@ let here: Machine;
 let there: Machine;
 let repo: string;
 
+const committedRepository = repositoryTemplate(async (folder) => {
+  await run(folder, "init", "-b", "main");
+  await appendFile(
+    join(folder, ".git", "config"),
+    "[user]\n\temail = a@b.invalid\n\tname = a\n[core]\n\tautocrlf = false\n",
+  );
+  await writeFile(join(folder, "a.txt"), "one\n");
+  await writeFile(join(folder, ".gitignore"), ".env\n");
+  // Line endings then stay as written, whatever this computer's Git does by default.
+  await writeFile(join(folder, ".gitattributes"), "* -text\n");
+  await run(folder, "add", "--all");
+  await run(folder, "commit", "-m", "base");
+});
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "zli-moves-"));
   closing.push(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   here = machine(root, "here");
   there = machine(root, "there");
   repo = join(here.dir, "app");
-  await mkdir(repo, { recursive: true });
-  await run(repo, "init", "-b", "main");
-  await run(repo, "config", "user.email", "a@b.invalid");
-  await run(repo, "config", "user.name", "a");
-  await run(repo, "config", "core.autocrlf", "false");
-  await writeFile(join(repo, "a.txt"), "one\n");
-  await writeFile(join(repo, ".gitignore"), ".env\n");
-  // Line endings then stay as written, whatever this computer's Git does by default.
-  await writeFile(join(repo, ".gitattributes"), "* -text\n");
-  await run(repo, "add", "--all");
-  await run(repo, "commit", "-m", "base");
+  await committedRepository(repo);
+  // The index still describes the template's files: without this Git reports every one as changed.
+  await run(repo, "update-index", "--refresh");
   await writeFile(join(repo, "a.txt"), "two\n");
   await writeFile(join(repo, ".env"), "SECRET=1\n");
   await here.dispatch({ type: "project.register", path: repo });
@@ -324,7 +343,16 @@ describe("moving a chat", () => {
     await expect
       .poll(async () => (await run(clone, "worktree", "list", "--porcelain")).match(/\ndetached/gu))
       .toHaveLength(1);
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const list = await run(clone, "worktree", "list", "--porcelain");
+    const early = /^worktree (.+)\nHEAD \w+\ndetached$/mu.exec(list)?.[1] ?? "";
+    const lock = join(await run(early, "rev-parse", "--absolute-git-dir"), "index.lock");
+    const exists = (path: string) =>
+      stat(path).then(
+        () => true,
+        () => false,
+      );
+    // Its files are written once this one is there and Git has let go of the index.
+    await expect.poll(async () => [await exists(join(early, "a.txt")), await exists(lock)]).toEqual([true, false]);
     there.restart();
     expect((await there.call({ type: "machine.move.undo", moveId: BACK })).stage).toBe("none");
 
@@ -369,15 +397,10 @@ describe("moving a chat", () => {
     expect((await here.call({ type: "machine.move.status", moveId: MOVE })).stage).toBe("locked");
   });
 
-  it("refuses to undo once the chat has left", async () => {
-    await deliver(here, there, CHAT, MOVE);
-    await here.call({ type: "machine.move.depart", moveId: MOVE });
-    await expect(here.call({ type: "machine.move.undo", moveId: MOVE })).rejects.toThrow("There now");
-  });
-
   it("lets a chat that left go on here only once the other machine has dropped it", async () => {
     await deliver(here, there, CHAT, MOVE);
     await here.call({ type: "machine.move.depart", moveId: MOVE });
+    await expect(here.call({ type: "machine.move.undo", moveId: MOVE })).rejects.toThrow("There now");
     expect((await there.call({ type: "machine.move.undo", moveId: MOVE })).stage).toBe("none");
     await expect(there.call({ type: "machine.move.activate", moveId: MOVE, agent })).rejects.toThrow("not known here");
     await here.call({ type: "machine.move.undo", moveId: MOVE, destinationDropped: true });
@@ -460,15 +483,16 @@ describe("moving a chat", () => {
     expect(await findSession("claude-code", here.home("claude-code"), home?.carries ?? "")).toBeDefined();
   });
 
-  it("starts another agent without a session that is not its own", async () => {
+  it("starts another agent on the picked login, without a session that is not its own", async () => {
     await claudeSession(here);
-    const arrived = await move(here, there, CHAT, MOVE);
+    const arrived = await move(here, there, CHAT, MOVE, [], { ...agent, accountId: LOGIN as never });
     const next = (await there.projection()).threads.find((thread) => thread.threadId === arrived.threadId);
     expect(next?.carries).toBeUndefined();
+    expect(next?.accountId).toBe(LOGIN);
     await expect(stat(there.home("codex"))).rejects.toThrow();
   });
 
-  it("brings attachments and shown images, and stores them here", async () => {
+  it("brings attachments, shown images and parked steps, and stores them here", async () => {
     const picture = join(here.dir, "attachments", CHAT, "shot.png");
     const gone = join(here.dir, "attachments", CHAT, "gone.png");
     await mkdir(join(picture, ".."), { recursive: true });
@@ -490,7 +514,19 @@ describe("moving a chat", () => {
           visual: { kind: "image", caption: `Shot ${messageId}`, shownAt },
         },
       });
+    const activity = {
+      activityId: "s1",
+      threadId: CHAT,
+      turnId: "t1",
+      kind: "command",
+      title: "Run the tests",
+    } as const;
+    await here.dispatch({ type: "thread.activity", activity: { ...activity, status: "completed" } });
+    // A chat that has been quiet for a while has its steps on disk only.
+    expect(await here.park(CHAT)).toBe(1);
+    expect((await here.projection()).activities).toEqual([]);
     await move(here, there, CHAT, MOVE);
+    expect((await there.projection()).activities).toMatchObject([{ title: "Run the tests", status: "completed" }]);
     const [kept, lost] = ((await there.projection()).messages ?? []).slice(-2);
     const stored = kept?.attachments?.[0]?.path ?? "";
     expect(stored.startsWith(join(there.dir, "attachments", CHAT))).toBe(true);
@@ -543,7 +579,8 @@ describe("moving a chat", () => {
         await say(here, threadId, `long-${index}`, index % 2 ? "assistant" : "user", `message ${index}`);
       }
     };
-    await speak(CHAT, 0, 1_150);
+    // Both agents are over the window, so the last such one is what decides.
+    await speak(CHAT, 0, 1_010);
     await here.dispatch({ type: "thread.status", threadId: CHAT, status: "stopped" });
     const second = ThreadId.parse("00000000-0000-4000-8000-0000000000a2");
     await here.dispatch({
@@ -556,27 +593,12 @@ describe("moving a chat", () => {
       sessionId: CHAT as never,
     });
     await here.dispatch({ type: "thread.status", threadId: second, status: "idle" });
-    await speak(second, 1_150, 2_250);
+    await speak(second, 1_010, 2_020);
     await move(here, there, second, MOVE);
     const read = async () => (await there.history([CHAT, second])).map((message) => message.text);
     expect(await read()).toEqual(texts);
     expect((await there.projection()).messages?.filter((message) => message.threadId === second)).toHaveLength(1_000);
   }, 60_000);
-
-  it("brings the steps of a chat that has been quiet for a while", async () => {
-    const activity = {
-      activityId: "s1",
-      threadId: CHAT,
-      turnId: "t1",
-      kind: "command",
-      title: "Run the tests",
-    } as const;
-    await here.dispatch({ type: "thread.activity", activity: { ...activity, status: "completed" } });
-    expect(await here.park(CHAT)).toBe(1);
-    expect((await here.projection()).activities).toEqual([]);
-    await move(here, there, CHAT, MOVE);
-    expect((await there.projection()).activities).toMatchObject([{ title: "Run the tests", status: "completed" }]);
-  });
 
   it.each([
     ["an attachment with other content", (text: string) => text.replace("PICTURE", "PICTUR3")],
@@ -685,8 +707,13 @@ describe("sending a folder for a new chat", () => {
     await expect(readdir(join(here.moves, MOVE))).rejects.toThrow();
   });
 
-  it("keeps .env files that are not in Git here, and names those that are and so go", async () => {
+  it("keeps .env files that are not in Git and inner repositories here, and names the .env files that go", async () => {
     await writeFile(join(repo, ".gitignore"), "nothing\n");
+    // A repository of its own inside the folder stays too.
+    await mkdir(join(repo, "tools", "own"), { recursive: true });
+    await run(join(repo, "tools", "own"), "init");
+    await writeFile(join(repo, "tools", "own", "x.txt"), "x\n");
+    await writeFile(join(repo, "tools", "a.txt"), "a\n");
     await mkdir(join(repo, "app"));
     await writeFile(join(repo, "app", ".env.local"), "KEY=untracked\n");
     await writeFile(join(repo, "app", ".env.example"), "KEY=\n");
@@ -695,11 +722,12 @@ describe("sending a folder for a new chat", () => {
     const { source, opened } = await sendFolder(here, there);
     expect(source).toMatchObject({
       blockers: [],
-      leftOut: [".env", "app/.env.local"],
+      leftOut: [".env", "app/.env.local", "tools/own"],
       envFiles: ["app/.env.shared"],
     });
     const path = (await there.projection()).worktrees.find((tree) => tree.worktreeId === opened.worktreeId)?.path ?? "";
     expect((await readdir(join(path, "app"))).sort()).toEqual([".env.example", ".env.shared"]);
+    expect(await readdir(join(path, "tools"))).toEqual(["a.txt"]);
     await expect(stat(join(path, ".env"))).rejects.toThrow();
     expect(await readFile(join(repo, "app", ".env.local"), "utf8")).toBe("KEY=untracked\n");
   });
@@ -714,17 +742,6 @@ describe("sending a folder for a new chat", () => {
     expect(source).toMatchObject({ blockers: [], leftOut: [] });
     const path = (await there.projection()).worktrees.find((tree) => tree.worktreeId === opened.worktreeId)?.path ?? "";
     expect(await readdir(join(path, "shots"))).toEqual(["a.txt"]);
-  });
-
-  it("sends the rest of a folder that has a Git repository of its own in it, and names that one", async () => {
-    await mkdir(join(repo, "tools", "own"), { recursive: true });
-    await run(join(repo, "tools", "own"), "init");
-    await writeFile(join(repo, "tools", "own", "x.txt"), "x\n");
-    await writeFile(join(repo, "tools", "a.txt"), "a\n");
-    const { source, opened } = await sendFolder(here, there);
-    expect(source).toMatchObject({ blockers: [], leftOut: ["tools/own"] });
-    const path = (await there.projection()).worktrees.find((tree) => tree.worktreeId === opened.worktreeId)?.path ?? "";
-    expect(await readdir(join(path, "tools"))).toEqual(["a.txt"]);
   });
 
   it.runIf(process.platform === "win32")("sends the rest of a folder that has a file named nul in it", async () => {
@@ -793,10 +810,4 @@ describe("sending a folder for a new chat", () => {
     expect((await run(clone, "worktree", "list")).split("\n")).toHaveLength(1);
     expect((await there.projection()).projects).toHaveLength(1);
   });
-});
-
-it("goes on with the login the person picked", async () => {
-  const arrived = await move(here, there, CHAT, MOVE, [], { ...agent, accountId: LOGIN as never });
-  const next = (await there.projection()).threads.find((thread) => thread.threadId === arrived.threadId);
-  expect(next?.accountId).toBe(LOGIN);
 });

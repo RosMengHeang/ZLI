@@ -216,7 +216,11 @@ function world() {
 }
 type World = ReturnType<typeof world>;
 
-function coordinator(on: World, options: { retries?: number } = {}) {
+/** The first and last request of each kind. The ones between take the same path. */
+const faultPoints = (log: string[]) =>
+  log.flatMap((type, index) => (log.indexOf(type) === index || log.lastIndexOf(type) === index ? [index + 1] : []));
+
+function coordinator(on: World, options: { retries?: number; checkTimeoutMs?: number } = {}) {
   const steps: string[] = [];
   const folder: FolderProgress[] = [];
   let latest: MoveProgress[] = [];
@@ -235,7 +239,7 @@ function coordinator(on: World, options: { retries?: number } = {}) {
     },
     folderChanged: (progress) => folder.push(progress),
     retryDelaysMs: Array.from({ length: options.retries ?? 0 }, () => 1),
-    checkTimeoutMs: 200,
+    checkTimeoutMs: options.checkTimeoutMs ?? 200,
     pollMs: 1,
   });
   return { made, steps, folder, moves: () => latest };
@@ -282,7 +286,7 @@ describe("moving a chat between two machines", () => {
     const first = coordinator(whole);
     await first.made.start(input);
     await settled(first.moves);
-    for (let at = 1; at <= whole.state.requests; at += 1) {
+    for (const at of faultPoints(whole.state.log)) {
       for (const when of ["before", "after"] as const) {
         const on = world();
         on.state.fault = { at, when };
@@ -300,8 +304,7 @@ describe("moving a chat between two machines", () => {
     const first = coordinator(whole);
     await first.made.start(input);
     await settled(first.moves);
-    const total = whole.state.requests;
-    for (let at = 1; at <= total; at += 1) {
+    for (const at of faultPoints(whole.state.log)) {
       for (const when of ["before", "after"] as const) {
         await rm(join(dir, "moves.json"), { force: true });
         const on = world();
@@ -468,18 +471,17 @@ describe("sending a folder for a new chat", () => {
       const machine = on.machines[id] as MoveMachine;
       const { command } = machine;
       machine.command = async (request) => {
-        if (request.command.type === type) await new Promise((resolve) => setTimeout(resolve, 400));
+        if (request.command.type === type) await new Promise((resolve) => setTimeout(resolve, 120));
         return command(request);
       };
     };
+    const check = () => coordinator(on, { checkTimeoutMs: 50 }).made.checkFolder(send);
     slow(HERE, "machine.move.describe-folder");
-    expect((await coordinator(on).made.checkFolder(send)).problems).toEqual([]);
+    expect((await check()).problems).toEqual([]);
     slow(THERE, "providers.discover");
-    await expect(coordinator(on).made.checkFolder(send)).rejects.toThrow("There did not answer");
+    await expect(check()).rejects.toThrow("There did not answer");
     (on.machines[THERE] as MoveMachine).howToUpdate = "Stop it first.";
-    await expect(coordinator(on).made.checkFolder(send)).rejects.toThrow(
-      /may be older than this one\. Stop it first\.$/u,
-    );
+    await expect(check()).rejects.toThrow(/may be older than this one\. Stop it first\.$/u);
   });
 
   it("waits for another machine to read a big folder too, once that one says its ZLI knows how", async () => {
@@ -492,11 +494,11 @@ describe("sending a folder for a new chat", () => {
       (on.machines[THERE] as MoveMachine).command = async (request) => {
         if (request.command.type !== "machine.move.describe-folder") return there(request);
         if (!folders) return new Promise(() => undefined);
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await new Promise((resolve) => setTimeout(resolve, 120));
         return here(request);
       };
       (on.machines[HERE] as MoveMachine).command = there;
-      return coordinator(on).made.checkFolder(back);
+      return coordinator(on, { checkTimeoutMs: 50 }).made.checkFolder(back);
     };
     expect((await facing(true)).problems).toEqual([]);
     await expect(facing(false)).rejects.toThrow("The ZLI on There is older");
@@ -515,7 +517,8 @@ describe("sending a folder for a new chat", () => {
   it("goes on after any one request or answer is lost", async () => {
     const whole = world();
     await coordinator(whole).made.sendFolder(send);
-    for (let at = 1; at < whole.state.requests; at += 1)
+    // The last request only cleans up.
+    for (const at of faultPoints(whole.state.log.slice(0, -1)))
       for (const when of ["before", "after"] as const) {
         const on = world();
         on.state.fault = { at, when };

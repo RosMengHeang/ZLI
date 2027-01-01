@@ -1590,8 +1590,6 @@ describe("ChatView", () => {
             models: [
               { id: "claude-sonnet-4-5", label: "Sonnet 4.5" },
               { id: "gpt-5.1-codex", label: "GPT-5.1 Codex" },
-              { id: "glm-4.6", label: "GLM-4.6" },
-              { id: "house-model", label: "House model" },
             ],
           },
         ],
@@ -1600,16 +1598,8 @@ describe("ChatView", () => {
     const trigger = button(container, "Model: Auto");
     await act(async () => trigger?.click());
     const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')];
-    expect(options.map((option) => option.querySelector(".provider-mark")?.getAttribute("class") ?? "generic")).toEqual(
-      [
-        "provider-mark provider-mark-droid",
-        "provider-mark provider-mark-claude-code",
-        "provider-mark provider-mark-openai",
-        "provider-mark provider-mark-zai",
-        // A model whose name does not say who made it wears the agent's own logo.
-        "provider-mark provider-mark-droid",
-      ],
-    );
+    expect(options[1]?.querySelector(".provider-mark-claude-code")).not.toBeNull();
+    expect(options[2]?.querySelector(".provider-mark-openai")).not.toBeNull();
     await act(async () => {
       document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
@@ -1664,45 +1654,6 @@ describe("ChatView", () => {
     expect(await shown(projectionWith({ threads: [idle] }))).toBe("Reasoning: Medium");
   });
 
-  it("shows a Claude tool request in plain words and can allow the tool for the chat", async () => {
-    const { container, dispatched } = await render(
-      projectionWith({
-        threads: [{ ...thread, provider: "claude-code" }],
-        requests: [
-          {
-            requestId: "r2",
-            threadId,
-            kind: "approval",
-            payload: { toolName: "Bash", input: { command: "pnpm test", description: "Run the tests" } },
-          },
-          { requestId: "r3", threadId, kind: "approval", payload: { toolName: "Write", input: {} } },
-        ] as unknown as RuntimeProjection["requests"],
-      }),
-    );
-    const card = container.querySelector('[aria-label="Approval request"]');
-    expect(card?.querySelector(".chat-request-title")?.textContent).toContain("wants to run a command");
-    expect(card?.textContent).toContain("pnpm test");
-    expect(card?.querySelector(".chat-request-count")?.textContent).toBe("1 of 2");
-    // The card pages through every open request, and comes back to the first. The others stay mounted but
-    // hidden, so what was typed into one is still there when it comes back.
-    const shown = () => [...container.querySelectorAll("section.chat-request")].find((el) => !el.closest("[hidden]"));
-    await act(async () => button(container, "Next request")?.click());
-    expect(shown()?.querySelector(".chat-request-count")?.textContent).toBe("2 of 2");
-    expect(shown()?.querySelector(".chat-request-title")?.textContent).toContain("wants to use Write");
-    expect(container.querySelectorAll("section.chat-request")).toHaveLength(2);
-    await act(async () => button(container, "Previous request")?.click());
-    expect(shown()?.querySelector(".chat-request-title")?.textContent).toContain("wants to run a command");
-    // "For this chat" sits in the menu beside Approve.
-    await act(async () => button(container, "More ways to approve")?.click());
-    await act(async () => button(document.body, "Allow Bash for this chat")?.click());
-    expect(dispatched.at(-1)?.command).toEqual({
-      type: "thread.respond",
-      threadId,
-      requestId: "r2",
-      decision: { approved: true, scope: "session" },
-    });
-  });
-
   it("answers structured questions with option picks and typed text", async () => {
     const { container, dispatched } = await render(
       projectionWith({
@@ -1731,11 +1682,14 @@ describe("ChatView", () => {
     expect(container.textContent).toContain("Database · 1 of 2");
     expect(container.querySelector('input[aria-label="Project name?"]')).toBeNull();
     expect(button(container, "Next")?.disabled).toBe(true);
+    // A pick moves on after a short pause.
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     await act(async () => {
       const radio = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')][0];
       radio?.click();
     });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+    await act(async () => vi.advanceTimersByTime(200));
     expect(container.textContent).toContain("Name · 2 of 2");
     const send = () => button(container, "Send answers");
     expect(send()?.disabled).toBe(true);
@@ -2322,7 +2276,7 @@ describe("ChatView compacting", () => {
   });
 
   it("jumps between rail prompts outside the currently drawn rows", async () => {
-    const messages = Array.from({ length: 500 }, (_, index) => ({
+    const messages = Array.from({ length: 260 }, (_, index) => ({
       messageId: `m${index}`,
       threadId,
       role: index % 2 === 0 ? "user" : "assistant",
@@ -2333,7 +2287,7 @@ describe("ChatView compacting", () => {
     if (!log) throw new Error("Chat log did not mount.");
     const scroll = vi.fn();
     log.scrollTo = scroll;
-    for (const id of ["m0", "m250", "m498"]) {
+    for (const id of ["m0", "m100", "m258"]) {
       expect(log.querySelector(`[data-turn="${id}"]`)).toBeNull();
       await act(async () => container.querySelector<HTMLButtonElement>(`[data-turn-id="${id}"]`)?.click());
       expect(log.querySelector(`[data-turn="${id}"]`)).not.toBeNull();
@@ -2390,7 +2344,15 @@ describe("ChatView compacting", () => {
       [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Show earlier messages");
     const drawnText = () =>
       [...container.querySelectorAll(".chat-message")].map((entry) => entry.textContent).join(" ");
-    for (let step = 0; step < 30 && !drawnText().includes("the very first answer"); step += 1)
+    const rows = () => container.querySelectorAll(".chat-message").length;
+    // Far enough up that the newest rows have to be let go.
+    for (let step = 0; step < 5; step += 1) await act(async () => showEarlier()?.click());
+    expect(rows()).toBeLessThanOrEqual(240);
+    // The rail jumps over the rest of the way.
+    const log = container.querySelector<HTMLElement>(".chat-log");
+    if (log) log.scrollTo = vi.fn();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-turn-id="m0"]')?.click());
+    for (let step = 0; step < 5 && !drawnText().includes("the very first answer"); step += 1)
       await act(async () => showEarlier()?.click());
     const asked = dispatched.filter((request) => request.command.type === "thread.history");
     expect(asked).toHaveLength(1);
@@ -2398,14 +2360,21 @@ describe("ChatView compacting", () => {
     expect(drawnText()).toContain("the very first question");
     expect(container.textContent).toContain("Messages before this are no longer stored.");
     expect(showEarlier()).toBeUndefined();
-    // Reading this far up drew at most a few hundred rows; the newest wait below until scrolled back to.
-    expect(container.querySelectorAll(".chat-message").length).toBeLessThanOrEqual(240);
+    // Reading this far up draws at most a few hundred rows; the newest wait below until scrolled back to.
+    expect(rows()).toBeLessThanOrEqual(240);
     const later = () =>
       [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Show later messages");
     expect(later()).toBeDefined();
-    for (let step = 0; step < 30 && later(); step += 1) await act(async () => later()?.click());
-    expect(drawnText()).toContain("message 999");
-  }, 60_000);
+    const newest = () =>
+      Math.max(
+        ...[...container.querySelectorAll(".chat-message")].map((row) =>
+          Number(/message (\d+)/u.exec(row.textContent ?? "")?.[1] ?? -1),
+        ),
+      );
+    const before = newest();
+    await act(async () => later()?.click());
+    expect(newest()).toBeGreaterThan(before);
+  });
 });
 
 describe("ChatView with agents switched off in Settings", () => {

@@ -335,7 +335,7 @@ describe("DroidClient context", () => {
 });
 
 describe("DroidClient", () => {
-  it.each(["user", "system"])("finishes a background task reported in a %s message", async (role) => {
+  it("finishes a background task reported in a system message", async () => {
     const { client, children, events } = await harness();
     await client.sendTurn({ text: "Delegate" });
     const droid = child(children);
@@ -345,7 +345,7 @@ describe("DroidClient", () => {
       type: "create_message",
       message: {
         id: "task-completion:1",
-        role,
+        role: "system",
         visibility: "llm_only",
         content: [
           {

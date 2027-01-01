@@ -34,7 +34,7 @@ test("zooms the app between 50% and 300% without the layout scrolling sideways",
     for (const factor of [1.25, 1.5, 1.75, 2, 2.5, 3, 3]) {
       await press(app, "=");
       await expect.poll(zoom).toBeCloseTo(factor, 3);
-      await capture(app, `zoom-${Math.round(factor * 100)}.png`);
+      if (factor === 3) await capture(app, "zoom-300.png");
       await expectNoSidewaysScroll(page);
     }
 

@@ -353,95 +353,92 @@ describe("MobileGateway", () => {
     });
   }
 
-  it.each(["lan", "relay"])(
-    "limits %s device access to virtual devices and releases control on disconnect",
-    async (route) => {
-      const deviceId = "ios:test";
-      const ios = new FakeDriver("ios", [
-        { deviceId, name: "Test", kind: "simulator", state: "online", platform: "ios" },
-      ]);
-      const android = new FakeDriver("android", [
-        { deviceId: "android:phone", name: "Phone", kind: "physical", platform: "android", state: "online" },
-      ]);
-      let publish: ((event: MobileStreamEvent) => void) | undefined;
-      const manager = new DeviceManager({
-        android: android as never,
-        ios,
-        scrcpyServer: async () => "",
-        events: { stream: (event) => publish?.(event) },
-        sleep: () => new Promise(() => {}),
+  it("limits device access to virtual devices and releases control on disconnect", async () => {
+    const deviceId = "ios:test";
+    const ios = new FakeDriver("ios", [
+      { deviceId, name: "Test", kind: "simulator", state: "online", platform: "ios" },
+    ]);
+    const android = new FakeDriver("android", [
+      { deviceId: "android:phone", name: "Phone", kind: "physical", platform: "android", state: "online" },
+    ]);
+    let publish: ((event: MobileStreamEvent) => void) | undefined;
+    const manager = new DeviceManager({
+      android: android as never,
+      ios,
+      scrcpyServer: async () => "",
+      events: { stream: (event) => publish?.(event) },
+      sleep: () => new Promise(() => {}),
+    });
+    await restartGateway({
+      devices: () => ({
+        manager,
+        subscribe: (listener) => {
+          publish = listener;
+          return () => {
+            publish = undefined;
+          };
+        },
+        jpeg: () => "screen",
+      }),
+    });
+    const { session, phone } = await pairPhone();
+    const { deviceId: id = "", credential = "" } = session.paired ?? {};
+    const connect = () => resume(phone, id, credential, relay.phoneUrl("mobile"));
+    const events: DeviceEvent[] = [];
+    const open = async () => {
+      const viewer = await connect();
+      expect(viewer.ready.devices).toBe(true);
+      viewer.transport.onControl?.((message) => {
+        if (message.type === "gateway.devices") events.push(message.event);
       });
-      await restartGateway({
-        devices: () => ({
-          manager,
-          subscribe: (listener) => {
-            publish = listener;
-            return () => {
-              publish = undefined;
-            };
-          },
-          jpeg: () => "screen",
-        }),
-      });
-      const { session, phone } = await pairPhone();
-      const { deviceId: id = "", credential = "" } = session.paired ?? {};
-      const connect = () => resume(phone, id, credential, route === "relay" ? relay.phoneUrl("mobile") : undefined);
-      const events: DeviceEvent[] = [];
-      const open = async () => {
-        const viewer = await connect();
-        expect(viewer.ready.devices).toBe(true);
-        viewer.transport.onControl?.((message) => {
-          if (message.type === "gateway.devices") events.push(message.event);
-        });
-        const send = (request: DeviceRequest) => viewer.transport.send({ type: "gateway.devices", request });
-        send({ op: "list" });
-        return { viewer, send };
-      };
-      const { viewer, send } = await open();
-      await until(() => events[0]?.kind === "list");
-      expect(events[0]).toMatchObject({ devices: [{ deviceId }] });
-      send({ op: "watch", deviceId: "android:phone" });
-      await until(() => events[1]?.kind === "error");
-      manager.acquireForAgent(deviceId, { kind: "agent", ownerId: "agent", ownerLabel: "Agent" });
-      send({ op: "watch", deviceId });
-      await until(() => events.some((e) => e.kind === "still"));
-      const input = { type: "text", deviceId, text: "test" } as const;
-      const type = vi.spyOn(ios, "type");
-      send({ op: "input", input });
-      await until(() => events.filter((e) => e.kind === "error").length === 2);
-      expect(type).not.toHaveBeenCalled();
-      send({ op: "take", deviceId });
-      send({ op: "input", input });
-      await until(() => type.mock.calls.length === 1);
-      expect(manager.leases.get(deviceId)?.kind).toBe("person");
-      publish?.({ type: "config", deviceId, codec: "avc1.42001f", width: 320, height: 480 });
-      publish?.({ type: "frame", deviceId, key: false, timestamp: 1, data: new Uint8Array([1]) });
-      publish?.({ type: "frame", deviceId, key: true, timestamp: 2, data: new Uint8Array([2]) });
-      await until(() => events.some((event) => event.kind === "frame"));
-      expect(events.filter((event) => event.kind === "frame")).toEqual([
-        { kind: "frame", deviceId, key: true, timestamp: 2, data: "Ag==" },
-      ]);
-      for (const action of ["down", "move", "up"] as const)
-        send({ op: "input", input: { deviceId, type: "touch", action, x: action === "down" ? 10 : 100, y: 30 } });
-      await until(() => ios.actions.some((action) => action.startsWith("swipe ")));
-      send({ op: "release", deviceId });
-      await until(() => manager.leases.get(deviceId) === null);
-      send({ op: "take", deviceId });
-      send({ op: "shutdown", deviceId });
-      await until(() => events.some((e) => e.kind === "list" && e.devices[0]?.state === "shutdown"));
-      send({ op: "boot", deviceId });
-      await until(() => ios.actions.includes(`boot ${deviceId}`));
-      send({ op: "watch", deviceId });
-      send({ op: "take", deviceId });
-      await until(() => manager.leases.get(deviceId)?.kind === "person");
-      viewer.transport.close();
-      await until(() => manager.viewerCount(deviceId) === 0);
-      expect(manager.leases.get(deviceId)).toBeNull();
-      expect(publish).toBeUndefined();
-      session.transport.close();
-      await manager.dispose();
-    },
-  );
+      const send = (request: DeviceRequest) => viewer.transport.send({ type: "gateway.devices", request });
+      send({ op: "list" });
+      return { viewer, send };
+    };
+    const { viewer, send } = await open();
+    await until(() => events[0]?.kind === "list");
+    expect(events[0]).toMatchObject({ devices: [{ deviceId }] });
+    send({ op: "watch", deviceId: "android:phone" });
+    await until(() => events[1]?.kind === "error");
+    manager.acquireForAgent(deviceId, { kind: "agent", ownerId: "agent", ownerLabel: "Agent" });
+    send({ op: "watch", deviceId });
+    await until(() => events.some((e) => e.kind === "still"));
+    const input = { type: "text", deviceId, text: "test" } as const;
+    const type = vi.spyOn(ios, "type");
+    send({ op: "input", input });
+    await until(() => events.filter((e) => e.kind === "error").length === 2);
+    expect(type).not.toHaveBeenCalled();
+    send({ op: "take", deviceId });
+    send({ op: "input", input });
+    await until(() => type.mock.calls.length === 1);
+    expect(manager.leases.get(deviceId)?.kind).toBe("person");
+    publish?.({ type: "config", deviceId, codec: "avc1.42001f", width: 320, height: 480 });
+    publish?.({ type: "frame", deviceId, key: false, timestamp: 1, data: new Uint8Array([1]) });
+    publish?.({ type: "frame", deviceId, key: true, timestamp: 2, data: new Uint8Array([2]) });
+    await until(() => events.some((event) => event.kind === "frame"));
+    expect(events.filter((event) => event.kind === "frame")).toEqual([
+      { kind: "frame", deviceId, key: true, timestamp: 2, data: "Ag==" },
+    ]);
+    for (const action of ["down", "move", "up"] as const)
+      send({ op: "input", input: { deviceId, type: "touch", action, x: action === "down" ? 10 : 100, y: 30 } });
+    await until(() => ios.actions.some((action) => action.startsWith("swipe ")));
+    send({ op: "release", deviceId });
+    await until(() => manager.leases.get(deviceId) === null);
+    send({ op: "take", deviceId });
+    send({ op: "shutdown", deviceId });
+    await until(() => events.some((e) => e.kind === "list" && e.devices[0]?.state === "shutdown"));
+    send({ op: "boot", deviceId });
+    await until(() => ios.actions.includes(`boot ${deviceId}`));
+    send({ op: "watch", deviceId });
+    send({ op: "take", deviceId });
+    await until(() => manager.leases.get(deviceId)?.kind === "person");
+    viewer.transport.close();
+    await until(() => manager.viewerCount(deviceId) === 0);
+    expect(manager.leases.get(deviceId)).toBeNull();
+    expect(publish).toBeUndefined();
+    session.transport.close();
+    await manager.dispose();
+  });
 
   function failure(promise: Promise<unknown>) {
     return promise.then(
@@ -1170,28 +1167,6 @@ describe("MobileGateway", () => {
       ]);
     });
 
-    it("tells the phone sealed that nobody answered in time", async () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-      relayDropsCloseCodes = true;
-      const { approvePairing } = approver();
-      await restartGateway({ approvePairing });
-      let waited = false;
-      const attempt = pairOverRelay({
-        onWaiting: () => {
-          waited = true;
-        },
-      }).then(
-        () => "connected",
-        (error: RemoteConnectError) => [error.failure, error.message],
-      );
-      await until(() => waited);
-      await vi.advanceTimersByTimeAsync(PAIRING_APPROVAL_WAIT_MS);
-      expect(await attempt).toEqual([
-        "pairing-denied",
-        "The PC didn't answer in time. Make a new code on the PC and try again.",
-      ]);
-    });
-
     it("refuses the pairing and stores nothing when the desktop does not allow it", async () => {
       const { asked, approvePairing } = approver();
       await restartGateway({ approvePairing });
@@ -1204,22 +1179,28 @@ describe("MobileGateway", () => {
 
     it("refuses the pairing when nobody answers in time", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      // So that only the sealed message says why.
+      relayDropsCloseCodes = true;
       const { asked, approvePairing } = approver();
       await restartGateway({ approvePairing });
       let waited = false;
-      const attempt = failure(
-        pairOverRelay({
-          onWaiting: () => {
-            waited = true;
-          },
-        }),
+      const attempt = pairOverRelay({
+        onWaiting: () => {
+          waited = true;
+        },
+      }).then(
+        () => "connected",
+        (error: RemoteConnectError) => [error.failure, error.message],
       );
       // The phone's own deadline moves only once it hears the desktop is waiting.
       await until(() => waited);
       await vi.advanceTimersByTimeAsync(PAIRING_APPROVAL_WAIT_MS - 1_000);
       expect(asked[0]?.signal.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(await attempt).toBe("pairing-denied");
+      expect(await attempt).toEqual([
+        "pairing-denied",
+        "The PC didn't answer in time. Make a new code on the PC and try again.",
+      ]);
       expect(asked[0]?.signal.aborted).toBe(true);
       // A late answer changes nothing.
       asked[0]?.answer(true);
@@ -1373,12 +1354,16 @@ describe("MobileGateway", () => {
       return answer as Promise<unknown>;
     };
     /** A paired phone with its usual connection and a second one to the machine. */
-    const openMachine = async () => {
-      const { session: main, phone } = await pairPhone();
-      const { deviceId = "", credential = "" } = main.paired ?? {};
+    const resumeMachine = async (phone: Parameters<typeof resume>[0], deviceId: string, credential: string) => {
       const session = await resume(phone, deviceId, credential);
       session.transport.send({ type: "gateway.slim", threads: [remoteThread] });
       session.transport.send({ type: "gateway.machine.open", machineId: phoneMachineId("ssh:devbox") });
+      return session;
+    };
+    const openMachine = async () => {
+      const { session: main, phone } = await pairPhone();
+      const { deviceId = "", credential = "" } = main.paired ?? {};
+      const session = await resumeMachine(phone, deviceId, credential);
       return { main, session, phone, deviceId, credential };
     };
 
@@ -1473,18 +1458,20 @@ describe("MobileGateway", () => {
     });
 
     it("takes nothing meant for this computer on that connection", async () => {
+      const { session: main, phone } = await pairPhone();
+      const { deviceId = "", credential = "" } = main.paired ?? {};
       for (const control of [
         { type: "gateway.switches.follow" },
         { type: "gateway.push", token: null, platform: "android" },
         { type: "gateway.browser.list" },
         { type: "gateway.machine.open", machineId: phoneMachineId("ssh:devbox") },
       ]) {
-        const { main, session } = await openMachine();
+        const session = await resumeMachine(phone, deviceId, credential);
         const gone = closed(session);
         session.transport.send(control);
         expect(await gone).toBe(RemoteCloseCode.protocol);
-        main.transport.close();
       }
+      main.transport.close();
     });
 
     it("never opens a machine on a connection that already reads this computer", async () => {

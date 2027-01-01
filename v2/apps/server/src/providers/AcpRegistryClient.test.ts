@@ -80,7 +80,7 @@ describe("AcpRegistryClient", () => {
       async () =>
         new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } }),
     );
-    const client = new AcpRegistryClient({ cachePath, binsDir, fetchImpl });
+    const client = new AcpRegistryClient({ cachePath, binsDir, fetchImpl, platform: "win32" });
 
     const first = await client.list();
     expect(first.fromCache).toBe(false);
@@ -99,6 +99,12 @@ describe("AcpRegistryClient", () => {
     expect(fallback.fromCache).toBe(true);
     expect(fallback.agents).toHaveLength(1);
     expect(fallback.error).toContain("offline");
+
+    // main.ts asks for an agent by its id.
+    expect((await client.resolveAndInstall("sample-agent")).launch).toEqual({
+      command: "npx.cmd",
+      args: ["-y", "sample-acp", "--acp"],
+    });
   });
 
   it("returns an empty list with error when fetch fails and no cache exists", async () => {

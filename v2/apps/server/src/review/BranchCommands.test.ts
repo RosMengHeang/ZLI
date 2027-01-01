@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import {
   branchChanges,
   nativeGitPath,
@@ -386,9 +387,7 @@ describe("branch commands against a real repository", () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
-  async function repository() {
-    const root = await realpath(await mkdtemp(join(tmpdir(), "zli-v2-branches-")));
-    roots.push(root);
+  const copyRepository = repositoryTemplate(async (root) => {
     const git = (...args: string[]) => execFileAsync("git", args, { cwd: root });
     await git("init", "-b", "main");
     await git("config", "user.email", "zli-tests@example.invalid");
@@ -396,6 +395,13 @@ describe("branch commands against a real repository", () => {
     await writeFile(join(root, "README.md"), "initial\n");
     await git("add", "README.md");
     await git("commit", "-m", "initial");
+  });
+
+  async function repository() {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "zli-v2-branches-")));
+    roots.push(root);
+    await copyRepository(root);
+    const git = (...args: string[]) => execFileAsync("git", args, { cwd: root });
     return { root, git, input: { worktreePath: root, fallbackBase: "main" } };
   }
 

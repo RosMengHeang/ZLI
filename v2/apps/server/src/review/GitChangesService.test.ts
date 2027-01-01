@@ -6,6 +6,7 @@ import type { GitChangesCommand, RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 import { GitProcess } from "../git/GitProcess.js";
 import { editedMarkedFiles } from "../git/markedFiles.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import {
   assertChangePath,
   GitChangesError,
@@ -45,9 +46,7 @@ async function keepLf(cwd: string): Promise<void> {
   await git(cwd, "config", "core.eol", "lf");
 }
 
-/** A repository with one committed file of ten numbered lines. */
-async function repository(): Promise<string> {
-  const cwd = await mkdtemp(join(tmpdir(), "zli-changes-"));
+const copyRepository = repositoryTemplate(async (cwd) => {
   await git(cwd, "init", "--quiet");
   await keepLf(cwd);
   await git(cwd, "config", "user.email", "zli-changes@example.invalid");
@@ -56,6 +55,12 @@ async function repository(): Promise<string> {
   await writeFile(join(cwd, "list.txt"), numbered(), "utf8");
   await git(cwd, "add", "list.txt");
   await git(cwd, "commit", "--quiet", "-m", "base");
+});
+
+/** A repository with one committed file of twenty numbered lines. */
+async function repository(): Promise<string> {
+  const cwd = await mkdtemp(join(tmpdir(), "zli-changes-"));
+  await copyRepository(cwd);
   return cwd;
 }
 
@@ -456,13 +461,17 @@ describe("pathBatches", () => {
 
 describe("runProcess", () => {
   it("keeps characters whole when they span two chunks of output", async () => {
-    const cwd = await repository();
+    const cwd = await mkdtemp(join(tmpdir(), "zli-changes-output-"));
     try {
       const text = "é文".repeat(60_000);
+      await writeFile(join(cwd, "empty.txt"), "", "utf8");
       await writeFile(join(cwd, "text.txt"), text, "utf8");
-      await git(cwd, "add", "text.txt");
-      const shown = await runProcess("git", ["show", ":text.txt"], { cwd, timeoutMs: 30_000, maxOutputBytes: 1 << 20 });
-      expect(shown.stdout === text).toBe(true);
+      const shown = await runProcess("git", ["diff", "--no-index", "--text", "--", "empty.txt", "text.txt"], {
+        cwd,
+        timeoutMs: 30_000,
+        maxOutputBytes: 1 << 20,
+      });
+      expect(shown.stdout.includes(text)).toBe(true);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -502,30 +511,27 @@ describe("files marked assume-unchanged", () => {
     }
   }, 30_000);
 
-  it.each(["list.txt", "renamed.txt"])(
-    "refuses to bring back a stash that deleted a file whose local version it would lose: %s",
-    async (name) => {
-      const cwd = await repository();
-      try {
-        const service = new GitChangesService();
-        await rm(join(cwd, "list.txt"));
-        const commit = (await service.stash(cwd)).stashes[0]?.commit ?? "";
-        if (name !== "list.txt") await git(cwd, "mv", "list.txt", name);
-        await writeFile(join(cwd, name), numbered({ 2: "newer" }), "utf8");
-        await git(cwd, "commit", "-qam", "newer");
-        await git(cwd, "update-index", "--skip-worktree", name);
-        await writeFile(join(cwd, name), TWO_EDITS, "utf8");
-        for (const action of ["apply", "pop"] as const) {
-          await expect(service.stashAction(cwd, { action, index: 0, commit })).rejects.toThrow(`deletes ${name}`);
-        }
-        expect(await readFile(join(cwd, name), "utf8")).toBe(TWO_EDITS);
-        expect((await service.stashAction(cwd, { action: "drop", index: 0, commit })).stashes).toEqual([]);
-      } finally {
-        await rm(cwd, { recursive: true, force: true });
+  it("refuses to bring back a stash that deleted a file whose local version it would lose", async () => {
+    const cwd = await repository();
+    const name = "renamed.txt";
+    try {
+      const service = new GitChangesService();
+      await rm(join(cwd, "list.txt"));
+      const commit = (await service.stash(cwd)).stashes[0]?.commit ?? "";
+      await git(cwd, "mv", "list.txt", name);
+      await writeFile(join(cwd, name), numbered({ 2: "newer" }), "utf8");
+      await git(cwd, "commit", "-qam", "newer");
+      await git(cwd, "update-index", "--skip-worktree", name);
+      await writeFile(join(cwd, name), TWO_EDITS, "utf8");
+      for (const action of ["apply", "pop"] as const) {
+        await expect(service.stashAction(cwd, { action, index: 0, commit })).rejects.toThrow(`deletes ${name}`);
       }
-    },
-    30_000,
-  );
+      expect(await readFile(join(cwd, name), "utf8")).toBe(TWO_EDITS);
+      expect((await service.stashAction(cwd, { action: "drop", index: 0, commit })).stashes).toEqual([]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it.each(["assume-unchanged", "skip-worktree"])(
     "keeps a file marked %s hidden when its staged half is unstaged, and its local text from a discard",

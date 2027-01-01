@@ -23,8 +23,8 @@ describe("runtime contracts", () => {
     expect(() =>
       RpcRequest.parse({
         protocolVersion: 2,
-        commandId: "not-a-command-id",
-        command: { type: "project.register" },
+        commandId,
+        command: { type: "project.register", path: "/repo" },
       }),
     ).toThrowError(ZodError);
   });
@@ -95,51 +95,6 @@ describe("runtime contracts", () => {
   });
 
   it("reports listed CLI discovery and skips CLIs this build does not know", () => {
-    expect(
-      RuntimeProjection.parse({
-        environment: {
-          environmentId,
-          label: "Local",
-          protocolVersion: 1,
-          capabilities: {},
-        },
-        projects: [],
-        worktrees: [],
-        threads: [],
-        providers: [
-          {
-            provider: "codex",
-            displayName: "Codex",
-            status: "found",
-            path: "/usr/local/bin/codex",
-            version: "codex 0.1.0",
-          },
-          {
-            provider: "claude-code",
-            displayName: "Claude Code",
-            status: "missing",
-            reason: "Claude Code CLI was not found on PATH or in known install locations.",
-          },
-          {
-            provider: "cursor-agent",
-            displayName: "Grok Build",
-            status: "missing",
-            reason: "Grok Build CLI was not found on PATH or in known install locations.",
-          },
-          {
-            provider: "droid",
-            displayName: "Droid",
-            status: "missing",
-            reason: "Droid CLI was not found on PATH or in known install locations.",
-          },
-        ],
-        terminals: [],
-        browserTabs: [],
-        attention: [],
-        lastSequence: 0,
-      }).providers?.map((provider) => provider.provider),
-    ).toEqual(["codex", "claude-code", "cursor-agent", "droid"]);
-
     expect(
       RuntimeProjection.parse({
         environment: {

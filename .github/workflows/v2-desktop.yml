@@ -38,6 +38,7 @@ jobs:
     outputs:
       run: ${{ steps.detect.outputs.run }}
       build: ${{ steps.detect.outputs.build }}
+      dependencies: ${{ steps.detect.outputs.dependencies }}
       mac: ${{ steps.detect.outputs.mac }}
       unit_paths: ${{ steps.detect.outputs.unit_paths }}
       unit_matrix: ${{ steps.detect.outputs.unit_matrix }}
@@ -190,7 +191,15 @@ jobs:
             tsc-${{ hashFiles('v2/pnpm-lock.yaml') }}-
             tsc-
       - run: pnpm install --frozen-lockfile
-      - run: pnpm audit --audit-level high
+      # A new advisory would fail every open pull request at once, whatever it changes. One that leaves the installed
+      # packages alone only gets a warning. The release gate always fails, so nothing vulnerable ships unseen.
+      - name: Check the installed packages for known vulnerabilities
+        env:
+          DEPENDENCIES: ${{ needs.changes.outputs.dependencies }}
+        run: |
+          if pnpm audit --audit-level high; then exit 0; fi
+          if [ "$DEPENDENCIES" != false ]; then exit 1; fi
+          echo "::warning::pnpm audit failed. This pull request does not change dependencies, so it is not blocked, but the next release is."
       - run: pnpm run boundaries
       - run: pnpm run format:check
       - run: pnpm run lint

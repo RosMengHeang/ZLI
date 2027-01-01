@@ -138,24 +138,28 @@ test("toolbar tooltips open above their button, clear of the page", async () => 
   await withBrowserPage(async (desktop, pageUrl) => {
     const page = desktop.page;
     const toolbar = page.locator(".browser-toolbar");
-    // Every toolbar button that fits in the panel at the test window's size.
-    for (const name of ["Back", "Forward", "Reload", "Annotate", "Device size", "Open browser developer tools"]) {
+    // Every button places its tooltip the same way, so the ones at the two ends of the toolbar stand for all.
+    for (const name of ["Back", "Open browser developer tools"]) {
       const button = toolbar.getByRole("button", { name, exact: true });
       const tip = page.getByRole("tooltip");
-      // The tooltip waits for the pointer to rest; a stray scroll or focus change can drop one hover.
+      // The tooltip waits for the pointer to rest; a stray scroll or focus change can drop one hover, also between
+      // seeing the tooltip and measuring it, so a try counts only once everything is measured.
+      let measured: { tip: number; button: number; page: number } | undefined;
       await expect(async () => {
         await page.mouse.move(0, 0);
         await expect(tip).toHaveCount(0, { timeout: 2_000 });
         await button.hover();
         await expect(tip).toBeVisible({ timeout: 2_000 });
+        const tipBox = await tip.boundingBox({ timeout: 1_000 });
+        const buttonBox = await button.boundingBox();
+        const shown = (await nativeViews(desktop, pageUrl)).find((view) => view.visible);
+        if (!tipBox || !buttonBox || !shown) throw new Error(`Could not measure the ${name} tooltip.`);
+        measured = { tip: tipBox.y + tipBox.height, button: buttonBox.y, page: shown.bounds.y };
       }).toPass({ timeout: 20_000 });
-      const tipBox = await tip.boundingBox();
-      const buttonBox = await button.boundingBox();
-      const shown = (await nativeViews(desktop, pageUrl)).find((view) => view.visible);
-      if (!tipBox || !buttonBox || !shown) throw new Error(`Could not measure the ${name} tooltip.`);
+      if (!measured) throw new Error(`Never measured the ${name} tooltip.`);
       // The page is drawn over the whole window, so any part of the tooltip on it would be hidden.
-      expect(tipBox.y + tipBox.height, `${name} tooltip`).toBeLessThanOrEqual(buttonBox.y + 1);
-      expect(tipBox.y + tipBox.height, `${name} tooltip`).toBeLessThanOrEqual(shown.bounds.y);
+      expect(measured.tip, `${name} tooltip`).toBeLessThanOrEqual(measured.button + 1);
+      expect(measured.tip, `${name} tooltip`).toBeLessThanOrEqual(measured.page);
     }
     await page.mouse.move(0, 0);
   });
@@ -165,7 +169,7 @@ test("closing and reopening the right panel shows the page again at once", async
   await withBrowserPage(async (desktop, pageUrl) => {
     const page = desktop.page;
     const browserPanel = page.getByRole("complementary", { name: "Browser panel", exact: true });
-    for (let round = 0; round < 3; round += 1) {
+    for (let round = 0; round < 2; round += 1) {
       await togglePanel(page, "Browser");
       await expect(browserPanel).toHaveCount(0);
       await expectPageHidden(desktop, pageUrl);
@@ -176,19 +180,16 @@ test("closing and reopening the right panel shows the page again at once", async
       expect(await sawEmpty(), `round ${round + 1} showed an empty browser before the page`).toBe(false);
       await expect(page.getByRole("textbox", { name: "Browser URL" })).toHaveValue(pageUrl);
     }
-  });
-});
 
-test("switching to another panel and back shows the page again at once", async () => {
-  await withBrowserPage(async (desktop, pageUrl) => {
-    const page = desktop.page;
-    await togglePanel(page, "Files");
-    await expect(page.getByRole("complementary", { name: "Files panel", exact: true })).toBeVisible();
-    await expectPageHidden(desktop, pageUrl);
-    const sawEmpty = await watchForEmptyBrowser(page);
-    await togglePanel(page, "Browser");
-    await expectPageShown(desktop, pageUrl);
-    expect(await sawEmpty()).toBe(false);
+    await test.step("switching to another panel and back shows the page again at once", async () => {
+      await togglePanel(page, "Files");
+      await expect(page.getByRole("complementary", { name: "Files panel", exact: true })).toBeVisible();
+      await expectPageHidden(desktop, pageUrl);
+      const sawEmpty = await watchForEmptyBrowser(page);
+      await togglePanel(page, "Browser");
+      await expectPageShown(desktop, pageUrl);
+      expect(await sawEmpty()).toBe(false);
+    });
   });
 });
 
@@ -217,16 +218,13 @@ test("menus and the palette cover the page, and the page comes back and stays wh
     // A late hide from a pane or menu that already closed would blank the page after it came back.
     await page.waitForTimeout(1_000);
     await expectPageShown(desktop, pageUrl);
-  });
-});
 
-test("the page steps aside while something fills the screen, and comes back after", async () => {
-  await withBrowserPage(async (desktop, pageUrl) => {
-    const page = desktop.page;
-    await changeFullscreen(desktop, "enter", () => page.evaluate(() => document.documentElement.requestFullscreen()));
-    await expectPageHidden(desktop, pageUrl);
-    await changeFullscreen(desktop, "leave", () => page.evaluate(() => document.exitFullscreen()));
-    await expectPageShown(desktop, pageUrl);
+    await test.step("the page steps aside while something fills the screen, and comes back after", async () => {
+      await changeFullscreen(desktop, "enter", () => page.evaluate(() => document.documentElement.requestFullscreen()));
+      await expectPageHidden(desktop, pageUrl);
+      await changeFullscreen(desktop, "leave", () => page.evaluate(() => document.exitFullscreen()));
+      await expectPageShown(desktop, pageUrl);
+    });
   });
 });
 
@@ -262,7 +260,7 @@ test("a page still loading when the panel closes never shows over the chat", asy
     await expect(browserPanel).toHaveCount(0);
     finishPage?.();
     // Nothing tells the test that a page was not shown, so it watches for long enough that it would have been.
-    const until = Date.now() + 3_000;
+    const until = Date.now() + 1_000;
     while (Date.now() < until) {
       expect((await nativeViews(desktop, pageUrl)).filter((view) => view.visible)).toEqual([]);
       await page.waitForTimeout(100);

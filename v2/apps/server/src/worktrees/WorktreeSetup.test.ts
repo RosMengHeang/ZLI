@@ -205,32 +205,6 @@ describe("worktree setup", () => {
     expect(terminals.started).toEqual(["make", "make"]);
   });
 
-  it("stops at the first failing command and names it with its exit code", async () => {
-    const fixture = await setupFixture({ version: 1, worktree: { setup: ["ok", "broken", "never"] } });
-    const terminals = fakeTerminals(fixture.engine, { broken: 3 });
-    const runner = startRunner(fixture.engine, terminals);
-    const hash = setupCommandsHash(["ok", "broken", "never"]);
-    const first = runner.run({ ...fixture, signal: new AbortController().signal });
-    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "waiting");
-    await fixture.engine.dispatchPromise(
-      command({
-        type: "worktree.setup.respond",
-        worktreeId: fixture.worktreeId,
-        commandsHash: hash,
-        decision: "run-once",
-      }),
-    );
-    await first;
-
-    expect(terminals.started).toEqual(["ok", "broken"]);
-    expect(await setupOf(fixture.engine, fixture.worktreeId)).toMatchObject({
-      status: "failed",
-      commandIndex: 1,
-      exitCode: 3,
-      errorMessage: "Setup command 2 of 3 exited with code 3: broken",
-    });
-  });
-
   it("reports an invalid zli.json without blocking or running anything", async () => {
     const fixture = await setupFixture({ version: 1, worktree: { setup: "make" } });
     const terminals = fakeTerminals(fixture.engine);
@@ -335,6 +309,7 @@ describe("worktree setup", () => {
       completedCommands: 1,
       commandIndex: 1,
       exitCode: 3,
+      errorMessage: "Setup command 2 of 3 exited with code 3: step2",
     });
     expect(terminals.started).toEqual(["step1", "step2"]);
 

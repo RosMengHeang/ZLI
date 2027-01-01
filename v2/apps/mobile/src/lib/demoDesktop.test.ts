@@ -1,5 +1,5 @@
 import { webCryptoRandomBytes } from "@zli-v2/remote-protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   changeTotals,
@@ -38,6 +38,10 @@ async function until(check: () => boolean): Promise<void> {
 }
 
 describe("demo desktop", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("has a pairing the app accepts", () => {
     expect(StoredPairing.parse(demoPairing)).toEqual(demoPairing);
   });
@@ -200,6 +204,8 @@ describe("demo desktop", () => {
   });
 
   it("answers a side question, sends a queued message now, and ends the side chat", async () => {
+    // The demo takes a few real seconds to reply.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const link = demoLink();
     link.start();
     await until(() => link.getSnapshot().projection !== undefined);
@@ -216,12 +222,8 @@ describe("demo desktop", () => {
     });
     const side = () => sideChatOf(projection(), ids.working);
     await until(() => side()?.status === "working");
-    await vi.waitFor(
-      () => expect(threadMessages(projection(), side()?.threadId ?? "").at(-1)?.role).toBe("assistant"),
-      {
-        timeout: 5_000,
-      },
-    );
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(threadMessages(projection(), side()?.threadId ?? "").at(-1)?.role).toBe("assistant");
 
     const queueId = projection().queuedMessages?.[0]?.queueId;
     await link.command({ type: "thread.steer", threadId: ids.working, queueId });
@@ -321,6 +323,7 @@ describe("demo desktop", () => {
   });
 
   it("starts the runs a phone asked for, and keeps the first one that finishes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const link = demoLink();
     link.start();
     await until(() => link.getSnapshot().state.kind === "online");
@@ -337,7 +340,7 @@ describe("demo desktop", () => {
     expect(group()?.runs.every((run) => run.state === "running")).toBe(true);
 
     // The runs finish one after another, so the phone can watch them come in.
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await vi.advanceTimersByTimeAsync(2_600);
     expect(group()?.runs[0]).toMatchObject({
       state: "done",
       durationMs: 2_500,
@@ -354,7 +357,7 @@ describe("demo desktop", () => {
     await until(() => (link.getSnapshot().runs ?? []).length === 1);
     link.pause();
     await link.settled();
-  }, 15_000);
+  });
 
   it("adds the folder for chats without a project when a phone asks", async () => {
     const link = demoLink();

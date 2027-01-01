@@ -4,9 +4,21 @@ import { join } from "node:path";
 import { WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 import { GitProcess, GitProcessError } from "../git/GitProcess.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { parseNumstat, ReviewService } from "./ReviewService.js";
 
 const WORKTREE_ID = WorktreeId.parse("00000000-0000-4000-8000-000000000001");
+
+const copyRepository = repositoryTemplate(async (repositoryPath) => {
+  const git = new GitProcess();
+  await git.run(["init"], { cwd: repositoryPath });
+  await git.run(["config", "user.email", "zli-review@example.invalid"], { cwd: repositoryPath });
+  await git.run(["config", "user.name", "ZLI Review"], { cwd: repositoryPath });
+  await writeFile(join(repositoryPath, "README.md"), "base\n", "utf8");
+  await git.run(["add", "README.md"], { cwd: repositoryPath });
+  await git.run(["commit", "-m", "base"], { cwd: repositoryPath });
+  await git.run(["branch", "-M", "main"], { cwd: repositoryPath });
+});
 
 async function createRepository(): Promise<{
   directory: string;
@@ -17,15 +29,8 @@ async function createRepository(): Promise<{
   const directory = await mkdtemp(join(tmpdir(), "zli-review-real-"));
   const repositoryPath = join(directory, "repo");
   const worktreePath = join(directory, "feature-worktree");
-  await mkdir(repositoryPath, { recursive: true });
+  await copyRepository(repositoryPath);
   const git = new GitProcess();
-  await git.run(["init"], { cwd: repositoryPath });
-  await git.run(["config", "user.email", "zli-review@example.invalid"], { cwd: repositoryPath });
-  await git.run(["config", "user.name", "ZLI Review"], { cwd: repositoryPath });
-  await writeFile(join(repositoryPath, "README.md"), "base\n", "utf8");
-  await git.run(["add", "README.md"], { cwd: repositoryPath });
-  await git.run(["commit", "-m", "base"], { cwd: repositoryPath });
-  await git.run(["branch", "-M", "main"], { cwd: repositoryPath });
   await git.run(["worktree", "add", "--no-track", "-b", "feature/ui", worktreePath, "main"], { cwd: repositoryPath });
   return { directory, repositoryPath, worktreePath, git };
 }
@@ -169,11 +174,19 @@ describe("ReviewService", () => {
   it("counts added and removed lines of uncommitted, committed, and untracked changes", async () => {
     const fixture = await createRepository();
     try {
-      await writeFile(join(fixture.worktreePath, "README.md"), "changed\nsecond\n", "utf8");
+      await writeFile(join(fixture.repositoryPath, "old-name.txt"), "rename me\n", "utf8");
+      await fixture.git.run(["add", "old-name.txt"], { cwd: fixture.repositoryPath });
+      await fixture.git.run(["commit", "-m", "add rename source"], { cwd: fixture.repositoryPath });
+      await fixture.git.run(["merge", "main"], { cwd: fixture.worktreePath });
+      await fixture.git.run(["mv", "old-name.txt", "new-name.txt"], { cwd: fixture.worktreePath });
+      await writeFile(join(fixture.worktreePath, "logo.bin"), Buffer.from([0, 1, 2, 255]));
       await writeFile(join(fixture.worktreePath, "committed.txt"), "one\ntwo\nthree\n", "utf8");
-      await fixture.git.run(["add", "committed.txt"], { cwd: fixture.worktreePath });
+      await fixture.git.run(["add", "committed.txt", "logo.bin"], { cwd: fixture.worktreePath });
       await fixture.git.run(["commit", "-m", "committed"], { cwd: fixture.worktreePath });
       await writeFile(join(fixture.worktreePath, "committed.txt"), "one\nthree\n", "utf8");
+      await writeFile(join(fixture.worktreePath, "staged.txt"), "staged\n", "utf8");
+      await fixture.git.run(["add", "staged.txt"], { cwd: fixture.worktreePath });
+      await writeFile(join(fixture.worktreePath, "README.md"), "changed\nsecond\n", "utf8");
       await writeFile(join(fixture.worktreePath, "untracked.txt"), "a\nb\nno newline", "utf8");
 
       const review = await new ReviewService(fixture.git).refresh({
@@ -186,6 +199,9 @@ describe("ReviewService", () => {
       expect(review.files).toEqual([
         expect.objectContaining({ path: "README.md", staged: false, unstaged: true, additions: 2, deletions: 1 }),
         expect.objectContaining({ path: "committed.txt", staged: false, unstaged: true, additions: 2, deletions: 0 }),
+        expect.objectContaining({ path: "logo.bin", binary: true }),
+        expect.objectContaining({ path: "new-name.txt", oldPath: "old-name.txt", kind: "renamed" }),
+        expect.objectContaining({ path: "staged.txt", staged: true, unstaged: false }),
         expect.objectContaining({ path: "untracked.txt", kind: "untracked", unstaged: true, additions: 3 }),
       ]);
     } finally {
@@ -338,35 +354,25 @@ describe("ReviewService", () => {
   });
 
   it("refuses a dirty target without changing the feature worktree", async () => {
-    const fixture = await createRepository();
-    try {
-      await writeFile(join(fixture.worktreePath, "change.txt"), "feature change\n", "utf8");
-      const service = new ReviewService(fixture.git);
-      await service.commit({
+    const calls: string[][] = [];
+    const service = new ReviewService({
+      run: async (args, options) => {
+        calls.push([...args]);
+        const dirty = args[0] === "status" && options.cwd === "/repo";
+        return { code: 0, stdout: dirty ? "?? dirty.txt\n" : "", stderr: "" };
+      },
+    });
+    await expect(
+      service.merge({
         worktreeId: WORKTREE_ID,
-        worktreePath: fixture.worktreePath,
-        repositoryPath: fixture.repositoryPath,
+        worktreePath: "/repo/worktree",
+        repositoryPath: "/repo",
         branch: "feature/ui",
         baseRef: "main",
-        message: "feature change",
-      });
-      await writeFile(join(fixture.repositoryPath, "dirty.txt"), "do not touch\n", "utf8");
-      await expect(
-        service.merge({
-          worktreeId: WORKTREE_ID,
-          worktreePath: fixture.worktreePath,
-          repositoryPath: fixture.repositoryPath,
-          branch: "feature/ui",
-          baseRef: "main",
-          targetRef: "main",
-        }),
-      ).rejects.toThrow("Target repository has uncommitted changes");
-      await expect(fixture.git.run(["status", "--porcelain=v1"], { cwd: fixture.worktreePath })).resolves.toMatchObject(
-        { stdout: "" },
-      );
-    } finally {
-      await rm(fixture.directory, { recursive: true, force: true });
-    }
+        targetRef: "main",
+      }),
+    ).rejects.toThrow("Target repository has uncommitted changes");
+    expect(calls.filter(([command]) => ["add", "commit", "merge"].includes(command ?? ""))).toEqual([]);
   });
 
   it("leaves a real conflict in the target and aborts it there", async () => {
@@ -424,62 +430,25 @@ describe("ReviewService", () => {
     }
   });
 
-  it("keeps binary and rename metadata while mixing staged and unstaged changes", async () => {
-    const fixture = await createRepository();
-    try {
-      await writeFile(join(fixture.repositoryPath, "old-name.txt"), "rename me\n", "utf8");
-      await fixture.git.run(["add", "old-name.txt"], { cwd: fixture.repositoryPath });
-      await fixture.git.run(["commit", "-m", "add rename source"], { cwd: fixture.repositoryPath });
-      await fixture.git.run(["merge", "main"], { cwd: fixture.worktreePath });
-      await fixture.git.run(["mv", "old-name.txt", "new-name.txt"], { cwd: fixture.worktreePath });
-      await writeFile(join(fixture.worktreePath, "logo.bin"), Buffer.from([0, 1, 2, 255]));
-      await fixture.git.run(["add", "--all"], { cwd: fixture.worktreePath });
-      await fixture.git.run(["commit", "-m", "rename and binary"], { cwd: fixture.worktreePath });
-      await writeFile(join(fixture.worktreePath, "staged.txt"), "staged\n", "utf8");
-      await fixture.git.run(["add", "staged.txt"], { cwd: fixture.worktreePath });
-      await writeFile(join(fixture.worktreePath, "README.md"), "unstaged\n", "utf8");
-
-      const review = await new ReviewService(fixture.git).refresh({
+  it("rejects an invalid commit message without changing the worktree", async () => {
+    const calls: string[][] = [];
+    const service = new ReviewService({
+      run: async (args) => {
+        calls.push([...args]);
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    await expect(
+      service.commit({
         worktreeId: WORKTREE_ID,
-        worktreePath: fixture.worktreePath,
-        repositoryPath: fixture.repositoryPath,
+        worktreePath: "/repo/worktree",
+        repositoryPath: "/repo",
         branch: "feature/ui",
         baseRef: "main",
-      });
-      expect(review.files).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ path: "new-name.txt", oldPath: "old-name.txt", kind: "renamed" }),
-          expect.objectContaining({ path: "logo.bin", binary: true }),
-          expect.objectContaining({ path: "staged.txt", staged: true, unstaged: false }),
-          expect.objectContaining({ path: "README.md", staged: false, unstaged: true }),
-        ]),
-      );
-    } finally {
-      await rm(fixture.directory, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects an invalid commit message without changing the worktree", async () => {
-    const fixture = await createRepository();
-    try {
-      await writeFile(join(fixture.worktreePath, "pending.txt"), "pending\n", "utf8");
-      const service = new ReviewService(fixture.git);
-      await expect(
-        service.commit({
-          worktreeId: WORKTREE_ID,
-          worktreePath: fixture.worktreePath,
-          repositoryPath: fixture.repositoryPath,
-          branch: "feature/ui",
-          baseRef: "main",
-          message: "   ",
-        }),
-      ).rejects.toThrow("Commit message must contain visible text");
-      await expect(fixture.git.run(["status", "--porcelain=v1"], { cwd: fixture.worktreePath })).resolves.toMatchObject(
-        { stdout: "?? pending.txt\n" },
-      );
-    } finally {
-      await rm(fixture.directory, { recursive: true, force: true });
-    }
+        message: "   ",
+      }),
+    ).rejects.toThrow("Commit message must contain visible text");
+    expect(calls).toEqual([]);
   });
 
   it("preserves changes when a real pre-commit hook rejects the commit", async () => {
@@ -515,23 +484,23 @@ describe("ReviewService", () => {
   });
 
   it("refreshes a detached worktree base without inventing a branch", async () => {
-    const fixture = await createRepository();
-    try {
-      await fixture.git.run(["checkout", "--detach", "main"], { cwd: fixture.worktreePath });
-      await writeFile(join(fixture.worktreePath, "detached.txt"), "detached\n", "utf8");
-      const review = await new ReviewService(fixture.git).refresh({
-        worktreeId: WORKTREE_ID,
-        worktreePath: fixture.worktreePath,
-        repositoryPath: fixture.repositoryPath,
-        branch: "feature/ui",
-        baseRef: "main",
-      });
-      expect(review.branch).toBe("HEAD");
-      expect(review.files).toEqual([expect.objectContaining({ path: "detached.txt", kind: "untracked" })]);
-    } finally {
-      await rm(fixture.directory, { recursive: true, force: true });
-    }
+    const service = new ReviewService({
+      run: async (args) => {
+        const stdout = args[0] === "rev-parse" ? "HEAD\n" : args[0] === "status" ? "?? detached.txt\0" : "";
+        return { code: 0, stdout, stderr: "" };
+      },
+    });
+    const review = await service.refresh({
+      worktreeId: WORKTREE_ID,
+      worktreePath: "/repo/worktree",
+      repositoryPath: "/repo",
+      branch: "feature/ui",
+      baseRef: "main",
+    });
+    expect(review.branch).toBe("HEAD");
+    expect(review.files).toEqual([expect.objectContaining({ path: "detached.txt", kind: "untracked" })]);
   });
+
   it("commits only the staged changes when something is staged", async () => {
     const fixture = await createRepository();
     try {

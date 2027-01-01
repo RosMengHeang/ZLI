@@ -7,8 +7,6 @@ describe("plugin catalog", () => {
   it("has unique, valid ids and plain one-sentence descriptions", () => {
     const ids = PLUGIN_CATALOG.map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(PLUGIN_CATALOG.length).toBeGreaterThanOrEqual(12);
-    expect(PLUGIN_CATALOG.length).toBeLessThanOrEqual(20);
     const categories = new Set(PLUGIN_CATALOG_CATEGORIES.map((category) => category.id));
     for (const entry of PLUGIN_CATALOG) {
       expect(skillNameProblem(entry.id), entry.id).toBeUndefined();

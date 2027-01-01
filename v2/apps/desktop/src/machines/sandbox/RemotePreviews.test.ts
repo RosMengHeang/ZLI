@@ -51,7 +51,7 @@ class FakeChild extends EventEmitter {
   });
 }
 
-function setup(answers: () => Promise<boolean>) {
+function setup(answers: () => Promise<boolean>, waitMs = 400) {
   const children: FakeChild[] = [];
   const forward = vi.fn(async () => {
     const child = new FakeChild();
@@ -63,7 +63,7 @@ function setup(answers: () => Promise<boolean>) {
     machine: (id) => (id === "m1" ? { label: "box", runScript: vi.fn(), forward } : undefined),
     freePort: async () => ++port,
     answers,
-    waitMs: 400,
+    waitMs,
   });
   return { previews, children, forward };
 }
@@ -115,7 +115,7 @@ describe("RemotePreviews", () => {
     const { previews, children } = setup(async () => {
       children[0]?.stderr.emit("data", "connect failed: Connection refused");
       return false;
-    });
+    }, 10);
     await expect(previews.open("m1", 3000)).rejects.toThrow("Could not reach port 3000 on box. connect failed");
     expect(children[0]?.kill).toHaveBeenCalled();
     await expect(previews.open("gone", 3000)).rejects.toThrow("Connect to this machine first.");

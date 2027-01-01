@@ -176,6 +176,21 @@ describe("approval card", () => {
     expect(card()?.querySelector('[role="status"]')?.textContent).toContain("Answer sent.");
   });
 
+  it("pages through every open request and back, keeping the others mounted but hidden", async () => {
+    await show(pending("r1", bash), pending("r2", { toolName: "Write", input: {} }));
+    const title = () => card()?.querySelector(".chat-request-title")?.textContent;
+    expect(title()).toContain("wants to run a command");
+    expect(card()?.textContent).toContain("pnpm test");
+    expect(card()?.querySelector(".chat-request-count")?.textContent).toBe("1 of 2");
+    await click("Next request");
+    expect(card()?.querySelector(".chat-request-count")?.textContent).toBe("2 of 2");
+    expect(title()).toContain("wants to use Write");
+    // Hidden, not unmounted, so what was typed into one is still there when it comes back.
+    expect(container.querySelectorAll("section.chat-request")).toHaveLength(2);
+    await click("Previous request");
+    expect(title()).toContain("wants to run a command");
+  });
+
   it("moves focus to the same arrow when paging, so the keyboard stays in the card", async () => {
     await show(pending("r1", bash), pending("r2", { toolName: "Write", input: { file_path: "a.ts", content: "x" } }));
     button("Next request")?.focus();

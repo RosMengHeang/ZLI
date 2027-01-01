@@ -1,7 +1,7 @@
 import { runInNewContext } from "node:vm";
 
 import type { RuntimeProjection } from "@zli-v2/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { BrowserAutomation } from "./BrowserAutomation.js";
 import { createBrowserControlActions } from "./BrowserControlActions.js";
@@ -327,7 +327,14 @@ describe("parking browser tabs", () => {
     const { manager, page, tab, idle } = await hiddenTab();
     page.hangsOnClose = true;
     await idle(31);
-    expect(await manager.snapshot(tab.browserTabId)).toMatchObject({ url: "https://example.com/" });
+    vi.useFakeTimers();
+    try {
+      const snapshot = manager.snapshot(tab.browserTabId);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await snapshot).toMatchObject({ url: "https://example.com/" });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(page.destroyed).toBe(false);
   });
 

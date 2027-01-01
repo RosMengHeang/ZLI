@@ -2,12 +2,10 @@
 
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { RunningBody } from "./OverviewCards.js";
 import type { RunningEntry } from "./running.js";
-
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 it("survives a run of quick renders that each pass a new list, and forgets a stop once its entry ends", async () => {
   let version = 0;
@@ -31,9 +29,9 @@ it("survives a run of quick renders that each pass a new list, and forgets a sto
   const root = createRoot(element);
   const stop = () => element.querySelector<HTMLButtonElement>(".ov-stop");
   root.render(<View />);
-  await wait(20);
+  await vi.waitFor(() => expect(stop()).not.toBeNull());
   stop()?.click();
-  await wait(20);
+  await vi.waitFor(() => expect(stop()?.getAttribute("aria-busy")).toBe("true"));
   const stopping = stop()?.outerHTML;
 
   // React throws error #185 once more than 50 renders in a row each leave another update waiting.
@@ -41,17 +39,16 @@ it("survives a run of quick renders that each pass a new list, and forgets a sto
     publish();
     for (let step = 0; step < 4; step += 1) await Promise.resolve();
   }
-  await wait(20);
+  // Let any render still waiting run before looking.
+  await new Promise((resolve) => setTimeout(resolve, 20));
   expect(stop()?.outerHTML).toBe(stopping);
 
   status = "exited";
   publish();
-  await wait(20);
-  expect(stop()).toBeNull();
+  await vi.waitFor(() => expect(stop()).toBeNull());
   status = "running";
   publish();
-  await wait(20);
-  expect(stop()).not.toBeNull();
+  await vi.waitFor(() => expect(stop()).not.toBeNull());
   expect(stop()?.outerHTML).not.toBe(stopping);
   root.unmount();
   element.remove();

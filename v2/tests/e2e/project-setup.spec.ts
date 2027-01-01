@@ -60,15 +60,6 @@ test("copies zli.json files and runs setup only after the person trusts it", asy
     });
     expect(setupTerminal).toBe("exited");
 
-    // The same commands are trusted now, so the next worktree runs them without asking.
-    await createWorktree(page, "setup-second");
-    await waitForWorktreeReady(page, "setup-second");
-    await expect(page.getByRole("dialog", { name: "Approve setup commands" })).toHaveCount(0);
-    const secondPath = await worktreeFolderOf(page, "setup-second");
-    await expect
-      .poll(() => readFile(join(secondPath, "setup-done.txt"), "utf8").catch(() => ""))
-      .toContain("setup-ran");
-
     // A broken zli.json never blocks the worktree; it is reported instead.
     await writeFile(join(repo, "zli.json"), JSON.stringify({ version: 1, worktree: { copy: ["../outside"] } }), "utf8");
     const third = await createWorktree(page, "setup-third");

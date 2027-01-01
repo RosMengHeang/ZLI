@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Database } from "../db/Database.js";
 import { GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { Engine } from "../orchestration/Engine.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { WorktreeReactor } from "./WorktreeReactor.js";
 import { WorktreeService } from "./WorktreeService.js";
 
@@ -33,20 +34,29 @@ function command(commandId: string, input: Parameters<Engine["dispatch"]>[0]["co
   return { protocolVersion: 1 as const, commandId: CommandId.parse(commandId), command: input };
 }
 
-async function createRepository() {
-  const root = await mkdtemp(join(tmpdir(), "zli-reactor-"));
-  roots.push(root);
-  const repoPath = join(root, "repo");
-  const workspaceRoot = join(root, "worktrees");
-  await mkdir(repoPath);
-  await mkdir(workspaceRoot);
+const copyRepository = repositoryTemplate(async (repoPath) => {
   await writeFile(join(repoPath, "README.md"), "initial\n");
   await execFileAsync("git", ["init", "-b", "main"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.email", "zli-tests@example.invalid"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.name", "ZLI Tests"], { cwd: repoPath });
   await execFileAsync("git", ["add", "README.md"], { cwd: repoPath });
   await execFileAsync("git", ["commit", "-m", "initial"], { cwd: repoPath });
+});
+
+async function createRepository() {
+  const root = await mkdtemp(join(tmpdir(), "zli-reactor-"));
+  roots.push(root);
+  const repoPath = join(root, "repo");
+  const workspaceRoot = join(root, "worktrees");
+  await mkdir(workspaceRoot);
+  await copyRepository(repoPath);
   return { repoPath, workspaceRoot };
+}
+
+async function makeFolder() {
+  const folder = await mkdtemp(join(tmpdir(), "zli-reactor-"));
+  roots.push(folder);
+  return folder;
 }
 
 afterEach(async () => {
@@ -55,14 +65,14 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+/** Says every folder is on main, and records what else was asked. */
 function recordingGit() {
-  const git = new GitProcess();
   const calls: string[][] = [];
   return {
     calls,
-    run: (args: readonly string[], options: Parameters<GitProcess["run"]>[1]) => {
+    run: async (args: readonly string[]) => {
       calls.push([...args]);
-      return git.run(args, options);
+      return { code: 0, stdout: args[0] === "rev-parse" ? "main\n" : "", stderr: "" };
     },
   };
 }
@@ -161,12 +171,12 @@ describe("project checkout placement", () => {
   });
 
   it("cancels a queued checkout that has no job running", async () => {
-    const root = await createRepository();
+    const folder = await makeFolder();
     const engine = makeEngine();
     const reactor = new WorktreeReactor(engine, new WorktreeService(new GitProcess()));
     reactors.push(reactor);
     const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000306");
-    await importCheckout(engine, root.repoPath, worktreeId, "06");
+    await importCheckout(engine, folder, worktreeId, "06");
     await reactor.waitForIdle();
     reactor.stop();
     await engine.dispatchPromise(
@@ -186,13 +196,14 @@ describe("project checkout placement", () => {
   });
 
   it("forgets a removed checkout without running git worktree remove or deleting files", async () => {
-    const root = await createRepository();
+    const folder = await makeFolder();
+    await writeFile(join(folder, "README.md"), "initial\n");
     const engine = makeEngine();
     const git = recordingGit();
     const reactor = new WorktreeReactor(engine, new WorktreeService(git));
     reactors.push(reactor);
     const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000303");
-    await importCheckout(engine, root.repoPath, worktreeId, "03");
+    await importCheckout(engine, folder, worktreeId, "03");
     await reactor.waitForIdle();
 
     await engine.dispatchPromise(
@@ -202,17 +213,18 @@ describe("project checkout placement", () => {
 
     expect((await engine.projection()).worktrees).toEqual([]);
     expect(git.calls.some((args) => args[0] === "worktree")).toBe(false);
-    await expect(readFile(join(root.repoPath, "README.md"), "utf8")).resolves.toBe("initial\n");
+    await expect(readFile(join(folder, "README.md"), "utf8")).resolves.toBe("initial\n");
   });
 
   it("archives a checkout without touching disk", async () => {
-    const root = await createRepository();
+    const folder = await makeFolder();
+    await writeFile(join(folder, "README.md"), "initial\n");
     const engine = makeEngine();
     const git = recordingGit();
     const reactor = new WorktreeReactor(engine, new WorktreeService(git));
     reactors.push(reactor);
     const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000304");
-    await importCheckout(engine, root.repoPath, worktreeId, "04");
+    await importCheckout(engine, folder, worktreeId, "04");
     await reactor.waitForIdle();
 
     await engine.dispatchPromise(
@@ -222,7 +234,7 @@ describe("project checkout placement", () => {
 
     expect((await engine.projection()).worktrees).toEqual([]);
     expect(git.calls.every((args) => args[0] === "rev-parse")).toBe(true);
-    await expect(readFile(join(root.repoPath, "README.md"), "utf8")).resolves.toBe("initial\n");
+    await expect(readFile(join(folder, "README.md"), "utf8")).resolves.toBe("initial\n");
   });
 });
 
@@ -387,10 +399,12 @@ describe("durable worktree reactor", () => {
   });
 
   it("clears the no-Git mark once the folder becomes a repository", async () => {
-    const root = await createRepository();
+    const folder = await makeFolder();
+    await mkdir(join(folder, ".git"));
+    await writeFile(join(folder, ".git", "HEAD"), "ref: refs/heads/main\n");
     const engine = makeEngine();
     const projectReceipt = await engine.dispatchPromise(
-      command("00000000-0000-4000-8000-000000000220", { type: "project.register", path: root.repoPath }),
+      command("00000000-0000-4000-8000-000000000220", { type: "project.register", path: folder }),
     );
     const projectId = ProjectId.parse(projectReceipt.result?.projectId ?? "");
     await engine.dispatchPromise(
