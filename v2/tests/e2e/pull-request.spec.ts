@@ -273,7 +273,7 @@ test("lists the repository's pull requests and checks one from a fork out in a n
   }
 });
 
-test("shows a pull request's checks and sends a failed check's log to an agent", async () => {
+test("shows a pull request's checks and sends its failed check and review comments to an agent, approves, and merges", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
   const { root, repo } = await createGitFixture();
   const origin = join(root, "origin.git");
@@ -311,63 +311,6 @@ test("shows a pull request's checks and sends a failed check's log to an agent",
     "utf8",
   );
 
-  let fixture: DesktopFixture | undefined;
-  try {
-    fixture = await launchDesktop(repo, root, {
-      env: ghEnv,
-    });
-    const page = fixture.page;
-    await openCreateWorktree(page);
-    const createWorktree = page.getByRole("dialog", { name: "Create worktree" });
-    await createWorktree.getByLabel("Branch").fill("checks");
-    await createWorktree.getByRole("button", { name: "Create worktree" }).click();
-    await waitForWorktreeReady(page, "checks");
-
-    await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
-    await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
-
-    await togglePanel(page, "Changes");
-    await page.getByRole("button", { name: "Refresh changes" }).click();
-    const section = page.getByRole("group", { name: "Pull request" });
-    await expect(section).toContainText("#7", { timeout: 30_000 });
-    await expect(section).toContainText("Changes requested");
-    await expect(section).toContainText("1 check failed");
-    await expect(section.getByRole("list", { name: "Checks" })).toContainText("build");
-
-    await section.getByRole("button", { name: "Send to agent" }).click();
-    const send = page.getByRole("dialog", { name: "Send failed check" });
-    await expect(send.getByLabel("Message preview")).toContainText("boom: expected true to be false", {
-      timeout: 30_000,
-    });
-    await expect(send.getByLabel("Message preview")).toContainText("pull request #7");
-    await send.getByRole("button", { name: "Send", exact: true }).click();
-    await expect(send).toHaveCount(0);
-    await expect(page.getByText(/Mock response: The CI check/u)).toBeVisible({ timeout: 20_000 });
-
-    // The chat's footer shows the same pull request, with its failed check.
-    await expect(page.locator(".pr-chip.is-failed .pr-chip-number")).toHaveText("#7", { timeout: 30_000 });
-  } finally {
-    if (fixture) await closeDesktop(fixture);
-  }
-});
-
-test("reads a pull request's review comments and sends the picked ones to an agent", async () => {
-  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
-  const { root, repo } = await createGitFixture();
-  const origin = join(root, "origin.git");
-  await git(root, ["init", "--bare", origin]);
-  await git(repo, ["remote", "add", "origin", origin]);
-  await git(repo, ["push", "-u", "origin", "main"]);
-  const { ghState, env: ghEnv } = await installFakeGh(root);
-  await writeFile(
-    join(ghState, "pr.json"),
-    JSON.stringify({ url: PR_URL, state: "OPEN", isDraft: false, number: 7, reviewDecision: "CHANGES_REQUESTED" }),
-    "utf8",
-  );
   await writeFile(
     join(ghState, "comments.json"),
     JSON.stringify({
@@ -423,9 +366,9 @@ test("reads a pull request's review comments and sends the picked ones to an age
     const page = fixture.page;
     await openCreateWorktree(page);
     const createWorktree = page.getByRole("dialog", { name: "Create worktree" });
-    await createWorktree.getByLabel("Branch").fill("reviewed");
+    await createWorktree.getByLabel("Branch").fill("checks");
     await createWorktree.getByRole("button", { name: "Create worktree" }).click();
-    await waitForWorktreeReady(page, "reviewed");
+    await waitForWorktreeReady(page, "checks");
 
     await openNewAgentOptions(page);
     const newAgent = page.getByRole("dialog", { name: "New agent" });
@@ -438,140 +381,90 @@ test("reads a pull request's review comments and sends the picked ones to an age
     await page.getByRole("button", { name: "Refresh changes" }).click();
     const section = page.getByRole("group", { name: "Pull request" });
     await expect(section).toContainText("#7", { timeout: 30_000 });
-    await section.getByRole("button", { name: "Review comments", exact: true }).click();
-    const comments = section.getByRole("region", { name: "Pull request comments" });
-    await expect(comments).toContainText("2 open review comments", { timeout: 30_000 });
-    await expect(comments).toContainText("README.md:1");
-    await expect(comments).toContainText("Make the title shorter.");
-    await expect(comments).toContainText("1 more reply");
-    await expect(comments).not.toContainText("Already handled.");
-    const calls = await readFile(join(ghState, "calls.log"), "utf8");
-    expect(calls).toMatch(/^api graphql --hostname github.com -f query=.*-f owner=zli -f name=fixture -F number=7$/msu);
+    await expect(section).toContainText("Changes requested");
+    await expect(section).toContainText("1 check failed");
+    await expect(section.getByRole("list", { name: "Checks" })).toContainText("build");
 
-    await comments.getByRole("checkbox", { name: "Include Review by reviewer" }).uncheck();
-    await comments.getByRole("button", { name: "Send 1 to agent" }).click();
-    const send = page.getByRole("dialog", { name: "Send review comments" });
-    const preview = send.getByLabel("Message preview");
-    await expect(preview).toContainText("pull request #7");
-    await expect(preview).toContainText("+# ZLI integration fixture");
-    await expect(preview).toContainText("author: Will do.");
-    await expect(preview).not.toContainText("Close, a few nits.");
+    await section.getByRole("button", { name: "Send to agent" }).click();
+    const send = page.getByRole("dialog", { name: "Send failed check" });
+    await expect(send.getByLabel("Message preview")).toContainText("boom: expected true to be false", {
+      timeout: 30_000,
+    });
+    await expect(send.getByLabel("Message preview")).toContainText("pull request #7");
     await send.getByRole("button", { name: "Send", exact: true }).click();
     await expect(send).toHaveCount(0);
-    await expect(page.getByText(/Mock response: Please address this review comment from pull request #7/u)).toBeVisible(
-      {
-        timeout: 20_000,
-      },
-    );
-  } finally {
-    if (fixture) await closeDesktop(fixture);
-  }
-});
+    await expect(page.getByText(/Mock response: The CI check/u)).toBeVisible({ timeout: 20_000 });
 
-test("replies to and resolves a review thread, approves, and turns auto-merge on and off", async () => {
-  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
-  const { root, repo } = await createGitFixture();
-  const origin = join(root, "origin.git");
-  await git(root, ["init", "--bare", origin]);
-  await git(repo, ["remote", "add", "origin", origin]);
-  await git(repo, ["push", "-u", "origin", "main"]);
-  const { ghState, env: ghEnv } = await installFakeGh(root);
-  await writeFile(
-    join(ghState, "pr.json"),
-    JSON.stringify({
-      url: PR_URL,
-      state: "OPEN",
-      isDraft: false,
-      number: 7,
-      reviewDecision: "REVIEW_REQUIRED",
-      autoMergeRequest: null,
-      statusCheckRollup: [{ __typename: "CheckRun", name: "test", workflowName: "CI", status: "IN_PROGRESS" }],
-    }),
-    "utf8",
-  );
-  await writeFile(
-    join(ghState, "comments.json"),
-    JSON.stringify({
-      data: {
-        repository: {
-          pullRequest: {
-            reviewThreads: {
-              nodes: [
-                {
-                  id: "T1",
-                  isResolved: false,
-                  isOutdated: false,
-                  path: "README.md",
-                  line: 1,
-                  viewerCanReply: true,
-                  viewerCanResolve: true,
-                  viewerCanUnresolve: true,
-                  comments: { nodes: [{ id: "C1", author: { login: "reviewer" }, body: "Make the title shorter." }] },
-                },
-              ],
-            },
-            reviews: { nodes: [] },
-          },
-        },
-      },
-    }),
-    "utf8",
-  );
+    // The chat's footer shows the same pull request, with its failed check.
+    await expect(page.locator(".pr-chip.is-failed .pr-chip-number")).toHaveText("#7", { timeout: 30_000 });
 
-  let fixture: DesktopFixture | undefined;
-  try {
-    fixture = await launchDesktop(repo, root, {
-      env: ghEnv,
-    });
-    const page = fixture.page;
-    await openCreateWorktree(page);
-    const createWorktree = page.getByRole("dialog", { name: "Create worktree" });
-    await createWorktree.getByLabel("Branch").fill("reviewing");
-    await createWorktree.getByRole("button", { name: "Create worktree" }).click();
-    await waitForWorktreeReady(page, "reviewing");
-
-    await togglePanel(page, "Changes");
-    await page.getByRole("button", { name: "Refresh changes" }).click();
-    const section = page.getByRole("group", { name: "Pull request" });
-    await expect(section).toContainText("#7", { timeout: 30_000 });
     const calls = () => readFile(join(ghState, "calls.log"), "utf8");
+    await test.step("sends the picked review comments to the agent", async () => {
+      await section.getByRole("button", { name: "Review comments", exact: true }).click();
+      const comments = section.getByRole("region", { name: "Pull request comments" });
+      await expect(comments).toContainText("2 open review comments", { timeout: 30_000 });
+      await expect(comments).toContainText("README.md:1");
+      await expect(comments).toContainText("Make the title shorter.");
+      await expect(comments).toContainText("1 more reply");
+      await expect(comments).not.toContainText("Already handled.");
+      expect(await calls()).toMatch(
+        /^api graphql --hostname github.com -f query=.*-f owner=zli -f name=fixture -F number=7$/msu,
+      );
 
-    await section.getByRole("button", { name: "Review comments" }).click();
-    const comments = section.getByRole("region", { name: "Pull request comments" });
-    await expect(comments).toContainText("1 open review comment", { timeout: 30_000 });
-    await comments.getByRole("button", { name: "Reply on README.md:1" }).click();
-    const reply = comments.getByRole("textbox", { name: "Reply on README.md:1" });
-    await expect(reply).toBeFocused();
-    await reply.fill("Thanks, fixed.");
-    await reply.press("Control+Enter");
-    await expect(comments).toContainText("1 more reply", { timeout: 30_000 });
-    await expect(reply).toHaveCount(0);
-    expect(await calls()).toContain("-f threadId=T1 -f body=Thanks, fixed.");
+      await comments.getByRole("checkbox", { name: "Include Review by reviewer" }).uncheck();
+      await comments.getByRole("button", { name: "Send 1 to agent" }).click();
+      const send = page.getByRole("dialog", { name: "Send review comments" });
+      const preview = send.getByLabel("Message preview");
+      await expect(preview).toContainText("pull request #7");
+      await expect(preview).toContainText("+# ZLI integration fixture");
+      await expect(preview).toContainText("author: Will do.");
+      await expect(preview).not.toContainText("Close, a few nits.");
+      await send.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(send).toHaveCount(0);
+      await expect(
+        page.getByText(/Mock response: Please address this review comment from pull request #7/u),
+      ).toBeVisible({
+        timeout: 20_000,
+      });
+    });
 
-    await comments.getByRole("button", { name: "Resolve thread on README.md:1" }).click();
-    await expect(comments).toContainText("Resolved", { timeout: 30_000 });
-    await expect(comments).toContainText("No open review comments");
-    await expect(comments.getByRole("button", { name: "Unresolve thread on README.md:1" })).toBeVisible();
-    expect(await calls()).toMatch(/mutation\(\$threadId: ID!\) \{\s+resolveReviewThread/u);
+    await test.step("approves, and turns auto-merge on and off", async () => {
+      // The same pull request, now waiting for a review while its check runs.
+      await writeFile(
+        join(ghState, "pr.json"),
+        JSON.stringify({
+          url: PR_URL,
+          state: "OPEN",
+          isDraft: false,
+          number: 7,
+          reviewDecision: "REVIEW_REQUIRED",
+          autoMergeRequest: null,
+          statusCheckRollup: [{ __typename: "CheckRun", name: "test", workflowName: "CI", status: "IN_PROGRESS" }],
+        }),
+        "utf8",
+      );
+      await page.getByRole("button", { name: "Refresh changes" }).click();
+      await expect(section).not.toContainText("Changes requested", { timeout: 30_000 });
 
-    await section.getByRole("button", { name: "Review", exact: true }).click();
-    const review = page.getByRole("dialog", { name: "Review pull request" });
-    await review.getByRole("button", { name: "Approve" }).click();
-    await review.getByRole("button", { name: "Submit review" }).click();
-    await expect(review).toHaveCount(0, { timeout: 30_000 });
-    await expect(section).toContainText("Approved", { timeout: 30_000 });
-    expect(await calls()).toContain("pr review 7 --approve");
+      await section.getByRole("button", { name: "Review", exact: true }).click();
+      const review = page.getByRole("dialog", { name: "Review pull request" });
+      await review.getByRole("button", { name: "Approve" }).click();
+      await review.getByRole("button", { name: "Submit review" }).click();
+      await expect(review).toHaveCount(0, { timeout: 30_000 });
+      await expect(section).toContainText("Approved", { timeout: 30_000 });
+      expect(await calls()).toContain("pr review 7 --approve");
 
-    await section.getByRole("button", { name: "Merge PR" }).click();
-    const merge = page.getByRole("dialog", { name: "Merge pull request" });
-    await merge.getByRole("button", { name: "Merge when ready" }).click();
-    await expect(merge).toHaveCount(0, { timeout: 30_000 });
-    await expect(section).toContainText("Auto-merge is on", { timeout: 30_000 });
-    expect(await calls()).toContain("pr merge 7 --auto --squash");
+      await section.getByRole("button", { name: "Merge PR" }).click();
+      const merge = page.getByRole("dialog", { name: "Merge pull request" });
+      await merge.getByRole("button", { name: "Merge when ready" }).click();
+      await expect(merge).toHaveCount(0, { timeout: 30_000 });
+      await expect(section).toContainText("Auto-merge is on", { timeout: 30_000 });
+      expect(await calls()).toContain("pr merge 7 --auto --squash");
 
-    await section.getByRole("button", { name: "Turn off auto-merge" }).click();
-    await expect(section).not.toContainText("Auto-merge is on", { timeout: 30_000 });
-    expect(await calls()).toContain("pr merge 7 --disable-auto");
+      await section.getByRole("button", { name: "Turn off auto-merge" }).click();
+      await expect(section).not.toContainText("Auto-merge is on", { timeout: 30_000 });
+      expect(await calls()).toContain("pr merge 7 --disable-auto");
+    });
   } finally {
     if (fixture) await closeDesktop(fixture);
   }

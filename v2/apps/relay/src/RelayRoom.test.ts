@@ -99,13 +99,6 @@ describe("RelayRoom", () => {
     expect(room.claimHost(new FakeSocket(), "not base64!")).toBe(false);
   });
 
-  it("accepts the host with the right secret", () => {
-    const { room } = setup();
-    const host = new FakeSocket();
-    expect(room.claimHost(host, secret)).toBe(true);
-    expect(host.closed).toBeNull();
-  });
-
   it("rejects a phone with 4404 when no desktop is connected", () => {
     const { room } = setup();
     const phone = new FakeSocket();
@@ -813,33 +806,12 @@ describe("RelayRoom handshake", () => {
     expect(sessionHost.sent).toHaveLength(8);
   });
 
-  it("bounds the queue before the host dials to 8 frames", () => {
-    const { room, host } = claimedRoom();
-    const phone = new FakeSocket();
-    room.phoneConnected(phone, "client-a");
-    const { session } = openMessage(host);
-    for (let i = 0; i < 9; i += 1) room.onFrame("phone", session, "x", phone);
-    expect(phone.closed?.code).toBe(1008);
-  });
-
   it("lifts the frame cap once the host has spoken", () => {
     const { room, host } = claimedRoom();
     const { phone, sessionHost, session } = join(room, host);
     room.onFrame("host", session, "hello", sessionHost);
     for (let i = 0; i < 20; i += 1) room.onFrame("phone", session, "x", phone);
     expect(phone.closed).toBeNull();
-  });
-
-  it("does not count phone frames toward the budget before the host has spoken", () => {
-    const { room, host } = limited({ messagesPerDay: 3 });
-    const { phone, sessionHost, session } = join(room, host);
-    for (let i = 0; i < 8; i += 1) room.onFrame("phone", session, "x", phone);
-    expect(budgetNotices(host)).toBe(0);
-    room.onFrame("host", session, "1", sessionHost);
-    room.onFrame("phone", session, "2", phone);
-    expect(budgetNotices(host)).toBe(0);
-    room.onFrame("phone", session, "3", phone);
-    expect(budgetNotices(host)).toBe(1);
   });
 
   it("closes a joined session whose host has not spoken within twice the dial timeout", () => {

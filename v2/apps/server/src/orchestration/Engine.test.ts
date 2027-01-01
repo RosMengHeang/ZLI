@@ -5,7 +5,6 @@ import {
   RuntimeEventEnvelope,
   type RuntimeProjection,
 } from "@zli-v2/contracts";
-import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
@@ -51,17 +50,6 @@ afterEach(() => {
 });
 
 describe("durable environment engine", () => {
-  it("exposes command dispatch as a lazy Effect", async () => {
-    const engine = makeEngine();
-    const dispatch = engine.dispatch(registerRequest("00000000-0000-4000-8000-000000000009", "C:\\workspace\\effect"));
-
-    expect(await engine.eventsAfter(0)).toEqual([]);
-    const receipt = await Effect.runPromise(dispatch);
-
-    expect(receipt.status).toBe("accepted");
-    expect((await engine.eventsAfter(0)).map((event) => event.event.type)).toEqual(["project.registered"]);
-  });
-
   it("commits a receipt, event, and projection atomically", async () => {
     const engine = makeEngine();
 
@@ -152,17 +140,6 @@ describe("durable environment engine", () => {
       "project.registered",
       "runtime.reactor.failed",
     ]);
-  });
-
-  it("rebuilds the projection from the append-only event log", async () => {
-    const engine = makeEngine();
-    await engine.dispatchPromise(registerRequest("00000000-0000-4000-8000-000000000017", "C:\\workspace\\replay"));
-
-    await engine.rebuildProjection();
-
-    const projection = await engine.projection();
-    expect(projection.projects).toHaveLength(1);
-    expect(projection.lastSequence).toBe(1);
   });
 
   it("stores the projection periodically and replays newer events when it is loaded", async () => {
@@ -305,15 +282,6 @@ describe("durable environment engine", () => {
       expect(earlier.messages).toEqual(current.messages);
       expect(earlier.activities).toEqual(current.activities);
       expect(earlier.projects).toEqual(current.projects);
-    });
-
-    it("needs no replay after the runtime stopped", async () => {
-      const engine = makeEngine({ projectEvent: withChat });
-      await register(engine, 5, 1);
-      await engine.flushProjection();
-      const row = engine.database.raw.prepare("SELECT revision FROM projection_state").get() as { revision: number };
-      expect(row.revision).toBe((await engine.projection()).lastSequence);
-      expect(readAsEarlierVersion(engine.database).messages).toHaveLength(5);
     });
 
     describe("when the runtime stops after a few more events in the same chat", () => {

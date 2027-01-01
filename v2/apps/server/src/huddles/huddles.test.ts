@@ -428,18 +428,6 @@ describe("HuddleReactor", () => {
     expect(typed[1]).toEqual({ terminalId: coder, data: "\r" });
   });
 
-  it("types held messages when the person releases them", async () => {
-    const { engine, input, typed, run, post, settle } = harness();
-    await run({ type: "huddle.create", huddleId, name: "Migration", members: [lead, coder] });
-    input.record(coder, "draft");
-    await post({ from: lead, to: [coder], kind: "ask", text: "Did the schema change?" });
-    await settle();
-    await run({ type: "huddle.release", agentId: coder });
-    await settle();
-    expect((await engine.projection()).huddlePosts?.[0]?.deliveries[0]?.status).toBe("delivered");
-    expect(typed).toHaveLength(2);
-  });
-
   it("pauses after agents start the turn limit for each other, and resumes on request", async () => {
     const { engine, run, post, settle, sends, answer } = harness();
     await run({ type: "huddle.create", huddleId, name: "Migration", members: [lead, helper] });

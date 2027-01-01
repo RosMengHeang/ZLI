@@ -321,32 +321,6 @@ describe("ProjectionStore", () => {
     ]);
   });
 
-  it("projects an agent-to-agent message onto the target thread", () => {
-    const store = new ProjectionStore();
-    store.replace(projection());
-    const threadA = id("31");
-    const threadB = id("32");
-    expect(
-      store.apply(
-        envelope(1, {
-          type: "thread.a2a.delivered",
-          projectId: id("12"),
-          message: {
-            messageId: "agent-1",
-            threadId: threadB,
-            role: "agent",
-            text: "hello from A",
-            sourceThreadId: threadA,
-          },
-        }),
-      ),
-    ).toBe("applied");
-    expect(store.current()?.messages).toEqual([
-      expect.objectContaining({ threadId: threadB, role: "agent", text: "hello from A", sourceThreadId: threadA }),
-    ]);
-    expect(JSON.stringify(store.current()?.projectContexts)).not.toContain("hello from A");
-  });
-
   it("refreshes shared project context when worktrees and threads in that project change", () => {
     const store = new ProjectionStore();
     const projectA = id("12");

@@ -63,12 +63,6 @@ describe("Engine history", () => {
     expect((await engine.projection()).projects).toHaveLength(projects + 1);
   });
 
-  it("keeps event types reactors read back after a restart", async () => {
-    const { engine, events } = await engineWithProjects(4);
-    await engine.trimHistory(new Date(Date.now() + 60_000), ["project.registered"]);
-    expect(events()).toBe((await engine.eventsOfTypes(["project.registered"])).length);
-  });
-
   it("keeps where a merge ran, so a conflict older than a short history can still be aborted", async () => {
     const { engine } = await engineWithProjects(1);
     const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000b02");

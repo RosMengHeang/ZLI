@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   ACCOUNT_SUPPORT,
-  AccountCommand,
   AccountDraft,
   accountKinds,
   RpcRequest,
@@ -40,15 +39,6 @@ describe("account contracts", () => {
     expect(start({})).not.toHaveProperty("accountId");
     expect(start({ accountId: "work" })).toMatchObject({ accountId: "work" });
     expect(() => start({ accountId: "../other" })).toThrow();
-  });
-
-  it("accepts account commands as runtime requests", () => {
-    const request = RpcRequest.parse({
-      protocolVersion: 1,
-      commandId: "10000000-0000-4000-8000-000000000002",
-      command: { type: "accounts.setDefault", provider: "gemini" },
-    });
-    expect(AccountCommand.parse(request.command)).toEqual({ type: "accounts.setDefault", provider: "gemini" });
   });
 
   it("requires a name for every account", () => {

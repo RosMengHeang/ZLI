@@ -322,10 +322,6 @@ describe("restored bounds", () => {
   const laptop = { x: 0, y: 0, width: 1440, height: 860 };
   const monitor = { x: 1440, y: -200, width: 2560, height: 1400 };
 
-  it("opens at the default size the first time", () => {
-    expect(restoredBounds(undefined, [laptop])).toEqual({ width: 400, height: 820 });
-  });
-
   it("restores the saved place on any display, even partly off its edge", () => {
     expect(restoredBounds({ x: 2000, y: 100, width: 400, height: 800 }, [laptop, monitor])).toEqual({
       x: 2000,

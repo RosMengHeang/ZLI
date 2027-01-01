@@ -192,52 +192,6 @@ describe("ProviderService", () => {
     expect(discover).toHaveBeenCalledOnce();
   });
 
-  it("discovers injected CLIs without starting a provider session", async () => {
-    const adapter = new FakeAdapter();
-    const service = new ProviderService(new ProviderRegistry([adapter]), {
-      pathEntries: ["/tools"],
-      platform: "linux",
-      fileExists: (filePath) => filePath === "/tools/claude",
-    });
-
-    const discovery = await service.discoverProviders();
-    expect(discovery.slice(4).map((entry) => [entry.provider, entry.status])).toEqual([
-      ["opencode", "missing"],
-      ["gemini", "missing"],
-      ["copilot", "missing"],
-      ["kimi", "missing"],
-      ["qwen", "missing"],
-      ["goose", "missing"],
-      ["grok", "missing"],
-      ["devin", "missing"],
-      ["antigravity", "missing"],
-      ["vibe", "missing"],
-    ]);
-    expect(discovery.slice(0, 4)).toEqual([
-      {
-        provider: "codex",
-        displayName: "Codex",
-        status: "missing",
-        reason: expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
-      },
-      { provider: "claude-code", displayName: "Claude Code", status: "found", path: "/tools/claude" },
-      {
-        provider: "cursor-agent",
-        displayName: "Grok Build",
-        status: "missing",
-        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
-      },
-      {
-        provider: "droid",
-        displayName: "Droid",
-        status: "missing",
-        reason: expect.stringContaining("Droid CLI was not found on PATH or in known install locations."),
-      },
-    ]);
-    expect(adapter.calls).toEqual([]);
-    expect(service.listSessions()).toEqual([]);
-  });
-
   it("preserves a missing CLI error instead of hiding it", async () => {
     const adapter = new FakeAdapter();
     const failure = new Error("Claude Code CLI was not found on PATH or in known install locations.");

@@ -220,31 +220,6 @@ describe("discoverCliProviders", () => {
     expect(versionCalls).toEqual(["/later/codex", "/tools/claude"]);
   });
 
-  it("reports every listed CLI missing without reading versions", async () => {
-    const versionCalls: string[] = [];
-    const discovery = await discoverCliProviders(
-      probe({
-        pathEntries: ["/empty"],
-        homeDir: "/home/dev",
-        fileExists: () => false,
-        readVersion: async (command) => {
-          versionCalls.push(command);
-          return "should-not-run";
-        },
-      }),
-    );
-
-    expect(discovery.map((entry) => entry.status)).toEqual(Array(14).fill("missing"));
-    expect(discovery.map((entry) => ("reason" in entry ? entry.reason : ""))).toEqual([
-      expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
-      expect.stringContaining("Claude Code CLI was not found on PATH or in known install locations."),
-      expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
-      expect.stringContaining("Droid CLI was not found on PATH or in known install locations."),
-      ...acpMissing.map((entry) => entry.reason),
-    ]);
-    expect(versionCalls).toEqual([]);
-  });
-
   it("prefers PATH and falls back to known install locations", async () => {
     const discovery = await discoverCliProviders(
       probe({

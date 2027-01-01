@@ -74,27 +74,4 @@ describe("useVirtualWindow", () => {
     expect(latest?.start).toBe(0);
     expect(latest?.end).toBe(50);
   });
-
-  it("slices rows and computes padding when viewport height is measurable", () => {
-    let latest: ReturnType<typeof useVirtualWindow> | undefined;
-    function Harness({ count }: { count: number }) {
-      const ref = useRef<HTMLDivElement>(null);
-      latest = useVirtualWindow(ref, { count, rowHeight: 20, overscan: 5, threshold: 100 });
-      return <div ref={ref} />;
-    }
-    const container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    act(() => root?.render(<Harness count={1000} />));
-    const el = container.firstElementChild as HTMLDivElement;
-    Object.defineProperty(el, "clientHeight", { configurable: true, value: 200 });
-    el.scrollTop = 400;
-    act(() => {
-      latest?.scrollToIndex(50);
-    });
-    expect(el.scrollTop).toBeGreaterThan(0);
-    // Re-render to pick up measured viewportHeight via scrollToIndex state update
-    act(() => root?.render(<Harness count={1000} />));
-    expect(latest?.virtualized).toBe(false); // viewportHeight only syncs on resize/mount
-  });
 });

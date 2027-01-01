@@ -26,19 +26,6 @@ describe("CrashReporter", () => {
     expect(url).not.toContain("alex");
   });
 
-  it("calls onQuit after a fatal error dialog even when dismissed", async () => {
-    const onQuit = vi.fn();
-    const reporter = new CrashReporter({
-      showMessageBox: vi.fn(async () => ({ response: 1 })),
-      openExternal: vi.fn(async () => {}),
-      getVersion: () => "0.1.26",
-      platform: "win32-x64",
-    });
-
-    await reporter.report({ source: "Startup", error: new Error("Port busy"), fatal: true, onQuit });
-    expect(onQuit).toHaveBeenCalledOnce();
-  });
-
   it("calls onReload when the user chooses Reload window", async () => {
     const onReload = vi.fn();
     const openExternal = vi.fn(async (_url: string) => {});

@@ -192,10 +192,9 @@ describe("TerminalActivityReactor", () => {
   });
 
   it("records only changes, so a steady agent adds no events", async () => {
-    const { engine, open, spin, activity } = await setup();
-    const pty = await open(agentId, true);
-    await spin(pty, 120);
-    await activity(agentId);
+    const { engine, open } = await setup();
+    await open(agentId, true);
+    await engine.dispatchPromise(command("terminal.activity", { terminalId: agentId, activity: "working" }));
     const before = (await engine.projection()).lastSequence;
     await engine.dispatchPromise(command("terminal.activity", { terminalId: agentId, activity: "working" }));
     expect((await engine.projection()).lastSequence).toBe(before);

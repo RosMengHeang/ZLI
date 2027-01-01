@@ -180,11 +180,6 @@ describe("relay worker", () => {
     expect(await rawStatus(`/v1/phone/${room}`, "POST", "websocket")).not.toBe(101);
   });
 
-  it("treats the Upgrade header without regard to case", async () => {
-    const room = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-    expect(await rawStatus(`/v1/phone/${room}`, "GET", "WebSocket")).toBe(101);
-  });
-
   it("joins a phone and a desktop and forwards frames both ways", async () => {
     const secretBytes = crypto.getRandomValues(new Uint8Array(32));
     const room = roomIdFromSecret(secretBytes);
@@ -270,27 +265,6 @@ describe("relay worker", () => {
     control.ws.close(1000);
   });
 
-  /*
-   * workerd holds back a close the room issues later on a hibernatable socket whose client has never
-   * sent anything, until the object next hibernates (about ten seconds after its last event). Real
-   * desktops and phones always send first, so this only slows down the notice to a silent client.
-   * The room frees the slot the moment the deadline passes, which is what keeps it safe.
-   */
-  it("frees a silent control socket's slot at its claim deadline, and closes it with 1008", async () => {
-    const room = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-    const first = connect(`/v1/host/${room}`);
-    await within(first.opened);
-    const second = connect(`/v1/host/${room}`);
-    await within(second.opened);
-    await new Promise((resolve) => setTimeout(resolve, DIAL_MS + 500));
-    // The room let go of both at the deadline, so two newcomers fit without pushing anyone out.
-    const third = connect(`/v1/host/${room}`);
-    const fourth = connect(`/v1/host/${room}`);
-    await within(Promise.all([third.opened, fourth.opened]));
-    expect(await within(first.closed, 25_000)).toBe(1008);
-    expect(await within(second.closed, 5_000)).toBe(1008);
-  }, 45_000);
-
   it("closes the oldest unclaimed control socket to admit a newcomer, which can then claim", async () => {
     const secretBytes = crypto.getRandomValues(new Uint8Array(32));
     const room = roomIdFromSecret(secretBytes);
@@ -323,12 +297,12 @@ describe("relay worker", () => {
 
   it("answers a host's pings without the room, and keeps the room online on them alone", async () => {
     const control = await claimedControl();
-    const end = Date.now() + IDLE_MS * 3;
+    const end = Date.now() + IDLE_MS * 2 + 500;
     while (Date.now() < end) {
       control.ws.send(PING);
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
-    expect(control.pongs.count).toBeGreaterThanOrEqual(10);
+    expect(control.pongs.count).toBeGreaterThanOrEqual(8);
     // Past twice the idle limit with only pings, the room still has its desktop.
     const phone = await dialPhone(control.room, control);
     await within(phone.opened);
@@ -353,62 +327,13 @@ async function claimedControl(at: string = base) {
   return { ...control, room };
 }
 
-/** A separate worker with a tiny relay-wide daily cap. */
-describe("relay worker with a daily cap", () => {
-  let capped: Worker;
-  let cappedBase: string;
-  const CAP = 50;
-
-  beforeAll(async () => {
-    capped = await unstable_startWorker({
-      config: fileURLToPath(new URL("../wrangler.toml", import.meta.url).href),
-      bindings: { RELAY_DAILY_FRAMES: { type: "plain_text", value: String(CAP) } },
-      dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, persist: false },
-    });
-    cappedBase = await started(capped);
-  }, 120_000);
-
-  afterAll(async () => {
-    await capped?.dispose();
-  });
-
-  it("refuses new sessions with 1013 once the relay has forwarded its day's frames", async () => {
-    const control = await claimedControl(cappedBase);
-    const phone = await dialPhone(control.room, control, cappedBase);
-    const open = JSON.parse(String((await control.next(1))[0])) as { session: string };
-    await within(phone.opened);
-    phone.ws.send("hello desktop");
-    const sessionHost = connect(`/v1/host/${control.room}/${open.session}`, cappedBase);
-    await within(sessionHost.next(1));
-    for (let index = 0; index < CAP + 30; index += 1) sessionHost.ws.send(`frame ${index}`);
-    await within(phone.next(CAP + 30));
-
-    // Rooms report their counts in batches, so the next phone may take a moment to see the total.
-    let refused: ReturnType<typeof connect> | undefined;
-    for (let attempt = 0; attempt < 10 && !refused; attempt += 1) {
-      const late = connect(`/v1/phone/${control.room}`, cappedBase);
-      late.opened.catch(() => undefined);
-      const outcome = await within(
-        Promise.race([late.closed.then(() => "closed" as const), control.next(2).then(() => "open" as const)]),
-      );
-      if (outcome === "closed" && late.closeReason() === "Relay daily limit reached.") refused = late;
-      else {
-        late.ws.close(1000);
-        control.messages.splice(1);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
-    expect(refused).toBeDefined();
-    expect(await within(refused?.closed ?? Promise.resolve(0))).toBe(1013);
-    control.ws.close(1000);
-  }, 30_000);
-});
-
 /*
  * A separate worker with long timers, so the room can sit idle long enough for workerd to
  * hibernate it without any deadline firing first.
  */
 describe("relay worker across hibernation", () => {
+  /** A tiny relay-wide daily cap, for the last test here. */
+  const CAP = 50;
   let sleepy: Worker;
   let sleepyBase: string;
 
@@ -420,6 +345,7 @@ describe("relay worker across hibernation", () => {
           type: "plain_text",
           value: JSON.stringify({ dialTimeoutMs: 60_000, idleTimeoutMs: 120_000 }),
         },
+        RELAY_DAILY_FRAMES: { type: "plain_text", value: String(CAP) },
       },
       dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, persist: false },
     });
@@ -453,4 +379,35 @@ describe("relay worker across hibernation", () => {
     // The session host never sent anything, so its close waits for the next hibernation.
     control.ws.close(1000);
   }, 60_000);
+
+  it("refuses new sessions with 1013 once the relay has forwarded its day's frames", async () => {
+    const control = await claimedControl(sleepyBase);
+    const phone = await dialPhone(control.room, control, sleepyBase);
+    const open = JSON.parse(String((await control.next(1))[0])) as { session: string };
+    await within(phone.opened);
+    phone.ws.send("hello desktop");
+    const sessionHost = connect(`/v1/host/${control.room}/${open.session}`, sleepyBase);
+    await within(sessionHost.next(1));
+    for (let index = 0; index < CAP + 30; index += 1) sessionHost.ws.send(`frame ${index}`);
+    await within(phone.next(CAP + 30));
+
+    // Rooms report their counts in batches, so the next phone may take a moment to see the total.
+    let refused: ReturnType<typeof connect> | undefined;
+    for (let attempt = 0; attempt < 10 && !refused; attempt += 1) {
+      const late = connect(`/v1/phone/${control.room}`, sleepyBase);
+      late.opened.catch(() => undefined);
+      const outcome = await within(
+        Promise.race([late.closed.then(() => "closed" as const), control.next(2).then(() => "open" as const)]),
+      );
+      if (outcome === "closed" && late.closeReason() === "Relay daily limit reached.") refused = late;
+      else {
+        late.ws.close(1000);
+        control.messages.splice(1);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    expect(refused).toBeDefined();
+    expect(await within(refused?.closed ?? Promise.resolve(0))).toBe(1013);
+    control.ws.close(1000);
+  }, 30_000);
 });

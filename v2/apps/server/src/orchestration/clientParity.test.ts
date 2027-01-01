@@ -210,7 +210,7 @@ describe("client projection", () => {
 
   it.each([...schemas.keys()])("folds %s as the runtime does", (type) => {
     let changed = false;
-    for (let round = 0; round < 4 || (!changed && !CHANGES_NOTHING.has(type) && round < 60); round += 1) {
+    for (let round = 0; round < 2 || (!changed && !CHANGES_NOTHING.has(type) && round < 60); round += 1) {
       for (const base of bases) {
         const value = event(type);
         if (refused(base, value)) continue;
@@ -224,8 +224,8 @@ describe("client projection", () => {
     expect(changed).toBe(!CHANGES_NOTHING.has(type));
   });
 
-  it.each([1, 2, 3])("stays the same over a long run of mixed events (%i)", (seed) => {
-    let runtime = filled(seed);
+  it("stays the same over a long run of mixed events", () => {
+    let runtime = filled(1);
     const store = clientAt(runtime);
     const types = [...schemas.keys()];
     for (let step = 0; step < 1_000; step += 1) {

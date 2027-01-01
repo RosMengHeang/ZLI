@@ -267,10 +267,9 @@ describe("RemoteLink", () => {
         return session;
       },
     });
-    const started = Date.now();
+    vi.useFakeTimers();
     link.start();
-    await until(() => link.getSnapshot().state.kind === "online", 4_000);
-    expect(Date.now() - started).toBeLessThan(3_000);
+    await vi.advanceTimersByTimeAsync(1_600);
     expect(link.getSnapshot().route).toBe("lan");
     expect(link.getSnapshot().state).toEqual({ kind: "online", host: "192.168.1.20" });
     link.pause();
@@ -942,7 +941,8 @@ describe("RemoteLink machines", () => {
     await until(() => link.getSnapshot().state.kind === "offline");
     expect(link.getMachines()).toEqual([machine]);
     current = fakeSession({});
-    await until(() => link.getSnapshot().state.kind === "online", 8_000);
+    link.retryNow();
+    await until(() => link.getSnapshot().state.kind === "online");
     expect(controls(current.desktop.sent)).toEqual([]);
     expect(link.getMachines()).toBeUndefined();
     link.pause();

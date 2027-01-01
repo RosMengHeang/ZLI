@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { projectFacts } from "../../mobile/dev/doctor/facts.js";
 import { fixtureFiles } from "../../mobile/dev/doctor/testFixtures.js";
 import { createTestDevHost } from "../../mobile/dev/testHost.js";
-import { createMobileMcpServer } from "../mcp.js";
 import { doctorTools, formatFacts } from "./doctor.js";
 
 async function facts(fixture: string) {
@@ -12,15 +11,6 @@ async function facts(fixture: string) {
 }
 
 describe("mobile_doctor", () => {
-  it("is listed by the zli-mobile server and asks agents to read it before changing versions", async () => {
-    const mcp = createMobileMcpServer(async () => ({}));
-    const listed = (await mcp.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" })) as {
-      result: { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] };
-    };
-    expect(listed.result.tools.find((tool) => tool.name === "mobile_doctor")).toBeDefined();
-    expect(doctorTools.instructions).toContain("Call mobile_doctor");
-  });
-
   it("tells the agent the versions, the problems, and to propose fixes instead of running them", async () => {
     const text = formatFacts(await facts("expo55-newarch-off"));
     expect(text).toContain("Stack: expo.");

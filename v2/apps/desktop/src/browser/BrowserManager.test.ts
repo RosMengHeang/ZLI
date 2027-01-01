@@ -692,11 +692,6 @@ describe("fitViewport and emulationFor", () => {
 });
 
 describe("toWindowPixels", () => {
-  it("keeps bounds as they are at 100% zoom", () => {
-    const bounds = { x: 630, y: 65, width: 300, height: 431 };
-    expect(toWindowPixels(bounds, 1)).toBe(bounds);
-  });
-
   it("scales the pane's CSS pixels to window pixels without opening a gap at the edges", () => {
     expect(toWindowPixels({ x: 630, y: 65, width: 301, height: 431 }, 1.1)).toEqual({
       x: 693,

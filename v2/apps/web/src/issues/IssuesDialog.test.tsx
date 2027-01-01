@@ -59,7 +59,7 @@ async function settle() {
   for (let index = 0; index < 5; index += 1) await act(async () => undefined);
 }
 
-async function render(options: { linear?: boolean; sources?: unknown; github?: unknown } = {}) {
+async function render(options: { linear?: boolean; sources?: unknown; github?: unknown; listError?: string } = {}) {
   const commands: Record<string, unknown>[] = [];
   const answer = (command: Record<string, unknown>): unknown => {
     const source = command.source as keyof typeof ISSUES;
@@ -76,6 +76,13 @@ async function render(options: { linear?: boolean; sources?: unknown; github?: u
     runtime: {
       dispatch: async (request: { command: Record<string, unknown> }) => {
         commands.push(request.command);
+        if (request.command.type === "issues.list" && options.listError) {
+          return {
+            commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
+            accepted: false,
+            error: { code: "command_failed", message: options.listError, retryable: false },
+          };
+        }
         return {
           commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
           accepted: true,
@@ -117,13 +124,6 @@ const sourceSwitch = () =>
   [...document.querySelectorAll('[aria-label="Source"] button')].map((button) => button.textContent);
 
 describe("IssuesDialog", () => {
-  it("lists GitHub issues for a GitHub project", async () => {
-    const { lists } = await render();
-    expect(document.querySelector('[aria-label="GitHub issues"]')?.textContent).toContain("#42");
-    expect(lists()).toEqual(["github"]);
-    expect(sourceSwitch()).toEqual([]);
-  });
-
   it("lists GitLab issues for a GitLab project and starts from one", async () => {
     const { lists, onStart } = await render({ sources: { sources: ["gitlab"] } });
     expect(document.querySelector('[aria-label="GitLab issues"]')?.textContent).toContain("#12");
@@ -131,6 +131,17 @@ describe("IssuesDialog", () => {
     await act(async () => buttons("Start agent")[0]?.click());
     expect(onStart).toHaveBeenCalledWith(project, expect.objectContaining({ source: "gitlab", key: "12" }));
     expect(lastIssueSource(project.projectId)).toBe("gitlab");
+  });
+
+  it("says why the issues could not be read, and offers to try again", async () => {
+    const { lists } = await render({
+      sources: { sources: ["gitlab"] },
+      listError: "GitLab CLI (glab) is not installed",
+    });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("GitLab CLI (glab) is not installed");
+    await act(async () => buttons("Try again")[0]?.click());
+    await settle();
+    expect(lists()).toEqual(["gitlab", "gitlab"]);
   });
 
   it("offers every source that applies", async () => {

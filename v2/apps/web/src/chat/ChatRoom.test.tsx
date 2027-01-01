@@ -196,15 +196,6 @@ describe("ChatView with more than one agent", () => {
     expect(sent.context).toContain("- Prefers small PRs.");
   });
 
-  it("does not offer Ask an agent in the + menu", async () => {
-    const { container } = await render(projectionWith(), { onBringIn: vi.fn(async () => ({ threadId: guestId })) });
-    await act(async () => button(container, "Add")?.click());
-    const ask = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
-      node.textContent?.includes("Ask an agent"),
-    );
-    expect(ask).toBeUndefined();
-  });
-
   it("offers one manual continuation with reports only after the last native task settles", async () => {
     const threadId = ThreadId.parse(hostId);
     const turnId = "native-turn";

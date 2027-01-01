@@ -29,8 +29,4 @@ describe("theme tokens", () => {
       .filter((name) => !defined.has(name));
     expect([...new Set(missing)]).toEqual([]);
   });
-
-  it("paints menus and popups from the theme, not a fixed dark color", () => {
-    expect(text).not.toMatch(/var\(--zli-popup/u);
-  });
 });

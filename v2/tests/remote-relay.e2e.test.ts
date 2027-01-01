@@ -861,17 +861,21 @@ describe("remote access through the relay", () => {
       // Asleep with the socket still open: the room still counts it as the host, but nothing comes back.
       relay.hostile.asleep = true;
       const started = Date.now();
-      expect(await raceRelay(desk, paired)).toBe("timeout");
-      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(await raceRelay(desk, paired, 300)).toBe("timeout");
+      // Under the relay's own 2 s dial timeout, so it was the phone that gave up.
+      expect(Date.now() - started).toBeLessThan(1_500);
       await until(() => relay.heldSessions(desk.route.room) === 0);
     });
 
     it("reports a network failure when the relay gives up on a desktop that never dials back", async () => {
-      const desk = await desktop();
+      await relay.close();
+      relay = await relayHarness({ dialTimeoutMs: 300 });
+      const desk = await startDesktop(relay);
+      desktops.push(desk);
       const paired = await pairedPhone(desk);
       relay.hostile.asleep = true;
-      // The phone waits past the relay's dial timeout (2 s here), so the relay's own close decides.
-      expect(await raceRelay(desk, paired, PHONE_TIMEOUT_MS)).toBe("network");
+      // The phone waits past the relay's dial timeout, so the relay's own close decides.
+      expect(await raceRelay(desk, paired, 5_000)).toBe("network");
       expect(relay.heldSessions(desk.route.room)).toBe(0);
     });
   });

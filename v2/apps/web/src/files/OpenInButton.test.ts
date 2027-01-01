@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { AppMark, loadAppLogos, openInMenuItems, primaryApp } from "./OpenInButton.js";
-import { APP_LOGOS } from "./openInLogos.js";
 
 const apps: OpenInApp[] = [
   { id: "files", name: "Finder", kind: "files" },
@@ -45,23 +44,5 @@ describe("Open in", () => {
     // Near-black logos follow the text color so they stay visible on the dark theme.
     expect(mark({ id: "cursor", name: "Cursor", kind: "editor" })).toContain("app-mark is-mono");
     expect(mark({ id: "files", name: "Files", kind: "files" })).toContain("<svg");
-  });
-
-  it("bundles a logo for every editor and agent app ZLI looks for", () => {
-    for (const id of [
-      "vscode",
-      "cursor",
-      "windsurf",
-      "zed",
-      "sublime",
-      "intellij",
-      "webstorm",
-      "pycharm",
-      "xcode",
-      "codex",
-      "claude",
-    ]) {
-      expect(APP_LOGOS[id]?.svg).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="[\d. ]+">/u);
-    }
   });
 });

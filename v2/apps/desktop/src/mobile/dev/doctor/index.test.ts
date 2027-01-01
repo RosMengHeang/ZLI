@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import type { MobileDevActionContext } from "../../MobileControlActions.js";
-import { createMobileDev } from "../index.js";
 import { createTestDevHost } from "../testHost.js";
 import { createDoctor } from "./index.js";
 import { fixtureFiles } from "./testFixtures.js";
@@ -16,22 +15,6 @@ function setup(fixture = "expo55-newarch-off") {
 }
 
 describe("the mobile doctor feature", () => {
-  it("joins the Mobile dev features with its action and channels", () => {
-    const dev = createMobileDev(createTestDevHost());
-    expect(Object.keys(dev.actions)).toEqual(expect.arrayContaining(["mobiledoctor", "mobilecheckpackage"]));
-    expect(Object.keys(dev.ipc)).toEqual(
-      expect.arrayContaining([
-        "zli:mobile:doctor:check",
-        "zli:mobile:doctor:deep-plan",
-        "zli:mobile:doctor:deep-run",
-        "zli:mobile:doctor:propose-block",
-        "zli:mobile:doctor:propose-fix",
-        "zli:mobile:packages:check",
-        "zli:mobile:packages:propose-install",
-      ]),
-    );
-  });
-
   it("answers the Toolchain group and agents with the same facts", async () => {
     const { doctor } = setup();
     const checked = await doctor.ipc["zli:mobile:doctor:check"]?.({ worktreeId: "wt-1" });

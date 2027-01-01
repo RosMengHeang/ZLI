@@ -1,6 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-
 import { expect, type Page, test } from "@playwright/test";
 
 import {
@@ -10,7 +7,6 @@ import {
   launchDesktop,
   openCreateWorktree,
   waitForWorktreeReady,
-  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 /** The Mobile panel's own tests run on the fake mobile service: one online Android emulator and scripted probes. */
@@ -35,7 +31,7 @@ test("the device window shows its device without loading the workspace bridge", 
   }
 });
 
-test("a proposed command runs in a terminal only after the person chooses Run", async () => {
+test("a proposed command runs in a terminal only after the person chooses Run, and Dismiss drops it", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
   test.setTimeout(120_000);
   const { root, repo } = await createGitFixture();
@@ -62,43 +58,19 @@ test("a proposed command runs in a terminal only after the person chooses Run", 
 
     await card.getByRole("button", { name: "Dismiss" }).click();
     await expect(card).toHaveCount(0);
-  } finally {
-    if (fixture) await closeDesktop(fixture);
-  }
-});
 
-test("a proposed file change is written only after the person chooses Write, and Dismiss drops it", async () => {
-  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
-  test.setTimeout(120_000);
-  const { root, repo } = await createGitFixture();
-  let fixture: DesktopFixture | undefined;
-  try {
-    fixture = await launchDesktop(repo, root, { env: FAKE_MOBILE });
-    const { page } = fixture;
-    const worktreeId = await openWorktree(page, "notes");
-    const mobile = await openMobilePanel(page);
-    const agentsFile = join(await worktreeFolderOf(page, "notes"), "AGENTS.md");
-
+    // Dismissing a command that never ran starts no terminal.
+    const before = await terminals(page);
     await mobileTest(page, "propose", {
       worktreeId,
       title: "Install expo-camera",
       program: "npx",
       args: ["expo", "install", "expo-camera"],
     });
-    const command = mobile.getByRole("article", { name: "Install expo-camera" });
-    await command.getByRole("button", { name: "Dismiss" }).click();
-    await expect(command).toHaveCount(0);
-    expect(await terminals(page)).toEqual([]);
-
-    await mobileTest(page, "propose-file", { worktreeId, content: "Run Metro on port 8082." });
-    const block = mobile.getByRole("article").filter({ hasText: "Adds these lines to AGENTS.md:" });
-    await expect(block).toContainText("Run Metro on port 8082.");
-    await expect(readFile(agentsFile, "utf8")).rejects.toThrow();
-
-    await block.getByRole("button", { name: "Write to AGENTS.md" }).click();
-    await expect(mobile.getByText("Updated AGENTS.md.")).toBeVisible();
-    await expect(block).toHaveCount(0);
-    await expect.poll(() => readFile(agentsFile, "utf8")).toContain("Run Metro on port 8082.");
+    const unrun = mobile.getByRole("article", { name: "Install expo-camera" });
+    await unrun.getByRole("button", { name: "Dismiss" }).click();
+    await expect(unrun).toHaveCount(0);
+    expect(await terminals(page)).toEqual(before);
   } finally {
     if (fixture) await closeDesktop(fixture);
   }

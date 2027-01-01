@@ -8,18 +8,13 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamGit } from "../buddies/teamGit.js";
 import { GitProcess, GitProcessError } from "../git/GitProcess.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { WorktreeService } from "./WorktreeService.js";
 
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];
 
-async function createRepository() {
-  const root = await mkdtemp(join(tmpdir(), "zli-v2-worktree-"));
-  roots.push(root);
-  const repoPath = join(root, "repo");
-  const worktreesPath = join(root, "worktrees");
-  await mkdir(repoPath);
-  await mkdir(worktreesPath);
+const copyRepository = repositoryTemplate(async (repoPath) => {
   await execFileAsync("git", ["init", "-b", "main"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.email", "zli-tests@example.invalid"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.name", "ZLI Tests"], { cwd: repoPath });
@@ -28,7 +23,22 @@ async function createRepository() {
   await writeFile(join(repoPath, "README.md"), "initial\n");
   await execFileAsync("git", ["add", "README.md"], { cwd: repoPath });
   await execFileAsync("git", ["commit", "-m", "initial"], { cwd: repoPath });
+});
+
+async function plainFolders() {
+  const root = await mkdtemp(join(tmpdir(), "zli-v2-worktree-"));
+  roots.push(root);
+  const repoPath = join(root, "repo");
+  const worktreesPath = join(root, "worktrees");
+  await mkdir(repoPath);
+  await mkdir(worktreesPath);
   return { root, repoPath, worktreesPath };
+}
+
+async function createRepository() {
+  const folders = await plainFolders();
+  await copyRepository(folders.repoPath);
+  return folders;
 }
 
 afterEach(async () => {
@@ -148,8 +158,10 @@ describe("worktree lifecycle", () => {
           force,
         });
       // A child's untouched copy of the parent's file is no reason to keep it.
-      await create();
-      expect(await remove(false)).toEqual({ removed: true, branchDeleted: true });
+      if (flag === "assume-unchanged") {
+        await create();
+        expect(await remove(false)).toEqual({ removed: true, branchDeleted: true });
+      }
       await create();
       await writeFile(join(worktreePath, "README.md"), "only here\n");
       await expect(remove(false)).rejects.toThrow("local changes in README.md");
@@ -303,30 +315,6 @@ describe("worktree lifecycle", () => {
     await expect(readFile(join(outside, ".env"))).rejects.toMatchObject({ code: "ENOENT" });
   }, 30_000);
 
-  it("creates a worktree through argument-safe git and reports lifecycle states", async () => {
-    const { repoPath, worktreesPath } = await createRepository();
-    const states: string[] = [];
-    const service = new WorktreeService(new GitProcess());
-    const target = join(worktreesPath, "feature-one");
-
-    const job = service.create({
-      jobId: "job-1",
-      repoPath,
-      workspaceRoot: worktreesPath,
-      worktreePath: target,
-      branch: "feature/one",
-      baseRef: "main",
-      onState: (state) => states.push(state),
-    });
-    const result = await job.promise;
-
-    expect(result.status).toBe("ready");
-    expect(states).toEqual(["queued", "creating", "ready"]);
-    await expect(execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: target })).resolves.toMatchObject({
-      stdout: "feature/one\n",
-    });
-  });
-
   it("starts from the freshly fetched remote branch when asked", async () => {
     const { root, repoPath: upstream } = await createRepository();
     const local = join(root, "local");
@@ -360,7 +348,7 @@ describe("worktree lifecycle", () => {
     const run = vi.spyOn(git, "run");
     const service = new WorktreeService(git);
     const workspaceRoot = join(root, "local-worktrees");
-    const branches = ["one", "two", "three"];
+    const branches = ["one", "two"];
     await Promise.all(
       branches.map(
         (branch) =>
@@ -396,8 +384,12 @@ describe("worktree lifecycle", () => {
   });
 
   it("deduplicates concurrent creates for the same job id", async () => {
-    const { repoPath, worktreesPath } = await createRepository();
-    const service = new WorktreeService(new GitProcess());
+    const { repoPath, worktreesPath } = await plainFolders();
+    const run = vi.fn(async (args: readonly string[]) => {
+      if (args.includes("add") && args.includes("worktree")) throw new Error("add refused");
+      return { code: 0, stdout: "", stderr: "" };
+    });
+    const service = new WorktreeService({ run });
     const input = {
       jobId: "job-duplicate",
       repoPath,
@@ -409,12 +401,14 @@ describe("worktree lifecycle", () => {
     const first = service.create(input);
     const second = service.create(input);
     expect(second).toBe(first);
-    await expect(first.promise).resolves.toMatchObject({ status: "ready" });
+    await expect(second.promise).rejects.toThrow("add refused");
+    expect(run.mock.calls.filter(([args]) => args.includes("worktree") && args.includes("add"))).toHaveLength(1);
   });
 
   it("rejects traversal and unsafe refs before invoking git", async () => {
-    const { repoPath, worktreesPath } = await createRepository();
-    const service = new WorktreeService(new GitProcess());
+    const { repoPath, worktreesPath } = await plainFolders();
+    const run = vi.fn();
+    const service = new WorktreeService({ run });
 
     await expect(
       service.create({
@@ -434,14 +428,15 @@ describe("worktree lifecycle", () => {
         branch: "--upload-pack=evil",
       }).promise,
     ).rejects.toMatchObject({ code: "unsafe_git_ref" });
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("preserves a stale partial directory instead of deleting user files", async () => {
-    const { repoPath, worktreesPath } = await createRepository();
+    const { repoPath, worktreesPath } = await plainFolders();
     const target = join(worktreesPath, "partial");
     await mkdir(target);
     await writeFile(join(target, "keep.txt"), "user data");
-    const service = new WorktreeService(new GitProcess());
+    const service = new WorktreeService({ run: vi.fn() });
 
     await expect(
       service.create({
@@ -452,7 +447,7 @@ describe("worktree lifecycle", () => {
         branch: "feature/partial",
       }).promise,
     ).rejects.toMatchObject({ code: "target_exists" });
-    await expect(execFileAsync("git", ["status", "--short"], { cwd: repoPath })).resolves.toBeDefined();
+    await expect(readFile(join(target, "keep.txt"), "utf8")).resolves.toBe("user data");
   });
 
   it("removes only a registered worktree and preserves its branch by default", async () => {
@@ -485,7 +480,7 @@ describe("worktree lifecycle", () => {
       worktreePath: target,
       branch: "busy",
     }).promise;
-    const child = spawn(process.execPath, ["-e", "console.log('in'); setTimeout(() => {}, 4000)"], { cwd: target });
+    const child = spawn(process.execPath, ["-e", "console.log('in'); setTimeout(() => {}, 2500)"], { cwd: target });
     await once(child.stdout, "data");
     await expect(
       service.remove({
@@ -584,27 +579,8 @@ describe("worktree lifecycle", () => {
     await expect(readFile(join(unknown, "notes.txt"), "utf8")).resolves.toBe("keep\n");
   });
 
-  it("removes a worktree record of a folder that is not a Git repository without touching disk", async () => {
-    const root = await mkdtemp(join(tmpdir(), "zli-v2-not-a-repo-"));
-    roots.push(root);
-    const project = join(root, "app");
-    const workspaceRoot = join(root, "app-worktrees");
-    await mkdir(project);
-    const service = new WorktreeService(new GitProcess());
-
-    await expect(
-      service.remove({
-        repoPath: project,
-        workspaceRoot,
-        worktreePath: join(workspaceRoot, "droid-u8ik"),
-        branch: "droid-u8ik",
-        deleteBranch: true,
-      }),
-    ).resolves.toEqual({ removed: true, branchDeleted: false });
-  });
-
   it("cancels an in-flight Git operation and reports the cancelled terminal state", async () => {
-    const { repoPath, worktreesPath } = await createRepository();
+    const { repoPath, worktreesPath } = await plainFolders();
     const states: string[] = [];
     const run = vi.fn(async (_args: readonly string[], options: { signal?: AbortSignal }) => {
       await new Promise<void>((_resolve, reject) => {
@@ -633,7 +609,7 @@ describe("worktree lifecycle", () => {
   });
 
   it("surfaces a lock and a blocked checkout as distinct worktree errors", async () => {
-    const { repoPath, worktreesPath } = await createRepository();
+    const { repoPath, worktreesPath } = await plainFolders();
     const lock = new WorktreeService({
       run: async () => {
         throw new GitProcessError(

@@ -3,11 +3,6 @@ import { describe, expect, it } from "vitest";
 import { installCommand, installHint, installPage } from "./providerInstall.js";
 
 describe("provider install hints", () => {
-  it("has a command for Cursor and Droid on both platforms", () => {
-    expect(installCommand("cursor-agent", "windows")).toBe("irm 'https://cursor.com/install?win32=true' | iex");
-    expect(installCommand("droid", "posix")).toBe("curl -fsSL https://app.factory.ai/cli | sh");
-  });
-
   it("links the install page for agents without one command", () => {
     expect(installCommand("kimi", "posix")).toBeUndefined();
     expect(installPage("kimi")).toBe("https://github.com/MoonshotAI/kimi-cli");

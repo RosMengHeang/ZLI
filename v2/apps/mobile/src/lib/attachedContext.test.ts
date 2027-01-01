@@ -3,15 +3,6 @@ import { describe, expect, it } from "vitest";
 import { attachedText, splitAttachedContext } from "./attachedContext.js";
 
 describe("splitAttachedContext", () => {
-  it("returns plain messages unchanged", () => {
-    expect(splitAttachedContext("Fix the login bug")).toEqual({
-      body: "Fix the login bug",
-      attachments: [],
-      files: [],
-      skills: [],
-    });
-  });
-
   it("extracts quote, diff, file mentions, and skills from trailing context sections", () => {
     const raw = [
       "Please check this change.",

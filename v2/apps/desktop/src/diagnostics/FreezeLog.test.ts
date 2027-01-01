@@ -62,9 +62,10 @@ describe("FreezeLog", () => {
     log = new FreezeLog({ path, version: "1.0.0", tickMs: TICK, targets: () => [] });
     log.start();
     await new Promise((resolve) => setTimeout(resolve, 500));
-    const end = Date.now() + 500;
+    const end = Date.now() + 2_000;
     let during: string[] = [];
-    while (Date.now() < end) during = readFreezes(path).map((entry) => `${entry.what} ${entry.event}`);
+    while (Date.now() < end && !during.includes("main process froze"))
+      during = readFreezes(path).map((entry) => `${entry.what} ${entry.event}`);
     expect(during).toContain("main process froze");
   });
 

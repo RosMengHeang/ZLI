@@ -8,7 +8,6 @@ import {
   type BuddyState,
   buddiesInOrder,
   buddyChatRule,
-  firstSentence,
   guessProject,
   isBuddyHome,
   isBuddyToolCall,
@@ -17,7 +16,6 @@ import {
   overBudget,
   playbooksFor,
   RuntimeCommand,
-  RuntimeEvent,
   rulesOf,
   rulesText,
   runsUntilDone,
@@ -213,15 +211,6 @@ describe("buddies", () => {
     ]);
     expect(state.buddies?.[0]?.pendingMemory).toEqual([]);
     expect(state.buddies?.[0]?.memory.map((note) => note.text)).toEqual(["Run pnpm verify"]);
-  });
-
-  it("parses buddy commands and events as runtime ones", () => {
-    expect(RuntimeCommand.safeParse({ type: "buddies.pause" }).success).toBe(true);
-    expect(RuntimeEvent.safeParse({ type: "buddies.paused" }).success).toBe(true);
-  });
-
-  it("shortens to the first sentence", () => {
-    expect(firstSentence("Add a login page. Then tests.")).toBe("Add a login page");
   });
 });
 

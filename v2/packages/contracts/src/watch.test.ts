@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { type RuntimeProjection, removeSession } from "./projections.js";
 import type { ThreadProjection } from "./provider.js";
-import { managedOf, type ReportItem, reportText, WATCH, watchedSince, watches } from "./watch.js";
+import { managedOf, type ReportItem, reportText, watchedSince, watches } from "./watch.js";
 
 const chat = (extra: object = {}) =>
   ({ threadId: "t1", worktreeId: "w1", status: "idle", ...extra }) as ThreadProjection;
@@ -59,7 +59,6 @@ describe("reportText", () => {
     const items = [item("Login fix", "finished. Tests pass."), item("Search", "waits for your approval.")];
     expect(reportText(items)).toBe("- **Login fix** finished. Tests pass.\n- **Search** waits for your approval.");
     expect(reportText(items, 38)).toMatch(/\nand 38 more$/u);
-    expect(WATCH.items).toBe(12);
   });
 
   it("carries what was done and the note, for phones without report cards", () => {

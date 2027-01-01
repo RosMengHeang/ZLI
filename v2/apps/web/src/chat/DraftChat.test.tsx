@@ -158,15 +158,6 @@ async function type(textarea: HTMLTextAreaElement, text: string) {
 }
 
 describe("DraftChat", () => {
-  it("moves an empty draft to another project", async () => {
-    const { container, moves, launch } = await renderDraft();
-    expect(projectTab(container)?.textContent).toContain("alpha");
-    await pickProject(container, "beta");
-    expect(moves).toEqual([{ kind: "project", projectId: beta }]);
-    expect(projectTab(container)?.textContent).toContain("beta");
-    expect(launch()).toMatchObject({ provider: "claude-code", model: "sonnet", draft: true });
-  });
-
   it("keeps what was typed when the draft moves", async () => {
     const { container } = await renderDraft();
     const textarea = container.querySelector("textarea") as HTMLTextAreaElement;

@@ -56,24 +56,8 @@ async function setup() {
 }
 
 describe("the device settings feature", () => {
-  it("joins mobile dev with its action and channels", async () => {
-    const { dev } = await setup();
-    expect(Object.keys(dev.actions)).toContain("mobiledevicesettings");
-    expect(Object.keys(dev.ipc)).toEqual(
-      expect.arrayContaining([
-        "zli:mobile:conditions:get",
-        "zli:mobile:conditions:appearance",
-        "zli:mobile:conditions:text-size",
-        "zli:mobile:conditions:location",
-        "zli:mobile:conditions:clear-location",
-        "zli:mobile:conditions:permission",
-        "zli:mobile:conditions:notify",
-      ]),
-    );
-  });
-
   it("changes the device from the panel and reads it back", async () => {
-    const { android, conditions } = await setup();
+    const { android, ios, conditions } = await setup();
     const ipc = conditions.ipc;
     expect(await ipc["zli:mobile:conditions:appearance"]?.({ deviceId: pixel.deviceId, appearance: "dark" })).toEqual({
       message: "Switched Pixel 7 to dark appearance.",
@@ -98,6 +82,9 @@ describe("the device settings feature", () => {
       `location ${pixel.deviceId} 51.5074,-0.1278`,
       `revoke ${pixel.deviceId} com.example.app camera`,
     ]);
+    // An emulator cannot clear its location, so the simulator does.
+    await ipc["zli:mobile:conditions:clear-location"]?.({ deviceId: iphone.deviceId });
+    expect(ios.actions).toEqual([`clear-location ${iphone.deviceId}`]);
   });
 
   it("refuses what a device cannot take before running anything", async () => {

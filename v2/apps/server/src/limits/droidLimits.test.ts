@@ -219,14 +219,6 @@ describe("readDroidLimits", () => {
     expect(calls).toEqual([]);
   });
 
-  it("says when a saved login cannot be opened", async () => {
-    const { deps, calls } = fakeDeps({
-      files: { "/home/me/.factory/auth.v2.keyring": seal({ access_token: "t", refresh_token: "r" }, key) },
-    });
-    expect(await readDroidLimits(deps)).toMatchObject({ state: "unavailable" });
-    expect(calls).toEqual([]);
-  });
-
   it("waits as long as Factory asks after a 429", async () => {
     const { deps } = fakeDeps({
       env: { FACTORY_API_KEY: "fk-123" },

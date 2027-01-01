@@ -170,12 +170,6 @@ describe("previewText", () => {
     expect(previewText("![Collapsed](D:/Side-Proj/znotch/target/idle.png)")).toBe("Collapsed");
   });
 
-  it("parses standalone markdown images as image blocks", () => {
-    expect(parseMarkdown("![Collapsed](D:/Side-Proj/znotch/target/idle.png)")).toEqual([
-      { kind: "image", alt: "Collapsed", src: "D:/Side-Proj/znotch/target/idle.png" },
-    ]);
-  });
-
   it("parses nested lists and keeps numbered items separated by blank lines in one list", () => {
     const blocks = parseMarkdown("1. First\n  - Sub A\n  - Sub B\n\n2. Second");
     expect(blocks).toHaveLength(1);

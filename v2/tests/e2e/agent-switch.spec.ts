@@ -21,28 +21,21 @@ test("a started chat switches to another account from the model picker without a
     const page = fixture.page;
     await expect(page.locator(".project-label")).toContainText("repo");
 
-    // A second Codex login gives the picker another agent row to switch to.
-    await page.getByRole("button", { name: "Settings" }).click();
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("tab", { name: "Providers" }).click();
-    await settings
-      .getByRole("tablist", { name: "Agents" })
-      .getByRole("tab", { name: /^Codex/u })
-      .click();
-    const codex = settings.getByRole("region", { name: "Codex accounts" });
-    await codex.getByRole("button", { name: "Add Codex account" }).click();
-    const form = settings.getByRole("form", { name: "New Codex account" });
-    await form.getByLabel("Name").fill("Work key");
-    await expect(async () => {
-      const kind = form.getByRole("button", { name: /^Kind:/u });
-      if ((await kind.getAttribute("aria-expanded")) !== "true") await kind.click();
-      await page.getByRole("option", { name: "API key", exact: true }).click({ timeout: 1_000 });
-    }).toPass({ timeout: 15_000 });
-    await form.getByRole("textbox", { name: "API key" }).fill("sk-e2e-switch-key-1234");
-    await form.getByRole("button", { name: "Add account" }).click();
-    await expect(codex).toContainText("Work key");
-    await page.keyboard.press("Escape");
-    await expect(settings).toHaveCount(0);
+    // A second Codex login gives the picker another agent row to switch to. Adding one through Settings is
+    // covered by accounts.spec.ts, so this saves it directly and reloads the window to read it.
+    const saved = await page.evaluate(() =>
+      window.zli?.runtime.dispatch({
+        protocolVersion: 1,
+        commandId: crypto.randomUUID(),
+        command: {
+          type: "accounts.save",
+          account: { provider: "codex", label: "Work key", kind: "api-key", apiKey: "sk-e2e-switch-key-1234" },
+        },
+      }),
+    );
+    expect(saved?.accepted).toBe(true);
+    await page.reload();
+    await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
     const newAgent = page.getByRole("dialog", { name: "New agent" });

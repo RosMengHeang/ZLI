@@ -30,7 +30,19 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
 
+// Stands in for gh, which would otherwise be asked about a fake token. It keeps one token in a file.
+const gh = `#!/bin/sh
+case "$1 $2" in
+"auth login") cat > "$HOME/gh-token" ;;
+"auth token") cat "$HOME/gh-token" 2>/dev/null ;;
+"auth logout") rm -f "$HOME/gh-token" ;;
+esac
+`;
+
 function run(script: string, env: Record<string, string> = {}) {
+  const stubs = join(home, "bin");
+  mkdirSync(stubs, { recursive: true });
+  writeFileSync(join(stubs, "gh"), gh, { mode: 0o755 });
   const posix = home.replaceAll("\\", "/");
   const bin = shell ? join(shell, "..") : "";
   const result = spawnSync(shell ?? "sh", ["-s"], {
@@ -38,7 +50,7 @@ function run(script: string, env: Record<string, string> = {}) {
     encoding: "utf8",
     env: {
       ...process.env,
-      PATH: process.platform === "win32" ? `${bin};${process.env.PATH ?? ""}` : process.env.PATH,
+      PATH: [stubs, ...(process.platform === "win32" ? [bin] : []), process.env.PATH ?? ""].join(delimiter),
       HOME: posix,
       GIT_CONFIG_GLOBAL: `${posix}/.gitconfig`,
       GIT_CONFIG_NOSYSTEM: "1",
@@ -154,26 +166,14 @@ describe.skipIf(!shell)("setup scripts in a real shell", { timeout: 60_000 }, ()
   });
 
   it("signs gh out only while it still holds ZLI's token", () => {
-    const bin = join(home, "bin");
-    mkdirSync(bin);
-    // Stands in for gh: it keeps one token in a file.
-    const gh = `#!/bin/sh
-case "$1 $2" in
-"auth login") cat > "$HOME/gh-token" ;;
-"auth token") cat "$HOME/gh-token" 2>/dev/null ;;
-"auth logout") rm -f "$HOME/gh-token" ;;
-esac
-`;
-    writeFileSync(join(bin, "gh"), gh, { mode: 0o755 });
-    const path = [bin, shell ? join(shell, "..") : "", process.env.PATH ?? ""].join(delimiter);
     const signIn = gitHubScript({ token: "github_pat_x", name: "Mona L", email: "m@example.com" });
-    run(signIn, { PATH: path });
+    run(signIn);
     expect(readFileSync(join(home, "gh-token"), "utf8").trim()).toBe("github_pat_x");
-    expect(run(gitHubSignOutScript(), { PATH: path }).ok).toBe(true);
+    expect(run(gitHubSignOutScript()).ok).toBe(true);
     expect(existsSync(join(home, "gh-token"))).toBe(false);
-    run(signIn, { PATH: path });
+    run(signIn);
     writeFileSync(join(home, "gh-token"), "someone-else\n");
-    expect(run(gitHubSignOutScript(), { PATH: path }).ok).toBe(true);
+    expect(run(gitHubSignOutScript()).ok).toBe(true);
     expect(readFileSync(join(home, "gh-token"), "utf8").trim()).toBe("someone-else");
   });
 

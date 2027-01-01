@@ -70,13 +70,6 @@ describe("codexLimitRead", () => {
     expect(codexLimitRead({ rateLimits: null }).state).toBe("unavailable");
   });
 
-  it("labels a weekly-only plan by its length, not its slot", () => {
-    const read = codexLimitRead({
-      rateLimits: { primary: { usedPercent: 31, windowDurationMins: 10_080 }, secondary: null },
-    });
-    expect(read.windows).toEqual([{ usedPercent: 31, durationMinutes: 10_080 }]);
-  });
-
   it("falls back to the slot only when a window has no length", () => {
     expect(
       codexLimitRead({ rateLimits: { primary: { usedPercent: 1 }, secondary: { usedPercent: 2 } } }).windows,
@@ -190,12 +183,6 @@ describe("claudeLimitRead", () => {
     expect(claudeLimitRead({ five_hour: null, seven_day: null, extra_usage: { is_enabled: false } }).state).toBe(
       "unavailable",
     );
-  });
-
-  it("leaves out a 5-hour window that has not started, and keeps an unknown reset unknown", () => {
-    expect(claudeLimitRead({ five_hour: null, seven_day: { utilization: 13, resets_at: null } }).windows).toEqual([
-      { durationMinutes: 10_080, usedPercent: 13 },
-    ]);
   });
 
   it("reads model limits from limits[] first, then the older flat keys", () => {

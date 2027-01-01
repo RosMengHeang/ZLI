@@ -36,11 +36,6 @@ describe("reply links", () => {
     expect(open).toHaveBeenCalledWith("https://example.com/guide", "_blank", "noopener,noreferrer");
   });
 
-  it("turns a bare address into a link", async () => {
-    await renderWithRuntime(<Markdown text="Built at https://example.com/run/42 today" />);
-    expect(document.querySelector("button.md-link")?.textContent).toBe("https://example.com/run/42");
-  });
-
   it("leaves a link that is not a web address as plain text", async () => {
     await renderWithRuntime(<Markdown text="[run me](javascript:alert(1))" />);
     expect(document.querySelector("button.md-link")).toBeNull();

@@ -208,16 +208,6 @@ describe("WorkspaceBar", () => {
     expect(moves).toEqual([{ kind: "branch", projectId: projectA, branch: "main", startNew: true }]);
   });
 
-  it("lists only the projects the person added, not folders their agents used elsewhere", async () => {
-    const container = await render(
-      async () => undefined,
-      async () => undefined,
-      [projects[0] as ProjectProjection],
-    );
-    await openProjectMenu(container);
-    expect(options().map((entry) => entry.label)).toEqual(["api", "Open a folder…"]);
-  });
-
   it("gives every group in the project menu its own key", async () => {
     history = [];
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);

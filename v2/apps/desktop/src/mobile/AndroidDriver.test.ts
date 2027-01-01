@@ -221,6 +221,7 @@ describe("Android driver", () => {
       graphicsCard?: () => Promise<boolean>;
       booted?: () => boolean;
       onSpawn?: (process: FakeProcess, count: number) => void;
+      bootTimeoutMs?: number;
     }) {
       const runner: FakeProcessRunner = new FakeProcessRunner(
         (_command, args) => {
@@ -245,7 +246,7 @@ describe("Android driver", () => {
           await new Promise((resolve) => setTimeout(resolve, 0));
         },
         now: () => now,
-        bootTimeoutMs: 60_000,
+        bootTimeoutMs: options.bootTimeoutMs ?? 60_000,
       });
       return { android, runner };
     }
@@ -320,7 +321,7 @@ describe("Android driver", () => {
     });
 
     it("points to the setting when a boot on the card never finishes", async () => {
-      const { android } = gpuDriver({ booted: () => false });
+      const { android } = gpuDriver({ booted: () => false, bootTimeoutMs: 2_000 });
       await expect(android.boot(off, {})).rejects.toThrow("turn off the graphics card in Settings > Mobile");
     });
   });

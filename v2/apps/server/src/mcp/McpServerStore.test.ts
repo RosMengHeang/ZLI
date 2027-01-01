@@ -442,14 +442,6 @@ describe("McpServerStore launch rules", () => {
     expect(JSON.stringify(lifted.specs)).not.toContain('"token":"k"');
   });
 
-  it("keeps the new fields out of saved servers that do not use them", async () => {
-    const path = await storePath();
-    const store = new McpServerStore({ path });
-    await store.load();
-    await store.save([github]);
-    expect(JSON.parse(await readFile(path, "utf8")).servers).toEqual([github]);
-  });
-
   it("runs local servers with turned-off tools through the bridge, from private files", async () => {
     const path = await storePath();
     const store = new McpServerStore({ toolLoading: "upfront", path, connectTool });

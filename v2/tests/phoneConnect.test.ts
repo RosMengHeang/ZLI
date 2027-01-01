@@ -21,6 +21,7 @@ import { type EnvironmentDescriptor, EnvironmentId, type RuntimeProjection } fro
 import {
   fromBase64Url,
   generateKeyPair,
+  hashSecret,
   openRemoteSession,
   webCryptoRandomBytes as random,
   remoteUrl,
@@ -178,8 +179,17 @@ async function desktop(tap: Tap = {}) {
 
   /** The phone app's own connection, with this chat on its screen, or none. */
   const phone = async (viewed = VIEWED) => {
-    const { keys, session, paired } = await pair();
-    session.transport.close();
+    // Stored as paired: the handshake of a pairing is not what these tests are about.
+    const keys = generateKeyPair(random);
+    const credential = random(32);
+    const paired = { deviceId: toBase64Url(random(16)), credential: toBase64Url(credential) };
+    await store.addDevice({
+      deviceId: paired.deviceId,
+      name: "Phone",
+      publicKey: toBase64Url(keys.publicKey),
+      credentialHash: toBase64Url(hashSecret(credential)),
+      pairedAt: LONG_AGO,
+    });
     let frames = 0;
     const link = new RemoteLink({
       pairing: {
@@ -281,6 +291,8 @@ describe("a phone connecting", () => {
     });
     const phone = await lean.phone();
     const whole = await (await desktop({ whole: true })).phone();
+    // It is sent nothing before its steps are read, and the two thoughts above are written on the way.
+    await until(() => phone.held() !== undefined, "the phone has its projection");
     await expectSame(phone, whole);
     expect(parts).toBe(1);
     expect(stepsOf(phone.held(), VIEWED).at(-1)?.text).toBe("One. Two. ");

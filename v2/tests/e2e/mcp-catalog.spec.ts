@@ -54,8 +54,18 @@ test("adds connectors from the gallery and MCP servers by remote URL", async () 
     await form.getByRole("button", { name: "Add server" }).click();
     await expect(form).toHaveCount(0);
     await expect(settings.getByRole("status")).toContainText("Added linear. It is listed in Installed.");
+    // A command server carrying a secret in its environment.
+    await settings.getByRole("button", { name: "Add server" }).click();
+    await form.getByLabel("Name").fill("repos");
+    await form.getByLabel("Command").fill("npx");
+    await form.getByLabel("Arguments").fill("-y\n@modelcontextprotocol/server-github");
+    await form.getByLabel("Environment").fill("GITHUB_TOKEN=test-token");
+    await form.getByRole("button", { name: "Add server" }).click();
+    await expect(form).toHaveCount(0);
+
     await settings.getByRole("button", { name: "Installed", exact: true }).click();
     await expect(settings.getByRole("tab", { name: "Installed" })).toHaveAttribute("aria-selected", "true");
+    await expect(settings).toContainText("ZLI gives these servers only to agents it starts.");
 
     const windows = process.platform === "win32";
     const rows = settings.locator(".mcp-row-command");
@@ -63,6 +73,7 @@ test("adds connectors from the gallery and MCP servers by remote URL", async () 
       `${windows ? "cmd /c " : ""}npx -y @modelcontextprotocol/server-memory`,
       "https://api.githubcopilot.com/mcp/ · Authorization: ••••",
       "https://mcp.linear.app/mcp",
+      "npx -y @modelcontextprotocol/server-github",
     ]);
     await expect(
       settings.locator(".mcp-row", { hasText: "mcp.linear.app" }).getByRole("button", { name: /Sign in/ }),
@@ -78,6 +89,7 @@ test("adds connectors from the gallery and MCP servers by remote URL", async () 
     if (process.platform === "win32") expect(sealed).toBe(true);
     const savedText = await readFile(join(root, "mcp-servers.json"), "utf8");
     if (sealed) expect(savedText).not.toContain("ghp_e2e_secret");
+    if (sealed) expect(savedText).not.toContain("test-token");
     const saved = JSON.parse(savedText);
     expect(saved.servers).toEqual([
       {
@@ -102,6 +114,13 @@ test("adds connectors from the gallery and MCP servers by remote URL", async () 
         url: "https://mcp.linear.app/mcp",
         headers: {},
         oauth: true,
+      },
+      {
+        name: "repos",
+        enabled: true,
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+        env: { GITHUB_TOKEN: sealed ? expect.stringMatching(/^sealed:v1:/u) : "test-token" },
       },
     ]);
 

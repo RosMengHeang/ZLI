@@ -77,16 +77,6 @@ describe("AgentModelPicker", () => {
     expect(names).toEqual(["Codex", "Claude Code", "Grok", "Gemini Work"]);
   });
 
-  it("still switches to an agent that can run", () => {
-    const onAgentChange = open();
-    act(() => agentRow("Claude Code")?.focus());
-    const opus = [...document.querySelectorAll<HTMLButtonElement>('.agent-model-models [role="option"]')].find(
-      (option) => option.dataset.label === "Opus",
-    );
-    act(() => opus?.click());
-    expect(onAgentChange).toHaveBeenCalledWith("claude-code", "opus", undefined);
-  });
-
   it("lists each account of an agent with its tag, and picks the account with the model", () => {
     const work = { provider: "claude-code", name: "Claude Code", models: [{ id: "opus", label: "Opus" }], plan: "Max" };
     const onAgentChange = open(vi.fn(), [

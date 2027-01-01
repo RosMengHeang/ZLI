@@ -615,7 +615,11 @@ describe("BuddyList", () => {
     const { commands } = await render(
       projection({
         buddies: [
-          { ...buddy("b2", "Builder", 0), rules: { alone: ["Run the tests"], ask: [], never: ["Push to main"] } },
+          {
+            ...buddy("b2", "Builder", 0),
+            instructions: "Read the diff before anything else.",
+            rules: { alone: ["Run the tests"], ask: [], never: ["Push to main"] },
+          },
         ],
       }),
       "b2",
@@ -631,6 +635,13 @@ describe("BuddyList", () => {
     ]);
     expect(document.querySelector(".bset input, .bset textarea")).toBeNull();
     expect(document.querySelector(".bset-row.is-link")?.textContent).toContain("1 on its own, 1 never");
+    expect(document.querySelector(".bset-here-text")?.textContent).toContain("Read the diff");
+    await act(async () => document.querySelector<HTMLButtonElement>(".bset-row.is-link")?.click());
+    const rules = document.querySelector('[role="dialog"][aria-label="Rules"]');
+    expect(rules?.querySelector(".rule-group")).not.toBeNull();
+    await act(async () =>
+      [...(rules?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Done")?.click(),
+    );
     // A budget is one pick.
     await act(async () => buttonNamed("Weekly budget: No limit").click());
     const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((entry) =>
@@ -738,12 +749,6 @@ describe("BuddyList", () => {
     });
     await act(async () => buttonNamed("Move down").click());
     expect(commands.at(-1)).toEqual({ type: "buddy.reorder", buddyIds: ["b1", "b3", "b2"] });
-  });
-
-  it("labels the apps button for what it opens", async () => {
-    await render(projection({ buddies: [buddy("b2", "Builder", 0)] }));
-    expect(document.querySelector(".buddy-list")?.textContent).toContain("Connected apps");
-    expect(document.querySelector(".buddy-list")?.textContent).not.toContain("Extensions");
   });
 
   it("removes a buddy from its right-click menu after asking", async () => {

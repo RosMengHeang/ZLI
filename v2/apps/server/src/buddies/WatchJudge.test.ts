@@ -120,7 +120,27 @@ async function setup({
     return judge.decide(state, primary, { key, text: "What is next?" }, new AbortController().signal);
   };
   const chats = async () => (await engine.projection()).threads.filter((thread) => thread.judging);
-  return { engine, ask, decide, chats };
+  /** Adds chats that count against a day's limit, like the one already there, without running them. */
+  const seed = async (count: number, judging: true | "manage") => {
+    const [first] = await chats();
+    const worktree = (await engine.projection()).worktrees.find((entry) => entry.worktreeId === first?.worktreeId);
+    for (let index = 0; index < count; index += 1) {
+      const started = await send(engine, {
+        type: "thread.start",
+        threadId: stableId(`seed ${index}`),
+        worktreeId: worktree?.worktreeId,
+        cwd: worktree?.path,
+        provider: "claude-code",
+        permissionMode: "read-only",
+        unattended: true,
+        buddyChat: "b1",
+        judging,
+        shareWorktree: true,
+      });
+      expect(started.status).toBe("accepted");
+    }
+  };
+  return { engine, ask, decide, chats, seed };
 }
 
 describe("WatchJudge", () => {
@@ -168,8 +188,10 @@ describe("WatchJudge", () => {
 
   it("starts 30 times a day at most, and clears away the chats of earlier days", async () => {
     let now = new Date();
-    const { ask, chats } = await setup({ now: () => now });
-    for (let index = 0; index < 30; index += 1) expect(await ask(`case ${index}`)).toMatchObject({ asks: [{}] });
+    const { ask, chats, seed } = await setup({ now: () => now });
+    expect(await ask("first")).toMatchObject({ asks: [{}] });
+    await seed(28, true);
+    expect(await ask("thirtieth")).toMatchObject({ asks: [{}] });
     expect(await ask("one more")).toBe("limit");
     expect(await chats()).toHaveLength(30);
     now = new Date(now.getTime() + 25 * 60 * 60_000);
@@ -178,10 +200,11 @@ describe("WatchJudge", () => {
   });
 
   it("gives back the words of a decision, with a limit of its own", async () => {
-    const { ask, decide, chats } = await setup({ reply: "[[next]]Go on.[[/next]]" });
+    const { ask, decide, chats, seed } = await setup({ reply: "[[next]]Go on.[[/next]]" });
     expect(await decide()).toBe("[[next]]Go on.[[/next]]");
     expect(await chats()).toMatchObject([{ judging: "manage", permissionMode: "read-only", unattended: true }]);
-    for (let index = 1; index < 60; index += 1) await decide(`step ${index}`);
+    await seed(58, "manage");
+    expect(await decide("sixtieth")).toBe("[[next]]Go on.[[/next]]");
     expect(await decide("one more")).toBe("limit");
     expect(await ask()).toBeUndefined();
     expect(await chats()).toHaveLength(61);

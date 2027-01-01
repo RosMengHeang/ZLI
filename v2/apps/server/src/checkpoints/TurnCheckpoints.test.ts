@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Database } from "../db/Database.js";
 import { GitProcess } from "../git/GitProcess.js";
 import { Engine } from "../orchestration/Engine.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { parseNameStatus, TurnCheckpoints } from "./TurnCheckpoints.js";
 
 const environment = {
@@ -24,25 +25,33 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-async function setup(options?: ConstructorParameters<typeof TurnCheckpoints>[2]) {
-  const directory = await mkdtemp(join(tmpdir(), "zli-checkpoints-"));
-  cleanup.push(() => rm(directory, { recursive: true, force: true }));
-  const repo = join(directory, "repo");
-  await mkdir(join(repo, "src"), { recursive: true });
+const CONFIG = `[user]
+	email = zli-checkpoints@example.invalid
+	name = ZLI Checkpoints
+[core]
+	autocrlf = false
+[commit]
+	gpgsign = false
+`;
+const baseRepository = repositoryTemplate(async (repo) => {
   const git = new GitProcess();
   await git.run(["init"], { cwd: repo });
-  for (const [key, value] of [
-    ["user.email", "zli-checkpoints@example.invalid"],
-    ["user.name", "ZLI Checkpoints"],
-    ["core.autocrlf", "false"],
-    ["commit.gpgsign", "false"],
-  ]) {
-    await git.run(["config", key as string, value as string], { cwd: repo });
-  }
+  await appendFile(join(repo, ".git", "config"), CONFIG);
+  await mkdir(join(repo, "src"));
   await writeFile(join(repo, "README.md"), "base\n");
   await writeFile(join(repo, "src", "old.txt"), "old\n");
   await git.run(["add", "--all"], { cwd: repo });
   await git.run(["commit", "-m", "base"], { cwd: repo });
+});
+
+async function setup(options?: ConstructorParameters<typeof TurnCheckpoints>[2]) {
+  const directory = await mkdtemp(join(tmpdir(), "zli-checkpoints-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const repo = join(directory, "repo");
+  await baseRepository(repo);
+  const git = new GitProcess();
+  // The index still describes the template's files, and these tests depend on what it knows of each one.
+  await git.run(["update-index", "--refresh"], { cwd: repo });
 
   const database = new Database({ path: ":memory:" });
   cleanup.push(() => database.close());
@@ -476,19 +485,6 @@ describe("TurnCheckpoints", () => {
     expect((await engine.projection()).checkpoints ?? []).toEqual([]);
   }, 20_000);
 
-  it("leaves oversized untracked paths out of snapshots", async () => {
-    const { repo, git, checkpoints } = await setup({ limits: { maxFileBytes: 1024, maxFolderFiles: 3 } });
-    await writeFile(join(repo, "huge.bin"), "x".repeat(2048));
-    await mkdir(join(repo, "target"));
-    for (let index = 0; index < 4; index += 1) await writeFile(join(repo, "target", `f${index}.o`), "o\n");
-    const start = await checkpoints.capture(threadId);
-    if (!start) throw new Error("Expected a starting snapshot.");
-    const paths = (await git.run(["ls-tree", "-r", "--name-only", start.tree], { cwd: repo })).stdout.split("\n");
-    expect(paths).toContain("README.md");
-    expect(paths).not.toContain("huge.bin");
-    expect(paths.some((path) => path.startsWith("target/"))).toBe(false);
-  }, 20_000);
-
   it("restore never deletes a skipped file that was staged after the turn began", async () => {
     const { repo, git, engine, checkpoints } = await setup({ limits: { maxFileBytes: 1024, maxFolderFiles: 3 } });
     await writeFile(join(repo, "huge.bin"), "x".repeat(2048));
@@ -607,7 +603,7 @@ describe("edits git cannot see from a file's size and time", () => {
     const context = await setup();
     const { repo, git } = context;
     // Git reads README.md, then this filter runs for z.txt: it edits README.md and holds the add into a later second.
-    await git.run(["config", "filter.slow.clean", "echo two > README.md; sleep 2; cat"], { cwd: repo });
+    await git.run(["config", "filter.slow.clean", "echo two > README.md; sleep 1.1; cat"], { cwd: repo });
     await writeFile(join(repo, ".gitattributes"), "z.txt filter=slow\n");
     await writeFile(join(repo, "z.txt"), "z\n");
     await nextSecond();

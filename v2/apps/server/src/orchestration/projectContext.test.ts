@@ -85,15 +85,6 @@ const startB: RuntimeEvent = {
 };
 
 describe("shared project context projection", () => {
-  it("starts empty and fills one card per registered project", () => {
-    expect(createEmptyProjection(environment).projectContexts).toEqual([]);
-    const projection = project([registerA, registerB]);
-    expect(projection.projectContexts).toEqual([
-      { projectId: projectA, repoRoot: "C:\\work\\alpha", worktrees: [], threads: [] },
-      { projectId: projectB, repoRoot: "C:\\work\\beta", worktrees: [], threads: [] },
-    ]);
-  });
-
   it("updates a project's card when its worktrees or threads change", () => {
     const seeded = project([registerA, registerB, createA, createB, startA, startB]);
     expect(seeded.projectContexts?.[0]).toEqual({

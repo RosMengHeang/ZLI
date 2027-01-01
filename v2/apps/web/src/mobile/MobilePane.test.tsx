@@ -338,18 +338,6 @@ function touches(fake: ReturnType<typeof createMobile>) {
 }
 
 describe("MobilePane", () => {
-  it("opens the project check from the header and goes back to the device", async () => {
-    const fake = createMobile({ devices: [emulator] });
-    const container = await render(bridgeWith(fake.mobile));
-    const check = button(container, "Project check");
-    expect(check.getAttribute("aria-pressed")).toBe("false");
-    await click(check);
-    expect(check.getAttribute("aria-pressed")).toBe("true");
-    expect(container.textContent).toContain("Open an agent or worktree first");
-    await click(check);
-    expect(container.textContent).not.toContain("Open an agent or worktree first");
-  });
-
   it("offers a way back from the empty project check, and names the worktree it checks", async () => {
     const fake = createMobile({ devices: [emulator] });
     const container = document.createElement("div");
@@ -364,8 +352,14 @@ describe("MobilePane", () => {
         );
       });
     await show();
-    await click(button(container, "Project check"));
+    const check = button(container, "Project check");
+    expect(check.getAttribute("aria-pressed")).toBe("false");
+    await click(check);
+    expect(check.getAttribute("aria-pressed")).toBe("true");
     expect(container.textContent).toContain("Open an agent or worktree first");
+    await click(check);
+    expect(container.textContent).not.toContain("Open an agent or worktree first");
+    await click(button(container, "Project check"));
     await click(button(container, "Back to the device"));
     expect(container.textContent).not.toContain("Open an agent or worktree first");
     await show({ worktreeId: "wt-1", worktreeName: "feat-login" });
@@ -1103,11 +1097,13 @@ describe("MobilePane", () => {
     await showStill(fake, held);
     const screen = sizedScreen(container);
     (document.activeElement as HTMLElement).blur();
+    vi.useFakeTimers();
     let scrolled: WheelEvent | undefined;
     await act(async () => {
       scrolled = wheel(screen, 100, 135, 300);
-      await new Promise((resolve) => setTimeout(resolve, 200));
     });
+    await advance(200);
+    vi.useRealTimers();
     expect(scrolled?.defaultPrevented).toBe(true);
     expect(fake.mobile.input).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(button(container, "Take over"));

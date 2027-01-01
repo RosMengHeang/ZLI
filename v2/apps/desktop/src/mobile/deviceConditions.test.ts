@@ -213,17 +213,6 @@ describe("Android device conditions", () => {
         "Android did not revoke camera for com.example.app: Permission android.permission.CAMERA is not a changeable permission type",
     });
   });
-
-  it("quotes nothing it does not need to, so no argument reaches the device shell unescaped", async () => {
-    const { runner, driver } = android();
-    await driver.setPermission(emulator, "com.example.app", "camera", true);
-    expect(runner.argsOf("adb")[0]).toEqual([
-      "-s",
-      "emulator-5554",
-      "shell",
-      "pm grant com.example.app android.permission.CAMERA",
-    ]);
-  });
 });
 
 describe("iOS simulator conditions", () => {

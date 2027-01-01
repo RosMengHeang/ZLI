@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  *   run         false when only Markdown or the phone app changed
  *   build       false when nothing that goes into the desktop app changed, so the Electron journey is skipped
  *   mac         macOS jobs run with the ci:mac label or when files that change the macOS build change
+ *   dependencies  whether what is installed can change, so a known vulnerability fails the pull request
  *   unit_paths  the folders whose unit tests can be affected, or empty for all of them
  *   unit_matrix the runners the unit tests need
  */
@@ -19,6 +20,8 @@ const IGNORED = /\.md$|^v2\/apps\/mobile\//;
 /** Dependencies, patches, packaging config, and the workflow change what the macOS app is made of. */
 const MAC_INPUTS =
   /^(v2\/pnpm-lock\.yaml|v2\/package\.json|package\.json|v2\/patches\/|v2\/scripts\/host\/|v2\/apps\/desktop\/(package\.json|electron-builder|build\/|scripts\/)|\.github\/workflows\/v2-desktop\.yml)/;
+/** What decides which packages are installed. */
+const DEPENDENCIES = /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/;
 /** The packages the desktop app is bundled from. What they depend on reaches them as a dependent. */
 const APP = ["apps/desktop", "apps/server", "apps/web"];
 /** Tests about the whole repository, which read files from every package. */
@@ -81,6 +84,7 @@ export function decide({ pullRequest, files, macLabel, packages }) {
     run: !pullRequest || relevant.length > 0,
     build: !pullRequest || (reachesApp && !onlyUnitTests),
     mac,
+    dependencies: !pullRequest || files.some((file) => DEPENDENCIES.test(file)),
     unit_paths: affected ? [...[...affected].sort().map((folder) => `${folder}/`), ...REPO_TESTS].join(" ") : "",
     unit_matrix: JSON.stringify(runners),
   };

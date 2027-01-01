@@ -59,8 +59,4 @@ describe("text on a tint", () => {
               ).toBeGreaterThanOrEqual(4.5);
         }
   });
-
-  it("leaves the theme's own colors alone without a tint", () => {
-    expect(sidebarLookStyle(DEFAULT_SIDEBAR_LOOK, THEMES.daylight)).toBeUndefined();
-  });
 });

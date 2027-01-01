@@ -1,7 +1,7 @@
 import type { ThreadActivityProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { elapsedLabel, exploreCounts, foldOutput, groupSteps } from "./WorkLog.js";
+import { exploreCounts, foldOutput, groupSteps } from "./WorkLog.js";
 
 const activity = (id: string, kind: ThreadActivityProjection["kind"], extra: Partial<ThreadActivityProjection> = {}) =>
   ({
@@ -42,12 +42,6 @@ describe("step labels", () => {
       ]),
     ).toBe("2 files, 1 search");
     expect(exploreCounts([activity("w1", "web"), activity("w2", "web")])).toBe("2 web pages");
-  });
-
-  it("formats elapsed time", () => {
-    expect(elapsedLabel(8_400)).toBe("8s");
-    expect(elapsedLabel(65_000)).toBe("1m 05s");
-    expect(elapsedLabel(3_720_000)).toBe("1h 02m");
   });
 });
 

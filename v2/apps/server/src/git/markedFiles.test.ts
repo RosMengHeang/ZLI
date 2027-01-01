@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { TeamGit } from "../buddies/teamGit.js";
 import { GitChangesService } from "../review/GitChangesService.js";
 import { ReviewService } from "../review/ReviewService.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { GitProcess, GitProcessError } from "./GitProcess.js";
 import { hidingEdits } from "./markedFiles.js";
 
@@ -27,23 +28,41 @@ const commit = async (cwd: string) => {
   await run(cwd, "commit", "--quiet", "-m", "change");
 };
 
-/** A person's checkout on main, and a branch "work" in its own worktree. */
-async function setup() {
-  const root = await mkdtemp(join(tmpdir(), "zli-marked-"));
-  roots.push(root);
-  const repo = join(root, "repo");
-  const branch = join(root, "branch");
-  await mkdir(repo);
+const CONFIG = `[user]
+	email = zli-marked@example.invalid
+	name = ZLI Marked
+[commit]
+	gpgsign = false
+[core]
+	autocrlf = false
+`;
+
+/** main, and a branch from it for each file, which changes that file. */
+const personsRepository = repositoryTemplate(async (repo) => {
   await run(repo, "init", "--quiet", "-b", "main");
-  await run(repo, "config", "user.email", "zli-marked@example.invalid");
-  await run(repo, "config", "user.name", "ZLI Marked");
-  await run(repo, "config", "commit.gpgsign", "false");
-  await run(repo, "config", "core.autocrlf", "false");
+  await appendFile(join(repo, ".git", "config"), CONFIG);
   await writeFile(join(repo, "settings.env"), LINES);
   // Nothing alike, or git would take one for a renamed other.
   for (const name of ["code.txt", "other.txt"]) await writeFile(join(repo, name), LINES.replaceAll("line", name));
   await commit(repo);
-  await run(repo, "worktree", "add", "--quiet", "-b", "work", branch);
+  for (const name of ["code.txt", "settings.env"]) {
+    await run(repo, "checkout", "--quiet", "-b", `changes-${name}`, "main");
+    await change(repo, name);
+    await commit(repo);
+  }
+  await run(repo, "checkout", "--quiet", "main");
+});
+
+/** A person's checkout on main, and a branch "work" in its own worktree. */
+async function setup(start = "main") {
+  const root = await mkdtemp(join(tmpdir(), "zli-marked-"));
+  roots.push(root);
+  const repo = join(root, "repo");
+  const branch = join(root, "branch");
+  await personsRepository(repo);
+  // The index still describes the template's files, and git tells an edit by what it knows of each one.
+  await run(repo, "update-index", "--refresh");
+  await run(repo, "worktree", "add", "--quiet", "-b", "work", branch, start);
   const settings = () => readFile(join(repo, "settings.env"), "utf8");
   return {
     repo,
@@ -178,34 +197,37 @@ describe("merging into a checkout with local edits marked assume-unchanged", () 
   );
 
   it("keeps them hidden and whole wherever ZLI is stopped", async () => {
-    const at = await setup();
-    await change(at.branch, "settings.env");
-    await commit(at.branch);
-    let steps = 0;
-    for (let stop = 1; stop === 1 || steps >= stop; stop += 1) {
+    const at = await setup("changes-settings.env");
+    // Only a command that writes changes what a stop leaves behind. One not listed here counts as one that does.
+    const reads = new Set(["config", "diff", "hash-object", "ls-files", "merge-tree", "rev-parse"]);
+    let writes = 0;
+    let stopped = true;
+    // Stops before each write in turn, and in the last round after all of them.
+    for (let done = 0; stopped; done += 1) {
       await at.mark();
       await run(at.repo, "update-index", "--no-skip-worktree", "settings.env");
-      steps = 0;
+      writes = 0;
+      stopped = false;
       const stopping = new GitProcess();
       const real = stopping.run.bind(stopping);
       stopping.run = (args, options) => {
-        steps += 1;
-        return steps > stop ? Promise.reject(new Error("stopped")) : real(args, options);
+        if (!reads.has(args[0] ?? "")) writes += 1;
+        stopped ||= writes > done;
+        return stopped ? Promise.reject(new Error("stopped")) : real(args, options);
       };
       await at.merge(stopping);
-      expect([stop, await at.settings()]).toEqual([stop, LOCAL]);
+      expect([done, await at.settings()]).toEqual([done, LOCAL]);
       expect(["h", "s"]).toContain(await at.tag());
       // And the next one goes as it would have.
       expect(await at.merge()).toMatchObject({ message: expect.stringContaining("settings.env") });
       expect(await at.settings()).toBe(LOCAL);
     }
-    expect(steps).toBeGreaterThan(5);
+    // The extra mark on, the merge, its abort, and the mark off.
+    expect(writes).toBeGreaterThanOrEqual(4);
   }, 60_000);
 
   it("keeps them through two merges at once and a lock another git holds", async () => {
-    const at = await setup();
-    await change(at.branch, "settings.env");
-    await commit(at.branch);
+    const at = await setup("changes-settings.env");
     await at.mark();
     const input = {
       worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000001"),
@@ -236,9 +258,7 @@ describe("merging into a checkout with local edits marked assume-unchanged", () 
   }, 60_000);
 
   it("refuses in a sparse checkout, where git takes the extra mark off by itself", async () => {
-    const at = await setup();
-    await change(at.branch, "code.txt");
-    await commit(at.branch);
+    const at = await setup("changes-code.txt");
     await run(at.repo, "sparse-checkout", "set", "--no-cone", "/*", "!/other.txt");
     await at.mark();
     expect(await at.merge()).toMatchObject({ message: expect.stringContaining("settings.env here") });
@@ -248,9 +268,7 @@ describe("merging into a checkout with local edits marked assume-unchanged", () 
   }, 30_000);
 
   it("refuses with a git too old to merge in memory only when either side changed the file", async () => {
-    const at = await setup();
-    await change(at.branch, "code.txt");
-    await commit(at.branch);
+    const at = await setup("changes-code.txt");
     await at.mark();
     const old = new GitProcess();
     const real = old.run.bind(old);
@@ -266,9 +284,7 @@ describe("merging into a checkout with local edits marked assume-unchanged", () 
   }, 30_000);
 
   it("says once how to take the extra mark off when a lock keeps it on", async () => {
-    const at = await setup();
-    await change(at.branch, "code.txt");
-    await commit(at.branch);
+    const at = await setup("changes-code.txt");
     await at.mark();
     const locked = new GitProcess();
     const real = locked.run.bind(locked);

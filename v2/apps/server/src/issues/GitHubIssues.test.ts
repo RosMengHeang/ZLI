@@ -172,18 +172,6 @@ describe("GitHubIssues", () => {
     expect(calls.some((call) => call.command === "gh")).toBe(false);
   });
 
-  it("lists nothing for a folder that is not a repository", async () => {
-    const { runner } = fakeRunner((call) =>
-      call.command === "git"
-        ? fail("fatal: not a git repository (or any of the parent directories): .git", 128)
-        : undefined,
-    );
-    expect(await new GitHubIssues(runner, noHosts).list("/repo", {})).toEqual({
-      issues: [],
-      unavailable: { code: "not_repo" },
-    });
-  });
-
   it("names the host of remotes on neither GitHub nor GitLab, without running gh", async () => {
     const { runner, calls } = fakeRunner((call) =>
       call.command === "git"

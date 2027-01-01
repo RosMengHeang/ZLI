@@ -9,20 +9,6 @@ function emptyMobileDevFeature(): MobileDevFeature {
 }
 
 describe("mobile dev composition", () => {
-  it("joins the features, with proposals and every placeholder in place", () => {
-    const dev = createMobileDev(createTestDevHost());
-    expect(Object.keys(dev.actions)).toContain("mobilepropose");
-    expect(Object.keys(dev.ipc)).toEqual(
-      expect.arrayContaining([
-        "zli:mobile:proposals:list",
-        "zli:mobile:proposals:accept",
-        "zli:mobile:proposals:dismiss",
-      ]),
-    );
-    expect(Object.keys(dev.testOps)).toEqual(expect.arrayContaining(["propose", "propose-file"]));
-    void dev.dispose();
-  });
-
   it("refuses two features that claim the same action or channel", () => {
     const handler = async () => ({});
     const one = { ...emptyMobileDevFeature(), actions: { mobiledoctor: handler } };

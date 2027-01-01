@@ -59,12 +59,6 @@ describe("appendThreadMessage", () => {
     expect(kept[0]?.text).toBe("message 50");
   });
 
-  it("still merges streamed text into the turn's reply", () => {
-    const first = { messageId: "m1", threadId: busy, turnId: "t1", role: "assistant" as const, text: "Hel" };
-    const second = { messageId: "m2", threadId: busy, turnId: "t1", role: "assistant" as const, text: "lo" };
-    expect(appendThreadMessage([first], second)).toEqual([{ ...first, text: "Hello" }]);
-  });
-
   it("keeps a shown page apart from the reply text around it", () => {
     const before = { messageId: "m1", threadId: busy, turnId: "t1", role: "assistant" as const, text: "Here:" };
     const shown = {

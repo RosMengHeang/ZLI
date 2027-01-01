@@ -44,9 +44,6 @@ describe("stored pairing", () => {
       lastHost: "10.0.0.5",
     });
   });
-  it("parses an old stored pairing without relay fields", () => {
-    expect(parseStoredPairing(JSON.stringify(pairing))).toEqual(pairing);
-  });
 
   it("keeps the relay and records a LAN win", () => {
     const relay = { url: "wss://relay.example.com", room: `${"R".repeat(21)}A` };

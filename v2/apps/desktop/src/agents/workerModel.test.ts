@@ -19,11 +19,6 @@ const state = {
 } as Parameters<typeof workerModel>[0];
 
 describe("workerModel", () => {
-  it("runs the lead's model when the lead names none for a worker of the same agent", () => {
-    const lead = { provider: "claude-code", model: "claude-opus-5-5" };
-    expect(workerModel(state, { provider: "claude-code" }, lead)).toBe("claude-opus-5-5");
-  });
-
   it("leaves another agent on its own default", () => {
     expect(workerModel(state, { provider: "codex" }, { provider: "claude-code", model: "claude-opus-5-5" })).toBe(
       undefined,

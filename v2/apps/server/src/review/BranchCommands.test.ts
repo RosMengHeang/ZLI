@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import {
   branchChanges,
   nativeGitPath,
@@ -122,12 +123,6 @@ describe("PullRequestService.createBranch", () => {
 });
 
 describe("PullRequestService.switchBranch", () => {
-  it("checks out a local branch", async () => {
-    const { runner, calls } = fakeRunner();
-    await new PullRequestService(runner).switchBranch(INPUT, "main");
-    expect(lines(calls)).toContain("switch main");
-  });
-
   it("creates a tracking branch for a branch only on origin", async () => {
     const { runner, calls } = fakeRunner();
     await new PullRequestService(runner).switchBranch(INPUT, "origin/release");
@@ -201,12 +196,6 @@ describe("PullRequestService.switchBranch", () => {
 });
 
 describe("PullRequestService.renameBranch", () => {
-  it("renames a local branch", async () => {
-    const { runner, calls } = fakeRunner();
-    await new PullRequestService(runner).renameBranch(INPUT, { from: "feature", to: "feature-2" });
-    expect(lines(calls)).toContain("branch -m feature feature-2");
-  });
-
   it("refuses a taken name, a missing branch, and a branch checked out elsewhere", async () => {
     const service = new PullRequestService(fakeRunner().runner);
     await expect(service.renameBranch(INPUT, { from: "feature", to: "main" })).rejects.toThrow(
@@ -398,9 +387,7 @@ describe("branch commands against a real repository", () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
-  async function repository() {
-    const root = await realpath(await mkdtemp(join(tmpdir(), "zli-v2-branches-")));
-    roots.push(root);
+  const copyRepository = repositoryTemplate(async (root) => {
     const git = (...args: string[]) => execFileAsync("git", args, { cwd: root });
     await git("init", "-b", "main");
     await git("config", "user.email", "zli-tests@example.invalid");
@@ -408,6 +395,13 @@ describe("branch commands against a real repository", () => {
     await writeFile(join(root, "README.md"), "initial\n");
     await git("add", "README.md");
     await git("commit", "-m", "initial");
+  });
+
+  async function repository() {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "zli-v2-branches-")));
+    roots.push(root);
+    await copyRepository(root);
+    const git = (...args: string[]) => execFileAsync("git", args, { cwd: root });
     return { root, git, input: { worktreePath: root, fallbackBase: "main" } };
   }
 

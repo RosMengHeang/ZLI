@@ -13,7 +13,7 @@ import {
   togglePanel,
 } from "./desktop-fixtures.js";
 
-test("folds file reads, previews HTML replies, attaches long pastes, and finds text in a diff", async () => {
+test("folds file reads, previews HTML replies, attaches long pastes, shows an agent's page and image, and finds text in a diff", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
   const { root, repo } = await createGitFixture();
   let fixture: DesktopFixture | undefined;
@@ -69,6 +69,28 @@ test("folds file reads, previews HTML replies, attaches long pastes, and finds t
     await expect(page.getByText(/Attached text the person pasted/u)).toBeVisible();
     await expect(page.locator(".chat-attachments")).toContainText("pasted-text-1.txt");
 
+    // A page and an image an agent puts in the chat, with the page's scripts running.
+    await sendChatMessage(page, "Mock up a pricing card [show-html]");
+
+    const frame = page.frameLocator('iframe[title="Pricing card"]');
+    const period = frame.getByRole("button", { name: "Monthly" });
+    await expect(period).toBeVisible({ timeout: 30_000 });
+    await period.click();
+    await expect(frame.getByText("$240")).toBeVisible();
+    // The frame grows to its page instead of keeping a fixed size.
+    await expect
+      .poll(() => page.locator('iframe[title="Pricing card"]').evaluate((element) => element.clientHeight))
+      .toBeGreaterThan(250);
+    await expect(
+      page.locator(".chat-log").getByText("The toggle switches between monthly and yearly prices."),
+    ).toBeVisible();
+
+    await sendChatMessage(page, "Draw a logo [show-image]");
+    await expect(page.locator(".chat-shown-image img")).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".chat-shown-image figcaption")).toHaveText(
+      "Logo draft: an orange ring on a clear background.",
+    );
+
     const worktreePath = await page.evaluate(async () => {
       const projection = await window.zli?.runtime.getProjection();
       const thread = projection?.threads[0];
@@ -100,44 +122,6 @@ test("folds file reads, previews HTML replies, attaches long pastes, and finds t
     await find.press("Escape");
     await expect(find).toHaveCount(0);
     await expect(lines.locator(".diff-find-hit")).toHaveCount(0);
-  } finally {
-    if (fixture) await closeDesktop(fixture);
-  }
-});
-
-test("shows a page and an image an agent put in the chat, with the page's scripts running", async () => {
-  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
-  const { root, repo } = await createGitFixture();
-  let fixture: DesktopFixture | undefined;
-  try {
-    fixture = await launchDesktop(repo, root);
-    const page = fixture.page;
-    await expect(page.locator(".project-label")).toContainText("repo");
-    await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
-    await sendChatMessage(page, "Mock up a pricing card [show-html]");
-
-    const frame = page.frameLocator('iframe[title="Pricing card"]');
-    const period = frame.getByRole("button", { name: "Monthly" });
-    await expect(period).toBeVisible({ timeout: 30_000 });
-    await period.click();
-    await expect(frame.getByText("$240")).toBeVisible();
-    // The frame grows to its page instead of keeping a fixed size.
-    await expect
-      .poll(() => page.locator('iframe[title="Pricing card"]').evaluate((element) => element.clientHeight))
-      .toBeGreaterThan(250);
-    await expect(
-      page.locator(".chat-log").getByText("The toggle switches between monthly and yearly prices."),
-    ).toBeVisible();
-
-    await sendChatMessage(page, "Draw a logo [show-image]");
-    await expect(page.locator(".chat-shown-image img")).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator(".chat-shown-image figcaption")).toHaveText(
-      "Logo draft: an orange ring on a clear background.",
-    );
   } finally {
     if (fixture) await closeDesktop(fixture);
   }

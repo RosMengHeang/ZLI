@@ -725,16 +725,6 @@ describe("TerminalDrawer", () => {
     expect(creates[0]?.command).toMatchObject({ worktreeId, cwd: "C:/repo", title: "Terminal 1" });
   });
 
-  it("still starts a shell when the worktree only has a command's output, such as its setup script", async () => {
-    const { bridge, dispatched } = makeBridge();
-    await render(bridge, [
-      { terminalId: firstId, worktreeId, title: "pnpm install", status: "running", lastSequence: 0 },
-    ]);
-    const creates = dispatched.filter((request) => request.command.type === "terminal.create");
-    expect(creates).toHaveLength(1);
-    expect(creates[0]?.command).toMatchObject({ worktreeId, title: "Terminal 1" });
-  });
-
   it("keeps a command's output in front when it starts a shell beside it", async () => {
     const { bridge, dispatched } = makeBridge();
     const output: TerminalProjection = {

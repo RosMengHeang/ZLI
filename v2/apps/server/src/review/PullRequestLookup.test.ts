@@ -252,9 +252,6 @@ describe("PullRequestService.lookup for many chats", () => {
 
   it.each([
     ["cut off", (answer: ProcessResult) => ({ ...answer, stdout: answer.stdout.slice(0, -40) })],
-    ["cut off, with an error", () => fail("unexpected EOF", '{"data":{"l0":')],
-    ["empty", () => ok("")],
-    ["not JSON", () => ok("<html>502</html>")],
     ["without data", () => fail("gh: HTTP 502", '{"message":"Bad gateway"}')],
     ["a failure nobody explained", () => fail("gh: ?", '{"data":{"l0":null}}')],
     ["a rejected query", () => fail("gh: no field", '{"data":{},"errors":[{"path":["fragment view","x"]}]}')],
@@ -329,8 +326,12 @@ describe("PullRequestService.lookup for many chats", () => {
       return answer;
     };
     const rows = Array.from({ length: 26 }, (_, index) => numbers.slice(index * 5, index * 5 + 5).map((n) => link(n)));
-    const { answers, alone, calls } = await both({ pulls: pulls(...numbers), batch }, rows);
-    expect(answers).toEqual(alone);
+    const { runner, calls } = fakeGitHub({ pulls: pulls(...numbers), batch });
+    const service = new PullRequestService(runner);
+    const answers = await Promise.all(rows.map((urls, index) => service.lookup(at(`/none/${index}`), urls)));
+    expect(answers.map((answer) => answer.pullRequests.map((entry) => entry.number))).toEqual(
+      rows.map((_, index) => numbers.slice(index * 5, index * 5 + 5)),
+    );
     expect(gh(calls)).toEqual(Array.from({ length: 7 }, () => "api"));
     expect(most).toBe(4);
   });

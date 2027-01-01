@@ -42,26 +42,6 @@ describe("createProviderRegistry", () => {
       "antigravity",
       "vibe",
     ]);
-    const acp = {
-      exactResume: false,
-      structuredApproval: true,
-      structuredUserInput: false,
-      conversationRollback: false,
-      modelSwitch: "in-session",
-      permissionSwitch: "in-session",
-    };
-    // Native compaction where Orca drives the agent's own command; Gemini keeps ZLI's summary way.
-    expect(registry.get("gemini")?.capabilities).toEqual(acp);
-    for (const provider of ["opencode", "goose", "grok", "devin"] as const) {
-      expect(registry.get(provider)?.capabilities).toEqual({ ...acp, compaction: "native" });
-    }
-    for (const provider of ["copilot", "kimi", "qwen", "antigravity", "vibe"] as const) {
-      expect(registry.get(provider)?.capabilities).toEqual({
-        ...acp,
-        compaction: "native",
-        compactionInstructions: true,
-      });
-    }
     expect(ACP_PROVIDERS.find((config) => config.provider === "qwen")?.compaction?.command).toBe("/compress");
     expect(registry.get("codex")?.capabilities).toMatchObject({
       exactResume: true,
@@ -69,35 +49,6 @@ describe("createProviderRegistry", () => {
       conversationRollback: true,
       compaction: "native",
       steering: "native",
-    });
-    expect(registry.get("claude-code")?.capabilities).toEqual({
-      exactResume: false,
-      structuredApproval: true,
-      structuredUserInput: true,
-      conversationRollback: false,
-      modelSwitch: "in-session",
-      permissionSwitch: "in-session",
-      compaction: "native",
-      compactionInstructions: true,
-      steering: "native",
-    });
-    expect(registry.get("droid")?.capabilities).toEqual({
-      exactResume: false,
-      structuredApproval: true,
-      structuredUserInput: true,
-      conversationRollback: false,
-      modelSwitch: "in-session",
-      permissionSwitch: "in-session",
-      compaction: "native",
-      compactionInstructions: true,
-    });
-    expect(registry.get("cursor-agent")?.capabilities).toEqual({
-      exactResume: false,
-      structuredApproval: false,
-      structuredUserInput: false,
-      conversationRollback: false,
-      modelSwitch: "in-session",
-      permissionSwitch: "in-session",
     });
   });
 

@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Database } from "../db/Database.js";
 import { GitProcess } from "../git/GitProcess.js";
 import { Engine } from "../orchestration/Engine.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { WorktreeReactor } from "../worktrees/WorktreeReactor.js";
 import { WorktreeService } from "../worktrees/WorktreeService.js";
 import { stableId } from "./stableId.js";
@@ -46,11 +47,7 @@ function send(engine: Engine, command: RuntimeCommand | Record<string, unknown>)
   });
 }
 
-async function repository() {
-  const root = await mkdtemp(join(tmpdir(), "zli-team-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  const repo = join(root, "app");
-  await mkdir(repo);
+const template = repositoryTemplate(async (repo) => {
   await writeFile(join(repo, "README.md"), "start\n");
   for (const args of [
     ["init", "-b", "main"],
@@ -60,7 +57,25 @@ async function repository() {
     ["commit", "-m", "start"],
   ])
     await git("git", args, { cwd: repo });
+});
+
+async function folders() {
+  const root = await mkdtemp(join(tmpdir(), "zli-team-"));
+  cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const repo = join(root, "app");
+  await mkdir(repo);
   return { root, repo };
+}
+
+/** Stands in for git where only the team's own steps are under test: every merge goes through. */
+function fakeGit(changes: Partial<TeamGit> = {}) {
+  return {
+    commitLeftovers: async () => undefined,
+    merge: async () => ({ kind: "merged" }),
+    contains: async () => true,
+    diff: async () => ({ files: 2, insertions: 2, deletions: 0, checked: true }),
+    ...changes,
+  } as unknown as TeamGit;
 }
 
 const PICK = {
@@ -72,22 +87,28 @@ const PICK = {
 } as const;
 const PROFILE = { kind: "feature", size: "s", risk: "low", needsBrowser: false } as const;
 
-async function setup(options: { reviewRounds?: number } = {}) {
-  const { root, repo } = await repository();
+/** With a fake git there is no repository: worktrees are marked ready by hand, and jobs write no files. */
+async function setup(options: { reviewRounds?: number; git?: TeamGit } = {}) {
+  const { root, repo } = await folders();
+  if (!options.git) await template(repo);
   const database = new Database({ path: ":memory:" });
   const engine = new Engine({ database, environment });
-  const worktrees = new WorktreeReactor(engine, new WorktreeService(new GitProcess()));
-  const team = new TeamReactor(engine, { git: new TeamGit(new GitProcess()) });
+  const worktrees = options.git ? undefined : new WorktreeReactor(engine, new WorktreeService(new GitProcess()));
+  const team = new TeamReactor(engine, { git: options.git ?? new TeamGit(new GitProcess()) });
   cleanup.push(
     () => database.close(),
-    () => worktrees.stop(),
+    () => worktrees?.stop(),
     () => team.stop(),
   );
   const settle = async (done: (state: RuntimeProjection) => boolean): Promise<RuntimeProjection> => {
     for (let round = 0; round < 80; round += 1) {
-      await worktrees.waitForIdle();
+      await worktrees?.waitForIdle();
       await team.waitForIdle();
       const state = await engine.projection();
+      const waiting = worktrees ? [] : state.worktrees.filter((entry) => entry.status !== "ready");
+      for (const { worktreeId } of waiting)
+        await send(engine, { type: "worktree.status", worktreeId, status: "ready" });
+      if (waiting.length > 0) continue;
       if (done(state)) return state;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -101,7 +122,7 @@ async function setup(options: { reviewRounds?: number } = {}) {
     worktreeId: stableId("checkout"),
     projectId,
     path: repo,
-    branch: "HEAD",
+    branch: options.git ? "main" : "HEAD",
     kind: "checkout",
   });
   for (const [buddyId, name, title] of [
@@ -206,7 +227,7 @@ async function setup(options: { reviewRounds?: number } = {}) {
     expect(approved.status).toBe("accepted");
   };
 
-  return { engine, repo, settle, work, startTeam };
+  return { engine, repo, team, settle, work, startTeam };
 }
 
 describe("TeamReactor", () => {
@@ -261,7 +282,7 @@ describe("TeamReactor", () => {
   }, 30000);
 
   it("merges every approved task into one team branch and measures it", async () => {
-    const { engine, repo, settle, work, startTeam } = await setup();
+    const { engine, repo, team: reactor, settle, work, startTeam } = await setup();
     await startTeam();
     const going = await engine.projection();
     expect(going.goals?.[0]?.team).toMatchObject({ phase: "working", baseRef: "main" });
@@ -272,7 +293,8 @@ describe("TeamReactor", () => {
 
     await work("p1", { "theme.css": "dark\n" });
     // One task done is not enough: the team waits for the other.
-    expect((await settle(() => false)).goals?.[0]?.team?.phase).toBe("working");
+    await reactor.waitForIdle();
+    expect((await engine.projection()).goals?.[0]?.team?.phase).toBe("working");
     await work("p2", { "toggle.ts": "on\n" });
 
     const state = await settle((next) => next.goals?.[0]?.team?.phase === "summing_up");
@@ -311,14 +333,20 @@ describe("TeamReactor", () => {
   }, 60_000);
 
   it("does not count a conflict as merged when the fix ended without the task's work", async () => {
-    const { settle, work, startTeam } = await setup();
+    const { settle, work, startTeam } = await setup({
+      git: fakeGit({
+        merge: async (_cwd, branch) =>
+          branch === "job/p2" ? { kind: "conflict", files: ["README.md"] } : { kind: "merged" },
+        contains: async () => false,
+      }),
+    });
     await startTeam();
-    await work("p1", { "README.md": "dark\n" });
-    await work("p2", { "README.md": "light\n" });
+    await work("p1", {});
+    await work("p2", {});
     await settle((next) => next.goals?.[0]?.team?.combine?.conflict !== undefined);
     const resolveId = teamResolveId("team1", "p2", 0);
-    // The fix job edits the file but never merges the task's branch.
-    await work(resolveId, { "README.md": "dark, edited\n" });
+    // The fix merges cleanly, but git does not show the task's work on the team branch.
+    await work(resolveId, {});
     const state = await settle((next) => next.goals?.[0]?.status === "needs_you");
     expect(state.goals?.[0]?.needs).toContain("ended without its work");
     expect(state.goals?.[0]?.team?.combine?.merged).toEqual(["p1"]);
@@ -326,12 +354,27 @@ describe("TeamReactor", () => {
   }, 60_000);
 });
 
+describe("TeamGit.contains", () => {
+  it("is false for a branch until it is merged", async () => {
+    const { repo } = await folders();
+    await template(repo);
+    const run = (...args: string[]) => git("git", args, { cwd: repo });
+    await run("checkout", "-b", "job");
+    await run("commit", "--allow-empty", "-m", "work");
+    await run("checkout", "main");
+    const teamGit = new TeamGit(new GitProcess());
+    expect(await teamGit.contains(repo, "job")).toBe(false);
+    await run("merge", "job");
+    expect(await teamGit.contains(repo, "job")).toBe(true);
+  });
+});
+
 describe("TeamReactor reviews", () => {
   it("has another buddy review each finished task, and waits for an ok before combining", async () => {
-    const { engine, settle, work, startTeam } = await setup({ reviewRounds: 1 });
+    const { engine, settle, work, startTeam } = await setup({ reviewRounds: 1, git: fakeGit() });
     await startTeam();
-    await work("p1", { "theme.css": "dark\n" });
-    await work("p2", { "toggle.ts": "on\n" });
+    await work("p1", {});
+    await work("p2", {});
     const reviewing = await settle((next) => (next.tasks ?? []).filter((task) => task.kind === "review").length === 2);
     const review = reviewing.tasks?.find((task) => task.taskId === teamReviewId("p1", 1));
     expect(review).toMatchObject({ kind: "review", parentTaskId: "p1", round: 1 });

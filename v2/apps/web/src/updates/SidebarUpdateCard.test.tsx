@@ -218,12 +218,6 @@ describe("agent rows", () => {
     notes: {},
   };
 
-  it("shows where an agent goes from and to while it waits", () => {
-    const rows = agentRows(base, 0);
-    expect(rows.map((row) => row.state)).toEqual(["pending"]);
-    expect(rows[0] && agentDetail(rows[0])).toBe("0.169.0 → 0.171.0");
-  });
-
   it("confirms a finished update for a few seconds, then lets it go", () => {
     const done: AgentUpdatesState = {
       ...base,

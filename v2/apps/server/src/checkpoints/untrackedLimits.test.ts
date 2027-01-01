@@ -5,6 +5,7 @@ import { dirname, join, toNamespacedPath } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { GitProcess } from "../git/GitProcess.js";
+import { repositoryTemplate } from "../testing/repositoryTemplate.js";
 import { excludePathspecs, oversizedUntracked, sweepTempObjects, tempObjectNames } from "./untrackedLimits.js";
 
 const limits = { maxFileBytes: 1024, maxFolderFiles: 3 };
@@ -14,10 +15,14 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
+const emptyRepository = repositoryTemplate(async (folder) => {
+  await git.run(["init"], { cwd: folder });
+});
+
 async function repo(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "zli-untracked-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
-  await git.run(["init"], { cwd: directory });
+  await emptyRepository(directory);
   return directory;
 }
 

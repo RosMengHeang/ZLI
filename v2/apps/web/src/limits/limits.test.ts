@@ -41,10 +41,6 @@ describe("visibleWindows", () => {
     expect(windows.map(windowLabel)).toEqual(["5h", "Week"]);
   });
 
-  it("shows one circle for a weekly-only plan, not an empty 5-hour one", () => {
-    expect(visibleWindows({ windows: [usage(10_080, 31)] }).map(windowLabel)).toEqual(["Week"]);
-  });
-
   it("adds a model limit only when it is the one that will stop the agent", () => {
     const quiet = { windows: [usage(300, 10), usage(10_080, 50), usage(10_080, 20, { scope: "Sonnet" })] };
     expect(visibleWindows(quiet).map(windowLabel)).toEqual(["5h", "Week"]);

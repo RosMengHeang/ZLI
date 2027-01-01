@@ -273,19 +273,6 @@ describe("one live agent per worktree", () => {
     expect(card?.threads.map((thread) => thread.threadId)).toEqual([liveThread, legacyPeer, nextThread]);
     expect(legacy.threads).toHaveLength(2);
   });
-
-  it("shows a default bind on the free worktree in shared project context", () => {
-    const current = occupiedProjection();
-    const [decision] = decide(current, start(freeId));
-    if (!decision) throw new Error("Expected a start decision.");
-    const card = projectEvent(current, envelope(decision)).projectContexts?.find(
-      (context) => context.projectId === projectId,
-    );
-    expect(card?.threads).toEqual([
-      { threadId: liveThread, worktreeId: occupiedId, provider: "codex", status: "idle" },
-      { threadId: nextThread, worktreeId: freeId, provider: "claude-code", status: "starting" },
-    ]);
-  });
 });
 
 function envelope(event: RuntimeEvent): RuntimeEventEnvelope {

@@ -77,29 +77,6 @@ test("starts a team, gives Builder a job, and gets a result card that Tester che
     await expect(pane.locator(".buddy-chat-say").last()).toContainText("Got it");
     await shot("nova");
 
-    // Its settings are short rows with one picker each; the focus it was given is the first.
-    // In a narrow window the details start folded, so the name tag opens them.
-    const tag = pane.getByRole("button", { name: /^Nova, (show|hide) details$/u });
-    if ((await tag.getAttribute("aria-expanded")) === "false") await tag.click();
-    await pane.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(pane.locator(".bset-here-text")).toContainText("Read the diff");
-    await shot("nova-settings");
-    // The same picker also floats over the chat; this one is the settings row.
-    await pane
-      .getByRole("complementary", { name: "About Nova" })
-      .getByRole("button", { name: "Model: Balanced" })
-      .click();
-    await shot("nova-settings-model");
-    await page.keyboard.press("Escape");
-    await pane.getByRole("button", { name: /^Rules/u }).click();
-    const rules = page.getByRole("dialog", { name: "Rules" });
-    await expect(rules.locator(".rule-group").first()).toBeVisible();
-    await shot("nova-rules");
-    await rules.getByRole("button", { name: "Done" }).click();
-    await pane.getByRole("button", { name: "Library", exact: true }).click();
-    await shot("nova-library");
-    await shot("nova-settings-rules");
-
     // A group: a few buddies who work together. Its lead answers when nobody is named.
     await sidebar.getByRole("button", { name: "New group" }).click();
     const groupDialog = page.getByRole("dialog", { name: "New group" });

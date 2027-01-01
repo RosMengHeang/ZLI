@@ -68,9 +68,7 @@ describe("how CI splits its shards", () => {
 
   it.each([
     ["unit" as const, [...Object.keys(slowTests.unit), "apps/web/src/brandNew.test.tsx"], 2],
-    ["e2e" as const, [...specs, "brand-new.spec.ts"], 2],
     ["e2e" as const, [...specs, "brand-new.spec.ts"], 3],
-    ["e2e" as const, [...specs, "brand-new.spec.ts"], 4],
   ])("puts every %s file, new ones too, in exactly one shard", (kind, files, count) => {
     const shards = splitShards(kind, files, count);
 

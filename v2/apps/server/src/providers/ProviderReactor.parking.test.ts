@@ -479,7 +479,7 @@ describe("ProviderReactor failed chats", () => {
   });
 
   it("gives a failed agent that left a command running the full idle time", async () => {
-    const context = await setup(600, IDLE_STOP_MS);
+    const context = await setup(300, IDLE_STOP_MS);
     await context.dispatch({ type: "thread.send", threadId, text: "hi" });
     await context.reactor.waitForIdle();
     context.adapter.emit({
@@ -495,9 +495,7 @@ describe("ProviderReactor failed chats", () => {
 
     await context.idleLongEnough();
     expect(context.adapter.running).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    await context.reactor.waitForIdle();
-    expect(context.adapter.running).toBe(false);
+    await vi.waitFor(() => expect(context.adapter.running).toBe(false), 2_000);
     await context.done();
   });
 });

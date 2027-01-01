@@ -52,10 +52,10 @@ test("runs an approved team plan with limits, records evidence, survives a resta
     await page.getByRole("button", { name: "Settings" }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("tab", { name: "Agents", exact: true }).click();
-    await settings
-      .getByRole("group", { name: "Delegation", exact: true })
-      .getByRole("button", { name: "Team" })
-      .click();
+    const team = settings.getByRole("group", { name: "Delegation", exact: true }).getByRole("button", { name: "Team" });
+    await team.click();
+    // The next step reads the saved team settings and sends them back, so an unsaved pick would be undone.
+    await expect(team).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Escape");
     // The mock agent cannot hand in a review verdict, so this team merges without review rounds.
     const rounds = await page.evaluate(async () => {

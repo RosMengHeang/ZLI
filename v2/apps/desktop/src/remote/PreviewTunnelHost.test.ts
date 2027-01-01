@@ -29,15 +29,17 @@ describe("PreviewTunnelSession", () => {
     });
 
     session.open("s1", port);
-    await new Promise((r) => setTimeout(r, 80));
-    expect(received.some((m) => m.type === "gateway.tunnel.opened" && m.streamId === "s1")).toBe(true);
+    await vi.waitFor(() =>
+      expect(received.some((m) => m.type === "gateway.tunnel.opened" && m.streamId === "s1")).toBe(true),
+    );
 
     session.write("s1", Buffer.from("ping").toString("base64"));
-    await new Promise((r) => setTimeout(r, 80));
-    const dataMsg = received.find((m) => m.type === "gateway.tunnel.data" && m.streamId === "s1");
-    expect(
-      dataMsg && dataMsg.type === "gateway.tunnel.data" ? Buffer.from(dataMsg.data, "base64").toString() : "",
-    ).toBe("echo:ping");
+    await vi.waitFor(() => {
+      const dataMsg = received.find((m) => m.type === "gateway.tunnel.data" && m.streamId === "s1");
+      expect(
+        dataMsg && dataMsg.type === "gateway.tunnel.data" ? Buffer.from(dataMsg.data, "base64").toString() : "",
+      ).toBe("echo:ping");
+    });
 
     session.dispose();
   });
@@ -133,9 +135,12 @@ describe("PreviewTunnelSession", () => {
     });
 
     session.open("s2", unusedPort);
-    await new Promise((r) => setTimeout(r, 200));
-    expect(received).toContainEqual(
-      expect.objectContaining({ type: "gateway.tunnel.closed", streamId: "s2", reason: "port-refused" }),
+    await vi.waitFor(
+      () =>
+        expect(received).toContainEqual(
+          expect.objectContaining({ type: "gateway.tunnel.closed", streamId: "s2", reason: "port-refused" }),
+        ),
+      { timeout: 4_000 },
     );
     session.dispose();
   });

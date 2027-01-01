@@ -91,7 +91,7 @@ test("one window lists another desktop's chats, works in them, and starts new on
     await expect(page.locator(".machine-frame-bar")).toHaveCount(0);
     await expect(there.locator(".columns-lead")).toHaveCount(0);
     await shoot(page, "one-2-their-chat");
-    await page.getByRole("button", { name: "New chat" }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.locator("iframe.machine-frame")).toBeHidden();
 
     await writeFile(join(b.repo, "README.md"), "# Changed here\n");
@@ -141,7 +141,7 @@ test("one window lists another desktop's chats, works in them, and starts new on
     expect((await readFile(join(folder ?? "", "README.md"), "utf8")).trim()).toBe("# Changed here");
     // The folder here is as it was, and what was typed left with the chat.
     expect((await readFile(join(b.repo, "README.md"), "utf8")).trim()).toBe("# Changed here");
-    await page.getByRole("button", { name: "New chat" }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.locator("iframe.machine-frame")).toBeHidden();
     await expect(page.getByRole("textbox", { name: /^Message /u })).toHaveValue("");
     expect(await page.evaluate(() => (window as { sameWindow?: boolean }).sameWindow)).toBe(true);

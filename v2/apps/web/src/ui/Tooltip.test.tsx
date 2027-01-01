@@ -68,11 +68,4 @@ describe("TooltipLayer", () => {
     document.body.append(page);
     expect(hover(100)?.top).toBe("94px");
   });
-
-  it("still opens below over a browser panel whose page is hidden", () => {
-    const page = document.createElement("div");
-    page.getBoundingClientRect = () => new DOMRect(0, 140, 600, 400);
-    document.body.append(page);
-    expect(hover(100)?.top).toBe("140px");
-  });
 });

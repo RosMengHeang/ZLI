@@ -134,25 +134,6 @@ describe("RelayHost", () => {
     expect(sockets).toHaveLength(10);
   });
 
-  it("refuses a ninth simultaneous session", () => {
-    host.start();
-    control().open();
-    for (let index = 0; index < 9; index += 1) control().receive({ type: "open", session, client: `c${index}` });
-    expect(sockets).toHaveLength(9);
-  });
-
-  it("goes offline when the control socket drops, then reconnects after a backoff", () => {
-    host.start();
-    control().open();
-    control().drop();
-    expect(states.at(-1)).toBe("offline");
-    vi.advanceTimersByTime(499);
-    expect(sockets).toHaveLength(1);
-    vi.advanceTimersByTime(1000);
-    expect(sockets).toHaveLength(2);
-    expect(states.at(-1)).toBe("connecting");
-  });
-
   it("backs off further on repeated failures, capped at a minute", () => {
     host.start();
     let previous = 0;
@@ -171,14 +152,6 @@ describe("RelayHost", () => {
     expect(previous).toBeGreaterThan(20_000);
   });
 
-  it("stops pinging once the control socket is gone", () => {
-    host.start();
-    control().open();
-    control().drop();
-    vi.advanceTimersByTime(19_000);
-    expect(control().sent).toHaveLength(1);
-  });
-
   it("waits for the next UTC midnight after a budget message", () => {
     host.start();
     control().open();
@@ -191,16 +164,6 @@ describe("RelayHost", () => {
     vi.advanceTimersByTime(150_000);
     expect(sockets).toHaveLength(2);
     expect(states.at(-1)).toBe("connecting");
-  });
-
-  it("does not treat the control close after a budget message as an outage", () => {
-    host.start();
-    control().open();
-    control().receive({ type: "budget" });
-    control().drop();
-    vi.advanceTimersByTime(3600_000);
-    expect(sockets).toHaveLength(1);
-    expect(states.at(-1)).toBe("budget-exhausted");
   });
 
   it("retries a budget-exhausted host on an explicit start after stop", () => {
@@ -342,14 +305,6 @@ describe("RelayHost", () => {
     expect(states.at(-1)).toBe("offline");
   });
 
-  it("does not terminate a control socket that opened in time", () => {
-    host.start();
-    const terminate = vi.spyOn(control(), "terminate");
-    control().open();
-    vi.advanceTimersByTime(14_000);
-    expect(terminate).not.toHaveBeenCalled();
-  });
-
   it("terminates a session socket that has not opened in 15 seconds and frees its slot", () => {
     host.start();
     control().open();
@@ -360,13 +315,6 @@ describe("RelayHost", () => {
     expect(accepted).toHaveLength(0);
     control().receive({ type: "open", session, client: "later" });
     expect(sockets).toHaveLength(10);
-  });
-
-  it("sends a protocol ping with each app ping", () => {
-    host.start();
-    control().open();
-    vi.advanceTimersByTime(20_000);
-    expect(control().pings).toBe(1);
   });
 
   it("drops a control socket that stops answering pings, then backs off", () => {

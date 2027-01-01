@@ -44,6 +44,12 @@ describe("zli-mobile MCP server", () => {
         "mobile_logs",
         "mobile_release",
         "mobile_propose",
+        "mobile_workspace",
+        "mobile_doctor",
+        "mobile_check_package",
+        "mobile_crashes",
+        "mobile_build_brief",
+        "mobile_device_settings",
       ]),
     );
     expect(String(init.result.instructions)).toMatch(/call mobile_propose so the person runs it/u);

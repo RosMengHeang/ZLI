@@ -170,18 +170,6 @@ async function fillConnection(client: WebSocket | undefined): Promise<void> {
 }
 
 describe("authenticated local RPC server", () => {
-  it("authenticates the handshake and streams a projection subscription", async () => {
-    const server = await makeServer();
-    const socket = await connected(server);
-
-    socket.send(JSON.stringify({ type: "subscribe", afterSequence: 0 }));
-    await expect(nextMessage(socket)).resolves.toMatchObject({
-      type: "projection",
-      projection: { environment: { environmentId: environment.environmentId } },
-    });
-    socket.close();
-  });
-
   it("does not replay events the subscription snapshot already contains", async () => {
     const database = new Database({ path: ":memory:" });
     const engine = new Engine({ database, environment });

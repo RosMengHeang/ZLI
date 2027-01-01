@@ -171,12 +171,20 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
-const settle = (ms = 0) =>
+const settle = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
+
+/** Runs out the editor's 150 ms draft timer, and any other timer due by then. */
+async function passDraftDelay() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(200);
+  });
+}
 
 async function renderPane(
   bridge: ZliBridge,
@@ -289,8 +297,7 @@ describe("FilesPane", () => {
 
     const view = editorView(container);
     act(() => view.dispatch({ changes: { from: 0, insert: "// note\n" } }));
-    await settle(200);
-    expect(container.querySelector(".file-tab-dirty")).not.toBeNull();
+    await vi.waitFor(() => expect(container.querySelector(".file-tab-dirty")).not.toBeNull());
 
     act(() => button(container, "Save").click());
     await settle();
@@ -308,7 +315,7 @@ describe("FilesPane", () => {
     const { container } = await renderPane(bridge, { kind: "open", path: "src/app.ts", nonce: 1 });
 
     act(() => editorView(container).dispatch({ changes: { from: 0, insert: "x" } }));
-    await settle(200);
+    await vi.waitFor(() => expect(container.querySelector(".file-tab-dirty")).not.toBeNull());
     act(() => button(container, "Save").click());
     await settle();
     expect(container.querySelector(".file-banner")?.textContent).toContain("changed on disk after you opened it");
@@ -334,7 +341,7 @@ describe("FilesPane", () => {
     expect(editorView(container).state.doc.toString()).toBe("one\ntwo\n");
 
     act(() => editorView(container).dispatch({ changes: { from: 0, insert: "mine " } }));
-    await settle(200);
+    await vi.waitFor(() => expect(container.querySelector(".file-tab-dirty")).not.toBeNull());
     disk.set("src/app.ts", { content: "agent\n", version: "v3" });
     act(() => button(container, "Reload file list").click());
     await settle();
@@ -356,18 +363,17 @@ describe("FilesPane", () => {
 
     const view = editorView(container);
     act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: "Edited\n" } }));
-    await settle(200);
+    await vi.waitFor(() => expect(container.querySelector(".file-tab-dirty")).not.toBeNull());
     act(() => button(container, "Save").click());
     await settle();
     await settle();
     expect(container.querySelector(".file-tab-dirty")).toBeNull();
-    await settle(400);
-
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     disk.set("README.md", { content: "# Changed by an agent\n", version: "r9" });
     act(() => button(container, "Reload file list").click());
     await settle();
     await settle();
-    await settle(400);
+    await passDraftDelay();
     expect(editorView(container).state.doc.toString()).toBe("# Changed by an agent\n");
     expect(container.querySelector(".file-tab-dirty")).toBeNull();
   });
@@ -378,11 +384,12 @@ describe("FilesPane", () => {
     const { container } = await renderPane(bridge, { kind: "open", path: "README.md", nonce: 1 });
     expect(editorView(container).state.doc.lines).toBe(3);
 
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     disk.set("README.md", { content: "# Changed by an agent\n", version: "r2", lineEnding: "lf" });
     act(() => button(container, "Reload file list").click());
     await settle();
     await settle();
-    await settle(400);
+    await passDraftDelay();
     expect(editorView(container).state.doc.toString()).toBe("# Changed by an agent\n");
     expect(container.querySelector(".file-tab-dirty")).toBeNull();
   });
@@ -483,10 +490,13 @@ describe("FilesPane layout", () => {
 describe("FilesPane Markdown preview", () => {
   afterEach(() => window.localStorage.clear());
 
-  /** The preview loads in its own chunk, which takes a few turns of the event loop. */
-  const settlePreview = async () => {
-    for (let turn = 0; turn < 6; turn += 1) await settle(20);
-  };
+  /** The preview loads in its own chunk, so wait for what it draws. */
+  const previewShows = (container: HTMLElement, selector: string, text?: string) =>
+    vi.waitFor(() => {
+      const found = container.querySelector(selector);
+      expect(found).not.toBeNull();
+      if (text !== undefined) expect(found?.textContent).toBe(text);
+    });
   const tab = (container: HTMLElement, label: string) => {
     const match = [...container.querySelectorAll<HTMLButtonElement>(".file-view-tabs [role=tab]")].find(
       (candidate) => candidate.textContent === label,
@@ -500,7 +510,7 @@ describe("FilesPane Markdown preview", () => {
     const disk: Disk = new Map([["README.md", { content: "# Demo\n\nHello **there**.\n", version: "r1" }]]);
     const { bridge } = fakeRuntime(disk);
     const first = await renderPane(bridge, { kind: "open", path: "README.md", nonce: 1 });
-    await settlePreview();
+    await previewShows(first.container, ".file-md h1", "Demo");
 
     expect(first.container.querySelector(".file-md h1")?.textContent).toBe("Demo");
     expect(tab(first.container, "Preview").getAttribute("aria-selected")).toBe("true");
@@ -539,11 +549,9 @@ describe("FilesPane Markdown preview", () => {
 
     const view = editorView(container);
     act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: "\n## Draft\n" } }));
-    await settle(100);
-    await settle(200);
+    await vi.waitFor(() => expect(container.querySelector(".file-tab-dirty")).not.toBeNull());
     act(() => tab(container, "Preview").click());
-    await settlePreview();
-    expect(container.querySelector(".file-md h2")?.textContent).toBe("Draft");
+    await previewShows(container, ".file-md h2", "Draft");
     expect(container.querySelector(".file-tab-dirty")).not.toBeNull();
   });
 
@@ -554,14 +562,14 @@ describe("FilesPane Markdown preview", () => {
     ]);
     const { bridge, openedLinks } = fakeRuntime(disk);
     const { container } = await renderPane(bridge, { kind: "open", path: "docs/README.md", nonce: 1 });
-    await settlePreview();
+    await previewShows(container, "a[href='guide.md']");
 
     act(() => container.querySelector<HTMLAnchorElement>("a[href='https://example.com/docs']")?.click());
     await settle();
     expect(openedLinks).toEqual(["https://example.com/docs"]);
 
     act(() => container.querySelector<HTMLAnchorElement>("a[href='guide.md']")?.click());
-    await settlePreview();
+    await previewShows(container, ".file-md h1", "Guide");
     expect(container.querySelector(".file-path")?.textContent).toBe("docs/guide.md");
     expect(container.querySelector(".file-md h1")?.textContent).toBe("Guide");
   });
@@ -575,7 +583,9 @@ describe("FilesPane Markdown preview", () => {
     ]);
     const { bridge, commands } = fakeRuntime(disk);
     const { container } = await renderPane(bridge, { kind: "open", path: "docs/README.md", nonce: 1 });
-    await settlePreview();
+    await vi.waitFor(() =>
+      expect(container.querySelector<HTMLImageElement>("img[alt=Logo]")?.getAttribute("src")).toMatch(/^data:/u),
+    );
 
     expect(commands.find((command) => command.type === "files.readData")?.path).toBe("img/logo.png");
     expect(container.querySelector<HTMLImageElement>("img[alt=Logo]")?.getAttribute("src")).toBe(
@@ -593,16 +603,15 @@ describe("FilesPane Markdown preview", () => {
     const disk: Disk = new Map([["README.md", { content: "# Demo\n\nFirst\n\nSecond\n", version: "r1" }]]);
     const { bridge } = fakeRuntime(disk);
     const { container } = await renderPane(bridge, { kind: "open", path: "README.md", nonce: 1 });
-    await settlePreview();
+    await previewShows(container, ".file-md p");
 
     const second = [...container.querySelectorAll<HTMLElement>(".file-md p")].find((p) => p.textContent === "Second");
     act(() => {
       second?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     });
-    await settle(50);
     expect(tab(container, "Code").getAttribute("aria-selected")).toBe("true");
     const view = editorView(container);
-    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(5);
+    await vi.waitFor(() => expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(5));
   });
 });
 

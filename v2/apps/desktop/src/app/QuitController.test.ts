@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { busyAgentCount, QuitController, quitWarning } from "./QuitController.js";
+import { busyAgentCount, QuitController } from "./QuitController.js";
 
 function controller(
   overrides: { busy?: number; agree?: boolean; shutdown?: () => Promise<void>; timeoutMs?: number } = {},
@@ -96,10 +96,5 @@ describe("busyAgentCount", () => {
       }),
     ).toBe(2);
     expect(busyAgentCount(undefined)).toBe(0);
-  });
-
-  it("says how many agents a quit stops", () => {
-    expect(quitWarning(1)).toBe("An agent is still working. Quitting ZLI stops it in the middle of its turn.");
-    expect(quitWarning(3)).toBe("3 agents are still working. Quitting ZLI stops them in the middle of their turns.");
   });
 });

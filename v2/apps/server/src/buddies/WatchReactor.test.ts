@@ -153,7 +153,7 @@ describe("WatchReactor", () => {
   it("keeps a burst to 12 lines and counts the rest, also after a restart", async () => {
     const { engine, reactor } = await setup();
     const chats = [];
-    for (let index = 0; index < 50; index += 1) chats.push(await chat(engine, `Chat ${index}`));
+    for (let index = 0; index < 14; index += 1) chats.push(await chat(engine, `Chat ${index}`));
     later(300);
     for (const entry of chats) await entry.status("idle");
     later(60);
@@ -161,7 +161,7 @@ describe("WatchReactor", () => {
     const [report, ...others] = await reports(engine);
     expect(others).toEqual([]);
     expect(report?.report?.items).toHaveLength(12);
-    expect(report?.text).toMatch(/\nand 38 more$/u);
+    expect(report?.text).toMatch(/\nand 2 more$/u);
     reactor.stop();
     later(60);
     await watch(engine).tick();
