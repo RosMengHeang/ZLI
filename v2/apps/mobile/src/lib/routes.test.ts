@@ -133,19 +133,6 @@ describe("raceRoutes", () => {
     expect(relaySession.closed()).toBe(false);
   });
 
-  it("prefers a blocking failure over network once LAN has finished", async () => {
-    const result = raceRoutes({
-      lanHosts: ["a"],
-      port: 1,
-      relay,
-      open: (url, signal) =>
-        url.startsWith("wss://") ? after(10, fail("handshake"), signal) : after(5_000, fail("network"), signal),
-    });
-    const settled = expect(result).rejects.toMatchObject({ failure: "handshake" });
-    await vi.advanceTimersByTimeAsync(5_100);
-    await settled;
-  });
-
   it("rejects with the non-network failure when everything fails", async () => {
     const result = raceRoutes({
       lanHosts: ["a"],

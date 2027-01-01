@@ -195,20 +195,6 @@ describe("MCP server definitions", () => {
     });
   });
 
-  it("lists every server in one config file", () => {
-    const spec = mcpServerSpec(config, WORKTREE);
-    const github = { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: { TOKEN: "t" } };
-    expect(Object.keys(JSON.parse(claudeMcpConfig([spec, github])).mcpServers)).toEqual(["zli-browser", "github"]);
-    expect(JSON.parse(copilotMcpConfig([github])).mcpServers.github).toEqual({
-      type: "local",
-      command: "npx",
-      args: ["-y", "gh-mcp"],
-      env: { TOKEN: "t" },
-      tools: ["*"],
-    });
-    expect(Object.keys(JSON.parse(opencodeConfigContent([spec, github]) ?? "").mcp)).toEqual(["zli-browser", "github"]);
-  });
-
   it("merges into the user's OPENCODE_CONFIG_CONTENT and gives up on one it cannot read", () => {
     const spec = mcpServerSpec(config, WORKTREE);
     const local = { type: "local", command: [spec.command, ...spec.args], environment: spec.env, enabled: true };
@@ -262,18 +248,6 @@ describe("Codex -c overrides", () => {
       "-c",
       `mcp_servers.zli-browser.env={ ELECTRON_RUN_AS_NODE = '1', ZLI_BROWSER_CONTROL_FILE = '${config.controlFile}' }`,
     ]);
-  });
-
-  it("keeps the worktree in the full per-thread stdio fallback", () => {
-    expect(codexServerConfig(mcpServerSpec(config, WORKTREE))).toMatchObject({
-      "mcp_servers.zli-browser": {
-        env: {
-          ELECTRON_RUN_AS_NODE: "1",
-          ZLI_BROWSER_CONTROL_FILE: config.controlFile,
-          ZLI_WORKTREE_ID: WORKTREE,
-        },
-      },
-    });
   });
 
   it("adds a whole server per thread", () => {

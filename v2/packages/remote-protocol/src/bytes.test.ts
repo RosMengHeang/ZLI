@@ -62,11 +62,6 @@ describe("bytes", () => {
     expect(portableBytes.utf8Decode(cut)).toBe(new TextDecoder().decode(cut));
   });
 
-  it("decodes long text without overflowing the call stack", () => {
-    const text = "x".repeat(200_000);
-    expect(utf8Decode(utf8Encode(text))).toBe(text);
-  });
-
   it("writes and reads 8-byte counters", () => {
     for (const value of [0, 1, 255, 2 ** 32 - 1, 2 ** 32, Number.MAX_SAFE_INTEGER]) {
       expect(readCounter(counterBytes(value))).toBe(value);

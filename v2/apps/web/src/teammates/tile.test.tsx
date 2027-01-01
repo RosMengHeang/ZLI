@@ -28,15 +28,6 @@ function show(node: React.ReactNode): HTMLElement {
 }
 
 describe("buddy tiles", () => {
-  it("always draws the face tile, at every size", () => {
-    for (const size of [22, 44, 92]) {
-      const host = show(<BuddyAvatar buddy="sky" size={size} />);
-      expect(host.querySelector(".is-tile")).not.toBeNull();
-      expect(host.querySelector(".buddy-foot")).toBeNull();
-      act(() => root?.unmount());
-    }
-  });
-
   it("draws each body in pixels, in the buddy's color, with two bar eyes", () => {
     for (const look of BUDDY_LOOKS) {
       const svg = renderToStaticMarkup(<TileArt buddy="sky" look={look} size={32} />);

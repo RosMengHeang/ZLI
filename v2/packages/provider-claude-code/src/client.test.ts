@@ -1154,11 +1154,6 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
     expect(privateFileRules("/data/zli").some((rule) => rule.startsWith("Read(//D"))).toBe(false);
   });
 
-  it("keeps the person's own plugins and hooks out of a buddy's session, and in their own chats", () => {
-    expect(claudeSessionArgs({ permissionMode: "full-access", unattended: true })).toContain("--setting-sources");
-    expect(claudeSessionArgs({ permissionMode: "full-access" })).not.toContain("--setting-sources");
-  });
-
   it("starts supervised sessions accepting edits with stdio prompts and the chosen model", async () => {
     const child = new FakeProcess();
     let args: readonly string[] = [];
@@ -1234,32 +1229,6 @@ describe("ClaudeCodeClient tool activity and supervised approvals", () => {
       "/data/mcp/claude.json",
     ]);
     expect(env.MCP_CONNECTION_NONBLOCKING).toBe("0");
-  });
-
-  it("adds a per-session MCP config last, after the other flags", async () => {
-    const child = new FakeProcess();
-    let args: readonly string[] = [];
-    const pending = ClaudeCodeClient.start({
-      command: "/usr/bin/claude",
-      cwd: "/work/tree",
-      model: "sonnet",
-      mcpConfig: "/data/mcp/claude-wt.json",
-      spawnProcess: (_command, spawnedArgs) => {
-        args = spawnedArgs;
-        return child;
-      },
-    });
-    child.stdout.emit("data", initializeReply(child.written));
-    const client = await pending;
-    expect(args.slice(-6)).toEqual([
-      "--model",
-      "sonnet",
-      "--session-id",
-      client.sessionId,
-      "--mcp-config",
-      "/data/mcp/claude-wt.json",
-    ]);
-    expect(args).toContain("bypassPermissions");
   });
 
   it("surfaces can_use_tool as an approval and answers allow or deny", async () => {

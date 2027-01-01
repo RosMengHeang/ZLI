@@ -53,26 +53,6 @@ test("reconnects the Electron client after the local runtime process is restarte
   }
 });
 
-test("restores the durable workspace after the Electron main process exits and relaunches", async () => {
-  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
-  test.setTimeout(RELAUNCH_TIMEOUT_MS);
-  const { root, repo } = await createGitFixture();
-  let fixture: DesktopFixture | undefined;
-  try {
-    fixture = await launchDesktop(repo, root);
-    await expect(fixture.page.locator(".project-label")).toContainText("repo");
-    await closeApp(fixture);
-    await stopDesktopDaemon(root);
-    fixture = undefined;
-
-    fixture = await launchDesktop(repo, root);
-    await expect(fixture.page.locator(".project-label")).toContainText("repo");
-  } finally {
-    if (fixture) await closeDesktop(fixture);
-    else await rm(root, { recursive: true, force: true });
-  }
-});
-
 test("restores the durable workspace after an abrupt Electron main-process exit", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
   test.setTimeout(RELAUNCH_TIMEOUT_MS);

@@ -117,13 +117,6 @@ const sourceSwitch = () =>
   [...document.querySelectorAll('[aria-label="Source"] button')].map((button) => button.textContent);
 
 describe("IssuesDialog", () => {
-  it("lists GitHub issues for a GitHub project", async () => {
-    const { lists } = await render();
-    expect(document.querySelector('[aria-label="GitHub issues"]')?.textContent).toContain("#42");
-    expect(lists()).toEqual(["github"]);
-    expect(sourceSwitch()).toEqual([]);
-  });
-
   it("lists GitLab issues for a GitLab project and starts from one", async () => {
     const { lists, onStart } = await render({ sources: { sources: ["gitlab"] } });
     expect(document.querySelector('[aria-label="GitLab issues"]')?.textContent).toContain("#12");

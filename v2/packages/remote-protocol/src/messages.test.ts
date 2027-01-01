@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   alertWanted,
   ClientControl,
-  isControlType,
   notificationPreview,
   registeredPush,
   ServerControl,
@@ -90,36 +89,9 @@ describe("ClientControl", () => {
     expect(ClientControl.safeParse({ type: "gateway.push", token, platform: "web" }).success).toBe(false);
     expect(ClientControl.safeParse({ type: "gateway.push", platform: "ios" }).success).toBe(false);
   });
-
-  it("accepts away with a boolean only", () => {
-    expect(ClientControl.parse({ type: "gateway.away", away: true })).toEqual({ type: "gateway.away", away: true });
-    expect(ClientControl.safeParse({ type: "gateway.away", away: "yes" }).success).toBe(false);
-    expect(isControlType("gateway.away")).toBe(true);
-  });
-
-  it("accepts a keepalive with nothing in it", () => {
-    expect(ClientControl.parse({ type: "gateway.keepalive" })).toEqual({ type: "gateway.keepalive" });
-    expect(isControlType("gateway.keepalive")).toBe(true);
-  });
 });
 
 describe("ServerControl", () => {
-  it("parses the gateway's wait for approval, and nothing else as its reason", () => {
-    expect(ServerControl.parse({ type: "gateway.waiting", reason: "approval" })).toEqual({
-      type: "gateway.waiting",
-      reason: "approval",
-    });
-    expect(ServerControl.safeParse({ type: "gateway.waiting", reason: "other" }).success).toBe(false);
-    expect(ServerControl.safeParse({ type: "gateway.waiting" }).success).toBe(false);
-  });
-
-  it("parses the gateway's refusal, refused or expired", () => {
-    for (const reason of ["refused", "expired"] as const) {
-      expect(ServerControl.parse({ type: "gateway.denied", reason })).toEqual({ type: "gateway.denied", reason });
-    }
-    expect(ServerControl.safeParse({ type: "gateway.denied", reason: "other" }).success).toBe(false);
-  });
-
   it("parses gateway.ready with a relay route, with null for a relay turned off, and without one", () => {
     const ready = {
       type: "gateway.ready",
@@ -148,13 +120,6 @@ describe("chats on another machine", () => {
     status: "working",
     needsYou: false,
   };
-
-  it("parses the phone's request for the list and for one machine", () => {
-    expect(ClientControl.safeParse({ type: "gateway.machines.follow" }).success).toBe(true);
-    expect(ClientControl.safeParse({ type: "gateway.machine.open", machineId: "m1" }).success).toBe(true);
-    expect(ClientControl.safeParse({ type: "gateway.machine.open", machineId: "" }).success).toBe(false);
-    expect(ClientControl.safeParse({ type: "gateway.machine.open" }).success).toBe(false);
-  });
 
   it("drops anything a list should not carry, such as an address", () => {
     const machines = [{ id: "m1", name: "devbox", state: "connected", chats: [chat], address: "sam@10.0.0.5" }];

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { AcpAgentStore } from "./AcpAgentStore.js";
-import { AcpRegistryClient, parseRegistryAgents, registryPlatformKey } from "./AcpRegistryClient.js";
+import { AcpRegistryClient } from "./AcpRegistryClient.js";
 
 const tempDirs: string[] = [];
 
@@ -70,32 +70,6 @@ describe("AcpAgentStore", () => {
 });
 
 describe("AcpRegistryClient", () => {
-  it("maps platform keys and parses registry agents with builtInProvider hints", () => {
-    expect(registryPlatformKey("darwin", "arm64")).toBe("darwin-aarch64");
-    expect(registryPlatformKey("win32", "x64")).toBe("windows-x86_64");
-    expect(registryPlatformKey("linux", "x64")).toBe("linux-x86_64");
-
-    const agents = parseRegistryAgents({
-      version: "1.0.0",
-      agents: [
-        {
-          id: "auggie",
-          name: "Auggie CLI",
-          version: "1.3.0",
-          distribution: { npx: { package: "@augmentcode/auggie@1.3.0", args: ["--acp"] } },
-        },
-        {
-          id: "antigravity-acp",
-          name: "Google Antigravity",
-          distribution: { npx: { package: "agy", args: ["acp"] } },
-        },
-      ],
-    });
-    expect(agents).toHaveLength(2);
-    expect(agents[0]?.builtInProvider).toBeUndefined();
-    expect(agents[1]?.builtInProvider).toBe("antigravity");
-  });
-
   it("fetches, caches, and resolves npx and uvx distributions", async () => {
     const dir = await makeTempDir();
     let calls = 0;

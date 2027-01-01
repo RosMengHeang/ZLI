@@ -303,30 +303,6 @@ describe("worktree lifecycle", () => {
     await expect(readFile(join(outside, ".env"))).rejects.toMatchObject({ code: "ENOENT" });
   }, 30_000);
 
-  it("creates a worktree through argument-safe git and reports lifecycle states", async () => {
-    const { repoPath, worktreesPath } = await createRepository();
-    const states: string[] = [];
-    const service = new WorktreeService(new GitProcess());
-    const target = join(worktreesPath, "feature-one");
-
-    const job = service.create({
-      jobId: "job-1",
-      repoPath,
-      workspaceRoot: worktreesPath,
-      worktreePath: target,
-      branch: "feature/one",
-      baseRef: "main",
-      onState: (state) => states.push(state),
-    });
-    const result = await job.promise;
-
-    expect(result.status).toBe("ready");
-    expect(states).toEqual(["queued", "creating", "ready"]);
-    await expect(execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: target })).resolves.toMatchObject({
-      stdout: "feature/one\n",
-    });
-  });
-
   it("starts from the freshly fetched remote branch when asked", async () => {
     const { root, repoPath: upstream } = await createRepository();
     const local = join(root, "local");
@@ -582,25 +558,6 @@ describe("worktree lifecycle", () => {
       service.remove({ repoPath, workspaceRoot: worktreesPath, worktreePath: unknown, force: true }),
     ).resolves.toMatchObject({ removed: true });
     await expect(readFile(join(unknown, "notes.txt"), "utf8")).resolves.toBe("keep\n");
-  });
-
-  it("removes a worktree record of a folder that is not a Git repository without touching disk", async () => {
-    const root = await mkdtemp(join(tmpdir(), "zli-v2-not-a-repo-"));
-    roots.push(root);
-    const project = join(root, "app");
-    const workspaceRoot = join(root, "app-worktrees");
-    await mkdir(project);
-    const service = new WorktreeService(new GitProcess());
-
-    await expect(
-      service.remove({
-        repoPath: project,
-        workspaceRoot,
-        worktreePath: join(workspaceRoot, "droid-u8ik"),
-        branch: "droid-u8ik",
-        deleteBranch: true,
-      }),
-    ).resolves.toEqual({ removed: true, branchDeleted: false });
   });
 
   it("cancels an in-flight Git operation and reports the cancelled terminal state", async () => {

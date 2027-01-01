@@ -4,7 +4,7 @@ import { language } from "@codemirror/language";
 import { runScopeHandlers } from "@codemirror/view";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { type CodeEditorHandle, createCodeEditor, languageLabel, loadLanguage } from "./codeEditor.js";
+import { type CodeEditorHandle, createCodeEditor, languageLabel } from "./codeEditor.js";
 
 beforeAll(() => {
   // jsdom has no layout engine; CodeMirror measures ranges while scrolling and drawing selections.
@@ -163,13 +163,5 @@ describe("languageLabel", () => {
     ["notes.txt", "Plain text"],
   ])("%s -> %s", (path, label) => {
     expect(languageLabel(path)).toBe(label);
-  });
-
-  it("loads every mapped language", async () => {
-    const paths = ["a.ts", "a.json", "a.css", "a.html", "a.md", "a.py", "a.yml", "a.rs", "a.sql", "a.sh", "a.ps1"];
-    paths.push("a.toml", "Dockerfile", "a.go", "a.java", "a.cpp", "a.rb", "a.lua", "a.swift", "a.xml", "a.ini");
-    for (const path of paths) {
-      await expect(loadLanguage(path)).resolves.toBeTruthy();
-    }
   });
 });

@@ -62,7 +62,13 @@ function onlyUsedIcons(): Plugin {
 export default defineConfig({
   plugins: [onlyUsedIcons()],
   test: {
-    exclude: ["**/node_modules/**", "**/dist/**", "tests/e2e/**"],
+    // Benchmarks measure and never fail, so they only run when asked for (ZLI_PERF=1 or ZLI_SOAK_MS).
+    exclude: [
+      "**/node_modules/**",
+      "**/dist/**",
+      "tests/e2e/**",
+      ...(process.env.ZLI_PERF || process.env.ZLI_SOAK_MS ? [] : ["**/*.perf.test.{ts,tsx}"]),
+    ],
     sequence: { sequencer: SlowestFirst },
     // Vitest leaves one core free, which on a CI runner's three or four is a lot to leave idle.
     ...(process.env.CI ? { maxWorkers: availableParallelism() } : {}),

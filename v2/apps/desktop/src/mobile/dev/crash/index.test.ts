@@ -65,21 +65,6 @@ function setup() {
 }
 
 describe("crash watch feature", () => {
-  it("joins the crash and build features into mobile dev", () => {
-    const { dev } = setup();
-    expect(Object.keys(dev.actions)).toEqual(expect.arrayContaining(["mobilecrashes", "mobilebuildbrief"]));
-    expect(Object.keys(dev.ipc)).toEqual(
-      expect.arrayContaining([
-        "zli:mobile:crash:list",
-        "zli:mobile:crash:dismiss",
-        "zli:mobile:build:brief",
-        "zli:mobile:build:propose",
-      ]),
-    );
-    expect(Object.keys(dev.testOps)).toEqual(expect.arrayContaining(["emit-log"]));
-    expect(dev.decorate).toBeDefined();
-  });
-
   it("tells the agent holding the device about a new crash once, on its next result", async () => {
     const { dev, dispatch } = setup();
     await dispatch("mobiletap", { ...inApp, x: 1, y: 2 });

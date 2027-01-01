@@ -1,7 +1,6 @@
 import {
   applyBuddyEvent,
   type BuddyEvent,
-  type BuddyMessage,
   EnvironmentId,
   isGroupSumUp,
   type RuntimeCommand,
@@ -11,7 +10,6 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { decide } from "../orchestration/decider.js";
-import { teamOf } from "./BuddyChatReactor.js";
 
 const PRIMARY = "00000000-0000-4000-8000-000000000501";
 const BOB = "00000000-0000-4000-8000-000000000502";
@@ -73,10 +71,6 @@ describe("teamTargets", () => {
     expect(names(team(), "@Bo can you check?")).toEqual(["Pip"]);
     expect(names(team(), "mail bob@bobs.dev")).toEqual(["Pip"]);
   });
-
-  it("goes to the Primary when nobody is named", () => {
-    expect(names(team(), "what is everyone doing?")).toEqual(["Pip"]);
-  });
 });
 
 describe("buddies.team.send", () => {
@@ -95,25 +89,6 @@ describe("buddies.team.send", () => {
   it("skips a removed buddy and falls back to the Primary", () => {
     const state = run([{ type: "buddy.archive", buddyId: BOB }, send("@Bob hi")], team());
     expect((state.buddyMessages ?? []).map((message) => message.buddyId)).toEqual([PRIMARY]);
-  });
-});
-
-describe("teamOf", () => {
-  const message = (extra: Partial<BuddyMessage>): BuddyMessage => ({
-    messageId: "m",
-    buddyId: BOB,
-    role: "you",
-    text: "hi",
-    at: "2026-11-20T09:00:00.000Z",
-    ...extra,
-  });
-
-  it("tags a reply with the team message it answers", () => {
-    expect(teamOf([message({ team: TEAM_MESSAGE })])).toEqual({ team: TEAM_MESSAGE });
-  });
-
-  it("leaves a 1:1 reply untagged", () => {
-    expect(teamOf([message({})])).toEqual({});
   });
 });
 

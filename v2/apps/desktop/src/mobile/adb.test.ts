@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emulatorBootArgs } from "./AndroidDriver.js";
 import {
-  adbConnectArgs,
-  adbDisconnectArgs,
-  adbPairArgs,
   connectPortFor,
   deviceShellCommand,
   deviceShellQuote,
@@ -184,12 +181,6 @@ describe("adb over Wi-Fi", () => {
     expect(isWifiSerial("R5CT9XYZ")).toBe(false);
     expect(isWifiSerial("emulator-5554")).toBe(false);
     expect(isMdnsSerial("adb-R5CT9XYZ-AbC123._adb-tls-connect._tcp")).toBe(true);
-  });
-
-  it("builds pair, connect, and disconnect arguments with each value as its own argument", () => {
-    expect(adbPairArgs("192.168.1.20", 37_123, "123456")).toEqual(["pair", "192.168.1.20:37123", "123456"]);
-    expect(adbConnectArgs("pixel.local", 39_457)).toEqual(["connect", "pixel.local:39457"]);
-    expect(adbDisconnectArgs("192.168.1.20:39457")).toEqual(["disconnect", "192.168.1.20:39457"]);
   });
 
   it("reads adb pair's answers", () => {

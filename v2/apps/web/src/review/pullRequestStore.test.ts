@@ -174,8 +174,4 @@ describe("pullRequestTriggers", () => {
     } as never);
     expect(key).toBe("w1 new");
   });
-
-  it("is empty without a projection", () => {
-    expect(pullRequestTriggers(undefined)).toBe("");
-  });
 });

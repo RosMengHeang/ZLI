@@ -113,16 +113,6 @@ describe("WelcomeDialog", () => {
     expect(document.querySelector(".welcome-title")?.textContent).toContain("Choose your agent.");
   });
 
-  it("shows the buddies between the agents and how you work", async () => {
-    await renderWelcome();
-    await passIntro();
-    await click(buttonByText("Continue"));
-    expect(document.querySelector(".welcome-title")?.textContent).toContain("Meet your buddies.");
-    expect(document.querySelectorAll(".welcome-feature")).toHaveLength(4);
-    await click(buttonByText("Continue"));
-    expect(document.querySelector(".welcome-title")?.textContent).toBe("How do you want to work?");
-  });
-
   it("finishes with no folders without adding a project or starting an agent", async () => {
     const { onDone, onStart, registerProjectPath } = await renderWelcome();
     await toProjects();

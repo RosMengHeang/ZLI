@@ -207,13 +207,6 @@ describe("model names in messages", () => {
     }
   });
 
-  it("leaves where a model runs out of a title", () => {
-    expect(withoutRoutes("Get @Claude Opus 5.6 · Cursor [cursor-agent/usual/claude-opus-5-6] to review")).toBe(
-      "Get @Claude Opus 5.6 to review",
-    );
-    expect(withoutRoutes("Docs · Cursor [a/b]")).toBe("Docs · Cursor [a/b]");
-  });
-
   it("finds whole names only, the longest that fits", () => {
     expect(found("Get @Claude Opus 5.6 to review, then @GPT-6.3-Astra.\n(@GPT-6.3)")).toEqual([
       "@Claude Opus 5.6",

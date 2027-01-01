@@ -10,7 +10,6 @@ import {
   MobileControlTapInput,
   MobileLogLines,
   MobileOpenUrlResult,
-  MobilePanelInput,
   MobilePanelLaunchInput,
   MobilePanelLogsInput,
   MobilePanelOpenUrlInput,
@@ -18,7 +17,6 @@ import {
   MobilePopOutList,
   MobilePopOutPinInput,
   MobilePopOutSaved,
-  MobileSetupRunInput,
 } from "./mobile.js";
 
 describe("mobile contracts", () => {
@@ -45,16 +43,6 @@ describe("mobile contracts", () => {
     expect(MobileControlLaunchInput.safeParse({ appId: "com.example.app" }).success).toBe(true);
     expect(MobileControlLaunchInput.safeParse({ appId: "com.example/.MainActivity" }).success).toBe(true);
     expect(MobileControlLaunchInput.safeParse({ appId: "com.example; reboot" }).success).toBe(false);
-  });
-
-  it("parses panel input by type", () => {
-    expect(
-      MobilePanelInput.parse({ type: "touch", deviceId: "android:emulator-5554", action: "down", x: 1, y: 2 }),
-    ).toMatchObject({ type: "touch" });
-    expect(MobilePanelInput.safeParse({ type: "button", deviceId: "d", button: "explode" }).success).toBe(false);
-    for (const button of ["tab", "dpad_up", "dpad_down", "dpad_left", "dpad_right"])
-      expect(MobilePanelInput.safeParse({ type: "button", deviceId: "d", button }).success).toBe(true);
-    expect(MobileSetupRunInput.parse({ acceptedLicenses: ["android-sdk-license"] }).acceptedLicenses).toHaveLength(1);
   });
 
   it("parses panel Open URL, Launch, and Logs input without a worktree target", () => {

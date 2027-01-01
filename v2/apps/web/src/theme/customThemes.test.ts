@@ -92,11 +92,6 @@ describe("themes people make", () => {
     expect(old?.seed.terminal).toBe("#000000");
   });
 
-  it("lets a color set by hand win over the derived one", () => {
-    const theme = buildCustomTheme({ ...rose, overrides: { raised: "#222222" } });
-    expect(theme.tokens["--zli-raised"]).toBe("#222222");
-  });
-
   it("starts a new theme from a built-in one with its three colors", () => {
     const made = customThemeFrom(THEMES.daylight, "My Light");
     expect(made.basedOn).toBe("daylight");

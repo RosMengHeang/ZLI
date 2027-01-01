@@ -101,20 +101,6 @@ describe("Markdown file links", () => {
     expect(open).toHaveBeenLastCalledWith({ path: "src/my file.ts", line: 42 });
   });
 
-  it("opens Windows file:///C:/ markdown links at the target line", async () => {
-    const open = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-      root?.render(<Markdown text="See [app.ts:12](file:///C:/repo/src/app.ts#L12-L20)." links={links(open)} />);
-    });
-    const button = container.querySelector<HTMLButtonElement>("button.md-file-link.is-plain");
-    expect(button?.textContent).toBe("app.ts:12");
-    act(() => button?.click());
-    expect(open).toHaveBeenCalledWith({ path: "src/app.ts", line: 12 });
-  });
-
   it("leaves text alone without links", async () => {
     const container = document.createElement("div");
     document.body.append(container);

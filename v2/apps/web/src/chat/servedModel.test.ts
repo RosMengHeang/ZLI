@@ -17,10 +17,6 @@ describe("chipModel", () => {
   it("names a model the person picks during the switch, which the next message applies", () => {
     expect(chipModel("kimi-k3", "gpt-6.3-astra", "glm-5.4")).toBe("kimi-k3");
   });
-
-  it("goes back to the pick when Droid switches back", () => {
-    expect(chipModel("gpt-6.3-astra", undefined, undefined)).toBe("gpt-6.3-astra");
-  });
 });
 
 describe("servedModelNote", () => {

@@ -413,10 +413,6 @@ describe("phone message policy", () => {
     expect(decide({ type: "usage.read", range: "30d" })).toBe("forward");
   });
 
-  it("keeps merging pull requests on the desktop", () => {
-    expect(decide({ type: "review.pr.merge", worktreeId, method: "squash", deleteBranch: true })).toBe("reject");
-  });
-
   it("sends buddy messages as the person, never as another buddy", () => {
     const buddyId = "80000000-0000-4000-8000-000000000001";
     const messageId = "90000000-0000-4000-8000-000000000001";

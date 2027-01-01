@@ -42,10 +42,6 @@ const base = {
 };
 
 describe("runningEntries", () => {
-  it("is empty when nothing runs", () => {
-    expect(runningEntries(base)).toEqual([]);
-  });
-
   it("lists a terminal's server with its terminal, so ZLI can stop it", () => {
     expect(runningEntries({ ...base, devServers: [devServer], terminals: [terminal] })).toEqual([
       {

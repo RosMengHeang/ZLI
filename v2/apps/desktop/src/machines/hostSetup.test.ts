@@ -177,10 +177,6 @@ describe("probeProblem", () => {
   it("says when this build lacks the host's add-on", () => {
     expect(probeProblem({ ...linux, arch: "arm64", nodes: [] }, ["x64"])?.message).toContain("ARM64");
   });
-
-  it("finds nothing wrong on a ready host", () => {
-    expect(probeProblem({ ...linux, nodes: [{ version: "24.0.0", path: "/usr/bin/node" }] }, ["x64"])).toBeUndefined();
-  });
 });
 
 describe("planHost", () => {

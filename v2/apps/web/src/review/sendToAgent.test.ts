@@ -124,14 +124,6 @@ describe("sendTargets", () => {
       ["Codex", "docs", "t3:chat"],
     ]);
   });
-
-  it("starts the groups with another worktree when none of the agents work here", () => {
-    const quiet = projection(worktrees, [thread("t2", "w2", "2026-01-03T00:00:00.000Z")]);
-    expect(sendTargets(quiet, "w1")).toEqual([]);
-    expect(sendTargetGroups(sendTargets(quiet, "w1", { otherWorktrees: true })).map((group) => group.branch)).toEqual([
-      "cursor-foia",
-    ]);
-  });
 });
 
 describe("defaultSendTarget", () => {

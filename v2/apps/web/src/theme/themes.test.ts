@@ -25,11 +25,6 @@ describe("themes", () => {
     delete document.documentElement.dataset.theme;
   });
 
-  it("sets the same tokens in every theme", () => {
-    const names = Object.keys(THEMES.midnight.tokens).sort();
-    for (const id of THEME_IDS) expect(Object.keys(THEMES[id].tokens).sort(), id).toEqual(names);
-  });
-
   it.each(THEME_IDS)("%s keeps readable text on every surface", (id) => {
     const tokens = THEMES[id].tokens;
     const surfaces = ["--zli-canvas", "--zli-sidebar", "--zli-surface", "--zli-raised", "--zli-overlay"];

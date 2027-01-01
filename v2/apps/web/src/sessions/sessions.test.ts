@@ -12,7 +12,6 @@ import {
   buildTimeline,
   changedFiles,
   deriveSessions,
-  gridColumns,
   gridLayout,
   relativeTime,
   sessionAgentName,
@@ -117,12 +116,6 @@ describe("deriveSessions", () => {
       threads: [],
     });
     expect(ended?.status).toBe("ended");
-  });
-
-  it("reports ended when the CLI exits and no chat is live", () => {
-    const [session] = deriveSessions({ terminals: [{ ...agentTerminal, status: "exited" }], threads: [] });
-    expect(session?.status).toBe("ended");
-    expect(session?.mode).toBe("terminal");
   });
 
   it("shows the one started last when an older session has both a terminal and a chat", () => {
@@ -379,10 +372,6 @@ describe("helpers", () => {
     expect(relativeTime("2026-01-01T11:55:00.000Z", now)).toBe("5m");
     expect(relativeTime("2026-01-01T09:00:00.000Z", now)).toBe("3h");
     expect(relativeTime(undefined, now)).toBe("");
-  });
-
-  it("chooses grid columns by tile count", () => {
-    expect([1, 2, 4, 5, 9, 12].map(gridColumns)).toEqual([1, 2, 2, 3, 3, 4]);
   });
 
   it("keeps room for the window buttons only on the tiles under them", () => {

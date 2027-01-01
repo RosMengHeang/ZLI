@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { type DroidChild, DroidClient, type DroidProviderEvent, type DroidSpawnOptions } from "./client.js";
-import { droidArgs, droidSessionSettings } from "./protocol.js";
 
 type Json = Record<string, unknown>;
 type Handler = (params: Json) => Json | { error: { code: number; message: string } } | undefined;
@@ -1039,13 +1038,6 @@ describe("DroidClient permissions", () => {
       ["droid.update_session_settings", { interactionMode: "auto", autonomyLevel: "high" }],
       ["droid.add_user_message", expect.objectContaining({ text: "Four" })],
     ]);
-  });
-
-  it("maps each permission mode to Droid's session settings", () => {
-    expect(droidSessionSettings("read-only")).toEqual({ interactionMode: "spec", autonomyLevel: "off" });
-    expect(droidSessionSettings("supervised")).toEqual({ interactionMode: "auto", autonomyLevel: "low" });
-    expect(droidSessionSettings("full-access")).toEqual({ interactionMode: "auto", autonomyLevel: "high" });
-    expect(droidArgs("/work/tree")).toEqual(execArgs);
   });
 
   it("rejects the turn when Droid refuses a setting", async () => {

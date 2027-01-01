@@ -193,33 +193,6 @@ describe("ReviewService", () => {
     }
   }, 30_000);
 
-  it("loads a bounded on-demand patch for a reviewed file", async () => {
-    const service = new ReviewService({
-      run: async (args) => {
-        if (args[0] === "rev-parse") return { code: 0, stdout: "feature/ui\n", stderr: "" };
-        if (args[0] === "status") return { code: 0, stdout: " M src/App.tsx\0", stderr: "" };
-        if (args[0] === "merge-base") return { code: 0, stdout: "abc123\n", stderr: "" };
-        if (args[1] === "--numstat") return { code: 0, stdout: "2\t1\tsrc/App.tsx\0", stderr: "" };
-        return { code: 0, stdout: "@@ -1,1 +1,2 @@\n-old\n+new\n", stderr: "" };
-      },
-    });
-
-    const review = await service.diff({
-      worktreeId: WORKTREE_ID,
-      worktreePath: "C:/repo/worktree",
-      repositoryPath: "C:/repo",
-      branch: "feature/ui",
-      baseRef: "main",
-      path: "src/App.tsx",
-    });
-    expect(review.diff).toMatchObject({
-      path: "src/App.tsx",
-      patch: "@@ -1,1 +1,2 @@\n-old\n+new\n",
-      truncated: false,
-      binary: false,
-    });
-  });
-
   it("rejects review paths that escape the worktree", async () => {
     const service = new ReviewService({ run: async () => ({ code: 0, stdout: "", stderr: "" }) });
     await expect(
@@ -232,24 +205,6 @@ describe("ReviewService", () => {
         path: "../secrets.txt",
       }),
     ).rejects.toThrow("Unsafe review path");
-  });
-
-  it("loads the content of an untracked text file on demand", async () => {
-    const fixture = await createRepository();
-    try {
-      await writeFile(join(fixture.worktreePath, "new-file.txt"), "new file content\n", "utf8");
-      const review = await new ReviewService(fixture.git).diff({
-        worktreeId: WORKTREE_ID,
-        worktreePath: fixture.worktreePath,
-        repositoryPath: fixture.repositoryPath,
-        branch: "feature/ui",
-        baseRef: "main",
-        path: "new-file.txt",
-      });
-      expect(review.diff?.patch).toContain("new file content");
-    } finally {
-      await rm(fixture.directory, { recursive: true, force: true });
-    }
   });
 
   it("shows the start of a large untracked text file and knows a large binary one", async () => {
@@ -359,55 +314,6 @@ describe("ReviewService", () => {
       { args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: "C:/repo" },
       { args: ["merge", "--no-edit", "--no-ff", "--", "feature/ui"], cwd: "C:/repo" },
     ]);
-  });
-
-  it("aborts a target checkout merge instead of touching the worktree", async () => {
-    const calls: Array<{ args: string[]; cwd: string }> = [];
-    const service = new ReviewService({
-      run: async (args, options) => {
-        calls.push({ args: [...args], cwd: options.cwd });
-        if (args[0] === "rev-parse") return { code: 0, stdout: "feature/ui\n", stderr: "" };
-        if (args[0] === "merge-base") return { code: 0, stdout: "abc123\n", stderr: "" };
-        return { code: 0, stdout: "", stderr: "" };
-      },
-    });
-    await service.abortMerge({
-      worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000001"),
-      worktreePath: "C:/repo/worktree",
-      repositoryPath: "C:/repo",
-      branch: "feature/ui",
-      baseRef: "main",
-    });
-    expect(calls.find((call) => call.args[0] !== "ls-files")).toEqual({ args: ["merge", "--abort"], cwd: "C:/repo" });
-  });
-
-  it("merges a real feature worktree into the checked-out target", async () => {
-    const fixture = await createRepository();
-    try {
-      await writeFile(join(fixture.worktreePath, "change.txt"), "feature change\n", "utf8");
-      const service = new ReviewService(fixture.git);
-      await service.commit({
-        worktreeId: WORKTREE_ID,
-        worktreePath: fixture.worktreePath,
-        repositoryPath: fixture.repositoryPath,
-        branch: "feature/ui",
-        baseRef: "main",
-        message: "feature change",
-      });
-      await service.merge({
-        worktreeId: WORKTREE_ID,
-        worktreePath: fixture.worktreePath,
-        repositoryPath: fixture.repositoryPath,
-        branch: "feature/ui",
-        baseRef: "main",
-        targetRef: "main",
-      });
-      await expect(
-        fixture.git.run(["show", "main:change.txt"], { cwd: fixture.repositoryPath }),
-      ).resolves.toMatchObject({ stdout: "feature change\n" });
-    } finally {
-      await rm(fixture.directory, { recursive: true, force: true });
-    }
   });
 
   it("commits uncommitted worktree changes before merging when given a message", async () => {

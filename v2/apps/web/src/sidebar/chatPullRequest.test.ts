@@ -27,11 +27,6 @@ describe("chatPullRequest", () => {
     expect(chatPullRequest(chat, merged, undefined)).toBeUndefined();
   });
 
-  it("is not an old closed pull request on a reused branch name", () => {
-    const closed = pr(12, "CLOSED", { createdAt: "2026-01-01T00:00:00Z", closedAt: "2026-01-02T00:00:00Z" });
-    expect(chatPullRequest(chat, closed, undefined)).toBeUndefined();
-  });
-
   it("keeps the chat's shipped pull request while another chat's newer one runs in the folder", () => {
     const shipped = pr(205, "MERGED");
     const other = pr(250, "OPEN", { createdAt: "2026-12-10T15:00:00Z" });

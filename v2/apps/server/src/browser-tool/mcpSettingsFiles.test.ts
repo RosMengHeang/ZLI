@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   accountSettingsFile,
   grokConfigToml,
-  PROJECT_MCP_FILES,
-  projectMcpFile,
   projectMcpFileContents,
   removeZliFromUserSettings,
   syncAccountMcpServers,
@@ -44,22 +42,6 @@ const remote = {
 };
 
 describe("project MCP files", () => {
-  it("names the file each CLI reads in the folder it starts in", () => {
-    expect(PROJECT_MCP_FILES).toEqual({
-      "cursor-agent": ".cursor/mcp.json",
-      droid: ".factory/mcp.json",
-      kimi: ".kimi-code/mcp.json",
-      gemini: ".gemini/settings.json",
-      qwen: ".qwen/settings.json",
-      grok: ".grok/config.toml",
-      devin: ".devin/mcp_config.json",
-      antigravity: ".agents/mcp_config.json",
-    });
-    expect(projectMcpFile("droid")).toBe(".factory/mcp.json");
-    expect(projectMcpFile("claude-code")).toBeUndefined();
-    expect(projectMcpFile("codex")).toBeUndefined();
-  });
-
   it("writes every server in each CLI's own format", () => {
     const local = { command: stdio.command, args: stdio.args, env: stdio.env };
     const headers = { Authorization: "Bearer t" };

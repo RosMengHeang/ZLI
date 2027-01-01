@@ -61,7 +61,6 @@
     "peer-desktops.spec.ts": 10,
     "chat-polish.spec.ts": 9,
     "design-mode.spec.ts": 9,
-    "project-boards.spec.ts": 9,
     "quit.spec.ts": 9,
     "mobile-doctor.spec.ts": 8,
     "panels-fit.spec.ts": 8,

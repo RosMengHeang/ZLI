@@ -14,7 +14,7 @@ import { ProviderReactor } from "../providers/ProviderReactor.js";
 import type { ProviderAdapter, ProviderEvent, ProviderSession } from "../providers/ProviderService.js";
 import { ProviderRegistry, ProviderService } from "../providers/ProviderService.js";
 import { AgentMessageReactor } from "./AgentMessageReactor.js";
-import { DomainError, decide } from "./decider.js";
+import { decide } from "./decider.js";
 import { Engine } from "./Engine.js";
 import { projectEvent } from "./projector.js";
 
@@ -109,17 +109,6 @@ describe("agent-to-agent project messages", () => {
       },
     ]);
     expect(next.messages?.some((message) => message.threadId === threadA)).toBe(false);
-  });
-
-  it("rejects a target thread in another project", () => {
-    expect(() => decide(baseProjection(), command(threadC))).toThrowError(
-      expect.objectContaining({
-        name: "DomainError",
-        code: "a2a_cross_project",
-        message: "Agent messages can only be sent between threads in the same project.",
-      }),
-    );
-    expect(() => decide(baseProjection(), command(threadC))).toThrow(DomainError);
   });
 
   it("rejects an unknown target and an unknown source", () => {

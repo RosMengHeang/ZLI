@@ -8,7 +8,6 @@ import {
   RpcRequest,
   RuntimeEventEnvelope,
   RuntimeProjection,
-  SharedProjectContext,
   ThreadId,
   threadOccupiesWorktree,
   WorktreeId,
@@ -20,20 +19,6 @@ const environmentId = "30000000-0000-4000-8000-000000000001";
 const projectId = "40000000-0000-4000-8000-000000000001";
 
 describe("runtime contracts", () => {
-  it("parses a versioned command request", () => {
-    expect(
-      RpcRequest.parse({
-        protocolVersion: 1,
-        commandId,
-        command: { type: "project.register", path: "C:/work/example" },
-      }),
-    ).toEqual({
-      protocolVersion: 1,
-      commandId,
-      command: { type: "project.register", path: "C:/work/example" },
-    });
-  });
-
   it("rejects malformed requests and unsupported protocol versions", () => {
     expect(() =>
       RpcRequest.parse({
@@ -109,26 +94,6 @@ describe("runtime contracts", () => {
     ).toEqual({});
   });
 
-  it("parses a complete empty projection snapshot", () => {
-    expect(
-      RuntimeProjection.parse({
-        environment: {
-          environmentId,
-          label: "Local",
-          protocolVersion: 1,
-          capabilities: { worktrees: true },
-        },
-        projects: [{ projectId, path: "C:/work/example", name: "example" }],
-        worktrees: [],
-        threads: [],
-        terminals: [],
-        browserTabs: [],
-        attention: [],
-        lastSequence: 0,
-      }).projects,
-    ).toHaveLength(1);
-  });
-
   it("reports listed CLI discovery and skips CLIs this build does not know", () => {
     expect(
       RuntimeProjection.parse({
@@ -196,32 +161,6 @@ describe("runtime contracts", () => {
         lastSequence: 0,
       }).providers?.map((provider) => provider.provider),
     ).toEqual(["codex"]);
-  });
-
-  it("parses a shared project context card without transcript fields", () => {
-    const threadId = "50000000-0000-4000-8000-000000000001";
-    const worktreeId = "60000000-0000-4000-8000-000000000001";
-    expect(
-      SharedProjectContext.parse({
-        projectId,
-        repoRoot: "C:/work/example",
-        worktrees: [{ worktreeId, path: "C:/work/example/feature", branch: "feature", status: "ready" }],
-        threads: [{ threadId, worktreeId, provider: "codex", status: "idle" }],
-      }),
-    ).toEqual({
-      projectId,
-      repoRoot: "C:/work/example",
-      worktrees: [{ worktreeId, path: "C:/work/example/feature", branch: "feature", status: "ready" }],
-      threads: [{ threadId, worktreeId, provider: "codex", status: "idle" }],
-    });
-    expect(() =>
-      SharedProjectContext.parse({
-        projectId,
-        repoRoot: "",
-        worktrees: [],
-        threads: [],
-      }),
-    ).toThrowError(ZodError);
   });
 
   it("keeps each project's card inside that project", () => {

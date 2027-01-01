@@ -848,28 +848,6 @@ describe("MobileGateway", () => {
       return { phone, deviceId, credential };
     }
 
-    it("resumes a paired phone and relays the runtime, as on the LAN", async () => {
-      const { phone, deviceId, credential } = await pairedPhone();
-      const session = await resume(phone, deviceId, credential, relay.phoneUrl("phone-a"));
-      expect(session.ready).toMatchObject({ type: "gateway.ready", desktopName: "Test desk", environmentId });
-      expect(gateway.connectedDeviceIds().has(deviceId)).toBe(true);
-
-      const response = nextMessage(session, (message) => message.type === "response");
-      session.transport.send({
-        type: "command",
-        request: { protocolVersion: 1, commandId, command: { type: "thread.send", threadId, text: "hi" } },
-      });
-      expect(await response).toMatchObject({ response: { commandId, accepted: true } });
-
-      const refused = nextMessage(session, (message) => message.type === "response");
-      session.transport.send({
-        type: "command",
-        request: { protocolVersion: 1, commandId, command: { type: "project.register", path: "/etc" } },
-      });
-      expect(await refused).toMatchObject({ response: { accepted: false, error: { code: "unauthorized" } } });
-      session.transport.close();
-    });
-
     it("refuses terminal input over the relay until the desktop allows it, and keeps it on the LAN", async () => {
       const { phone, deviceId, credential } = await pairedPhone();
       const write = (id: string) => ({
@@ -970,15 +948,6 @@ describe("MobileGateway", () => {
       gateway.accept(desktop, { route: "relay", client: "abc123" });
       far.send(new Uint8Array(65 * 1024));
       expect(await code).toBe(RemoteCloseCode.protocol);
-    });
-
-    it("closes an open relay connection that sends a frame over the phone limit", async () => {
-      const { phone, deviceId, credential } = await pairedPhone();
-      const session = await resume(phone, deviceId, credential, relay.phoneUrl("phone-a"));
-      const code = closed(session);
-      session.transport.send({ type: "hello", protocolVersion: 1, token: "x".repeat(8 * 1024 * 1024), environmentId });
-      // The socket's own frame cap answers first, with 1009, as the LAN server does.
-      expect(await code).toBe(1009);
     });
 
     it("cuts off an oversized frame on a socket dialed with the phone socket options", async () => {

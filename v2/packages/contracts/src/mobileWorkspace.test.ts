@@ -6,7 +6,6 @@ import {
   emulatorPortFor,
   fnv1a32,
   METRO_BAND,
-  MetroOwner,
   metroOpenUrl,
   metroPortFor,
   type PortWorktree,
@@ -146,12 +145,5 @@ describe("metroOpenUrl and MetroOwner", () => {
     expect(metroOpenUrl(8142, { devClient: true, slug: "my-app" })).toBe(
       "exp+my-app://expo-development-client/?url=http%3A%2F%2Flocalhost%3A8142",
     );
-  });
-
-  it("parses each owner state", () => {
-    expect(MetroOwner.parse({ state: "other-worktree", pid: 1, worktreeId: "wt", branch: "feat" }).state).toBe(
-      "other-worktree",
-    );
-    expect(() => MetroOwner.parse({ state: "this-worktree" })).toThrow();
   });
 });

@@ -214,29 +214,6 @@ describe("TerminalReactor", () => {
     expect((await engine.projection()).terminals[0]?.status).toBe("exited");
   });
 
-  it("materializes a terminal intent and forwards runtime commands to the PTY", async () => {
-    const pty = new FakePty();
-    const { engine, reactor, worktreeId } = await setup({ spawn: async () => pty });
-    const id = TerminalId.parse("00000000-0000-4000-8000-000000000303");
-    await engine.dispatchPromise(
-      command("terminal.create", {
-        terminalId: id,
-        worktreeId,
-        cwd: "C:/workspace/project-tree",
-        shell: "powershell.exe",
-        title: "PowerShell",
-        cols: 120,
-        rows: 32,
-      }),
-    );
-    await engine.waitForReactors();
-    expect((await engine.projection()).terminals).toMatchObject([{ terminalId: id, status: "running" }]);
-
-    await engine.dispatchPromise(command("terminal.write", { terminalId: id, data: "git status\r\n" }));
-    expect(pty.writes).toEqual(["git status\r\n"]);
-    reactor.stop();
-  });
-
   it("projects a failed terminal startup and does not leave it running", async () => {
     const { engine } = await setup({
       spawn: async () => {

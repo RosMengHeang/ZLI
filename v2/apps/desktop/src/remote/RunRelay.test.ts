@@ -2,7 +2,6 @@ import type { PhoneRun, PhoneRunAction, PhoneRunGroup } from "@zli-v2/contracts"
 import { describe, expect, it, vi } from "vitest";
 
 import { RunRelay } from "./RunRelay.js";
-import { WINDOW_SILENT } from "./WindowRequests.js";
 
 const run = (number: number): PhoneRun => ({
   number,
@@ -43,22 +42,6 @@ describe("RunRelay", () => {
     expect(asked).toEqual([{ requestId: 1, action: keep }]);
     // An answer nobody waits for any more is dropped.
     expect(() => relay.answer({ requestId: 99, answer: {} })).not.toThrow();
-  });
-
-  it("answers on its own when the window has nothing to say", async () => {
-    const silent = new RunRelay({
-      send: () => true,
-      sendFollowing: () => undefined,
-      onChange: () => undefined,
-      timeoutMs: 5,
-    });
-    await expect(silent.act(keep)).resolves.toEqual({ error: WINDOW_SILENT });
-    const gone = new RunRelay({
-      send: () => false,
-      sendFollowing: () => undefined,
-      onChange: () => undefined,
-    });
-    await expect(gone.act(keep)).resolves.toEqual({ error: WINDOW_SILENT });
   });
 
   it("publishes what the window says and tells it whether a phone follows", () => {

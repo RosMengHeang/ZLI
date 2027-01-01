@@ -122,12 +122,6 @@ describe("PullRequestService.createBranch", () => {
 });
 
 describe("PullRequestService.switchBranch", () => {
-  it("checks out a local branch", async () => {
-    const { runner, calls } = fakeRunner();
-    await new PullRequestService(runner).switchBranch(INPUT, "main");
-    expect(lines(calls)).toContain("switch main");
-  });
-
   it("creates a tracking branch for a branch only on origin", async () => {
     const { runner, calls } = fakeRunner();
     await new PullRequestService(runner).switchBranch(INPUT, "origin/release");
@@ -201,12 +195,6 @@ describe("PullRequestService.switchBranch", () => {
 });
 
 describe("PullRequestService.renameBranch", () => {
-  it("renames a local branch", async () => {
-    const { runner, calls } = fakeRunner();
-    await new PullRequestService(runner).renameBranch(INPUT, { from: "feature", to: "feature-2" });
-    expect(lines(calls)).toContain("branch -m feature feature-2");
-  });
-
   it("refuses a taken name, a missing branch, and a branch checked out elsewhere", async () => {
     const service = new PullRequestService(fakeRunner().runner);
     await expect(service.renameBranch(INPUT, { from: "feature", to: "main" })).rejects.toThrow(

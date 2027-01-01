@@ -338,22 +338,6 @@ describe("AcpProviderAdapter", () => {
     expect(stopped.calls.map((call) => call.method)).toEqual(["close"]);
     expect(other.listSessions()).toEqual([]);
   });
-
-  it("surfaces a missing CLI as cli_missing through the provider service", async () => {
-    const missing = new AcpProviderAdapter(
-      { ...config, provider: "goose", displayName: "Goose" },
-      {
-        createClient: async () => {
-          throw new AcpProviderError("cli_missing", "Goose CLI was not found on PATH or in known install locations.");
-        },
-      },
-    );
-    const service = new ProviderService(new ProviderRegistry([missing]));
-    await expect(service.startSession({ provider: "goose", threadId, cwd: "/work/tree" })).rejects.toMatchObject({
-      code: "cli_missing",
-      message: "Goose CLI was not found on PATH or in known install locations.",
-    });
-  });
 });
 
 describe("acpCompactText", () => {

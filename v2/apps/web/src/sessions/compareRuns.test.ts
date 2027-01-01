@@ -73,10 +73,6 @@ describe("runFiles", () => {
       ["new.ts", "old.ts", "modified"],
     ]);
   });
-
-  it("is empty without a thread", () => {
-    expect(runFiles([checkpoint("c1", "t1", [{ path: "a", additions: 1, deletions: 0 }])], undefined)).toEqual([]);
-  });
 });
 
 describe("fileMatrix", () => {

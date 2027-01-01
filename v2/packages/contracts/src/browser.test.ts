@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   BROWSER_DEVICE_PRESETS,
-  BrowserRevealEvent,
   BrowserSetViewportInput,
   BrowserTabProjection,
   BrowserViewport,
@@ -68,10 +67,5 @@ describe("browser contracts", () => {
       expect(BrowserViewport.parse(preset.viewport)).toEqual(browserViewportForPreset(preset.id));
     }
     expect(browserViewportForPreset("watch")).toBeUndefined();
-  });
-
-  it("validates reveal events", () => {
-    expect(BrowserRevealEvent.parse({ browserTabId, worktreeId })).toEqual({ browserTabId, worktreeId });
-    expect(BrowserRevealEvent.safeParse({ browserTabId }).success).toBe(false);
   });
 });

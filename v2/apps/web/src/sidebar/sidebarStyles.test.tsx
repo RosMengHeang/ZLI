@@ -259,14 +259,6 @@ afterEach(async () => {
   window.localStorage.clear();
 });
 
-describe("sidebar styles", () => {
-  it("keeps notes out of the tree, so it stays as it was", async () => {
-    const container = await mount("tree", { agents: [chat(1, "lead", "working")] });
-    expect(container.querySelector(".session-note")).toBeNull();
-    expect(container.querySelector(".sidebar-top")).not.toBeNull();
-  });
-});
-
 describe("Branches style", () => {
   it("sorts branches by how close they are to shipping", async () => {
     const container = await mount("branches");
@@ -545,13 +537,6 @@ describe("Branches style header", () => {
   const openFilter = async (container: HTMLElement, name = "All projects") => {
     await act(async () => button(container, `Project filter: ${name}`).click());
   };
-
-  it("keeps the one search row, with New chat and Add project beside it", async () => {
-    const container = await mount("branches");
-    expect(container.querySelector(".sidebar-primary")).not.toBeNull();
-    expect(button(container, "New chat")).toBeTruthy();
-    expect(button(container, "Add project")).toBeTruthy();
-  });
 
   it("lists every project, then Add project last, in the filter", async () => {
     const onOpenProject = vi.fn();

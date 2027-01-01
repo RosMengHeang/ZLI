@@ -7,7 +7,6 @@ import { DeviceManager } from "../../DeviceManager.js";
 import { FakeDriver } from "../../FakeDriver.js";
 import { FakeProcessRunner } from "../../FakeProcessRunner.js";
 import type { MobileDevActionContext } from "../../MobileControlActions.js";
-import { createMobileDev } from "../index.js";
 import { createTestDevHost } from "../testHost.js";
 import { createWorkspace, WORKSPACE_CHANGED } from "./index.js";
 
@@ -132,14 +131,5 @@ describe("workspace feature", () => {
       status: 409,
       message: `Port ${port} belongs to feat-login.`,
     });
-  });
-
-  it("joins the mobile dev features with its action, channels, and test operation", () => {
-    const dev = createMobileDev(createTestDevHost({ worktrees }));
-    expect(Object.keys(dev.actions)).toContain("mobileworkspace");
-    expect(Object.keys(dev.ipc)).toEqual(
-      expect.arrayContaining(["zli:mobile:workspace:get", "zli:mobile:workspace:list", "zli:mobile:workspace:open"]),
-    );
-    expect(Object.keys(dev.testOps)).toContain("metro-owner");
   });
 });

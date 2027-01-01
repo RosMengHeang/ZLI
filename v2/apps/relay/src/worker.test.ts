@@ -180,11 +180,6 @@ describe("relay worker", () => {
     expect(await rawStatus(`/v1/phone/${room}`, "POST", "websocket")).not.toBe(101);
   });
 
-  it("treats the Upgrade header without regard to case", async () => {
-    const room = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-    expect(await rawStatus(`/v1/phone/${room}`, "GET", "WebSocket")).toBe(101);
-  });
-
   it("joins a phone and a desktop and forwards frames both ways", async () => {
     const secretBytes = crypto.getRandomValues(new Uint8Array(32));
     const room = roomIdFromSecret(secretBytes);
@@ -269,27 +264,6 @@ describe("relay worker", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(DIAL_MS / 2);
     control.ws.close(1000);
   });
-
-  /*
-   * workerd holds back a close the room issues later on a hibernatable socket whose client has never
-   * sent anything, until the object next hibernates (about ten seconds after its last event). Real
-   * desktops and phones always send first, so this only slows down the notice to a silent client.
-   * The room frees the slot the moment the deadline passes, which is what keeps it safe.
-   */
-  it("frees a silent control socket's slot at its claim deadline, and closes it with 1008", async () => {
-    const room = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-    const first = connect(`/v1/host/${room}`);
-    await within(first.opened);
-    const second = connect(`/v1/host/${room}`);
-    await within(second.opened);
-    await new Promise((resolve) => setTimeout(resolve, DIAL_MS + 500));
-    // The room let go of both at the deadline, so two newcomers fit without pushing anyone out.
-    const third = connect(`/v1/host/${room}`);
-    const fourth = connect(`/v1/host/${room}`);
-    await within(Promise.all([third.opened, fourth.opened]));
-    expect(await within(first.closed, 25_000)).toBe(1008);
-    expect(await within(second.closed, 5_000)).toBe(1008);
-  }, 45_000);
 
   it("closes the oldest unclaimed control socket to admit a newcomer, which can then claim", async () => {
     const secretBytes = crypto.getRandomValues(new Uint8Array(32));

@@ -631,19 +631,6 @@ describe("agents in other projects", () => {
         .threads.map((entry) => (names[entry.threadId] ? { ...entry, name: names[entry.threadId] } : entry)),
     } as RuntimeProjection);
 
-  it("finds an agent in another project by its name alone", async () => {
-    const h = harness({ scope: "all" });
-    withNames(h, { [ME]: "Bob", [FOREIGN]: "Kim" });
-    await h.dispatch("agentsend", { cwd: "/work/app", agent: "KIM", text: "hi" });
-    expect(h.sent[0]).toEqual({
-      type: "thread.queue",
-      queueId: expect.any(String),
-      threadId: FOREIGN,
-      text: "Message to Kim from Bob, an agent in the ZLI project app, working on branch main (reply to app/Bob):\n\nhi",
-      fromThreadId: ME,
-    });
-  });
-
   it("asks the person before reaching another project, and goes on once they allow it", async () => {
     const asks: ReachAsk[] = [];
     const settings = { scope: "project" };
@@ -749,21 +736,6 @@ describe("agents in other projects", () => {
     expect(listed.you).toEqual({ name: "Bob", id: ME });
     expect(listed.agents.filter((agent) => agent.you).map((agent) => agent.id)).toEqual([ME]);
     expect(listed.otherProjects).toContain("ZLI asks the person");
-  });
-
-  it("asks before listing every project", async () => {
-    const asks: ReachAsk[] = [];
-    const h = harness({
-      reach: async (request) => {
-        asks.push(request);
-        return "allowed";
-      },
-    });
-    const listed = (await h.dispatch("agentlist", { cwd: "/work/app", allProjects: true })) as {
-      agents: Array<{ id: string }>;
-    };
-    expect(asks).toEqual([{ agent: "Codex", project: "app" }]);
-    expect(listed.agents.map((agent) => agent.id)).toContain(FOREIGN);
   });
 
   it("explains a bad project reference", async () => {

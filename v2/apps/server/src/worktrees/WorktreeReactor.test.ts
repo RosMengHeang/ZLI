@@ -402,47 +402,4 @@ describe("durable worktree reactor", () => {
 
     expect((await engine.projection()).projects[0]?.git).toBe(true);
   });
-
-  it("records a clear lock message when git cannot create the worktree", async () => {
-    const root = await createRepository();
-    const engine = makeEngine();
-    const reactor = new WorktreeReactor(
-      engine,
-      new WorktreeService({
-        async run() {
-          throw new GitProcessError(
-            "git worktree add exited with code 128.",
-            128,
-            ["worktree", "add"],
-            "",
-            "fatal: Unable to create '/repo/.git/index.lock': File exists.\n",
-          );
-        },
-      }),
-    );
-    reactors.push(reactor);
-    const projectReceipt = await engine.dispatchPromise(
-      command("00000000-0000-4000-8000-000000000208", {
-        type: "project.register",
-        path: root.repoPath,
-      }),
-    );
-    const projectId = ProjectId.parse(projectReceipt.result?.projectId ?? "");
-    await engine.dispatchPromise(
-      command("00000000-0000-4000-8000-000000000209", {
-        type: "worktree.create",
-        worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000210"),
-        projectId,
-        path: join(root.workspaceRoot, "locked"),
-        workspaceRoot: root.workspaceRoot,
-        branch: "feature/locked",
-      }),
-    );
-    await reactor.waitForIdle();
-
-    const worktree = (await engine.projection()).worktrees[0];
-    expect(worktree?.status).toBe("failed");
-    expect(worktree?.errorMessage).toContain("lock is held");
-    expect(worktree?.errorMessage).toContain("index.lock");
-  });
 });

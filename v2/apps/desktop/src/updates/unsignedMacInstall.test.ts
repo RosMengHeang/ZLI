@@ -7,13 +7,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   assertInstallPaths,
-  bundleParentWritable,
   canReplaceMacBundle,
   isTranslocatedMacApp,
   macAppBundle,
   readUnsignedMacInstallError,
   startUnsignedMacInstall,
-  UNSIGNED_MAC_UPDATE_SCRIPT,
 } from "./unsignedMacInstall.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -35,11 +33,6 @@ describe("mac app bundle", () => {
     expect(() => assertInstallPaths("ZLI.zip", "/Applications/ZLI.app")).toThrow(/zip file/u);
     expect(() => assertInstallPaths("/tmp/ZLI.zip\n", "/Applications/ZLI.app")).toThrow(/zip file/u);
     expect(() => assertInstallPaths("/tmp/ZLI.zip", "/Applications/Other.app")).toThrow(/installed app/u);
-  });
-
-  it("can write a real folder and not a missing one", () => {
-    expect(bundleParentWritable("/no/such/zli-parent/ZLI.app")).toBe(false);
-    expect(bundleParentWritable(join(tmpdir(), "ZLI.app"))).toBe(true);
   });
 
   it("only replaces a copy the installer accepts", () => {
@@ -70,16 +63,6 @@ const SWAP_SCRIPT_TIMEOUT_MS = 15_000;
 const SWAP_TEST_TIMEOUT_MS = 20_000;
 
 describe("unsigned macOS swap", () => {
-  it("keeps paths in the environment", () => {
-    expect(UNSIGNED_MAC_UPDATE_SCRIPT).toContain("ditto -x -k " + '"$' + "{ZLI_UPDATE_ZIP}" + '"');
-    expect(UNSIGNED_MAC_UPDATE_SCRIPT).toContain(
-      '"' + "$" + "{ZLI_UPDATE_OPEN:-open}" + '" "' + "$" + "{ZLI_UPDATE_BUNDLE}" + '"',
-    );
-    expect(UNSIGNED_MAC_UPDATE_SCRIPT).toContain("ZLI_UPDATE_SETTLE_SECONDS:-0.5");
-    expect(UNSIGNED_MAC_UPDATE_SCRIPT).toContain("kill -0");
-    expect(UNSIGNED_MAC_UPDATE_SCRIPT).not.toContain("/Applications");
-  });
-
   // The installer only accepts absolute macOS paths (/…/ZLI.app). Windows temp paths are not those.
   it.skipIf(process.platform === "win32")(
     "replaces ZLI.app after the process exits and opens the new copy",

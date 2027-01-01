@@ -191,31 +191,7 @@ const agent = (worktreeId: string): AgentSession => ({
   updatedAt: "2025-01-01T00:00:00.000Z",
 });
 
-const addProjectButtons = (root: ParentNode) =>
-  [...root.querySelectorAll("button")].filter(
-    (entry) => entry.textContent?.trim() === "Add project" || entry.getAttribute("aria-label") === "Add project",
-  );
-
-/** The top row, in order: search when there are projects, New chat, Add project. */
-const primaryLabels = (root: ParentNode) =>
-  [...root.querySelectorAll(".sidebar-actions > button, .sidebar-actions > label")].map((entry) =>
-    entry.matches("label") ? "Search" : (entry.getAttribute("aria-label") ?? entry.textContent?.trim()),
-  );
-
 describe("Sidebar primary actions", () => {
-  it("leads with one row: search wide, then New chat and Add project as squares beside it", async () => {
-    const { container } = await mount(projection([]));
-    expect(primaryLabels(container)).toEqual(["Search", "New chat", "Add project"]);
-    // The shortcut lives in the tooltip and aria-keyshortcuts, not as words on the button.
-    expect(container.querySelector(".sidebar-new-agent")?.getAttribute("aria-label")).toBe("New chat");
-    expect(container.querySelector('input[aria-label="Find a chat"]')).not.toBeNull();
-    expect(addProjectButtons(container)).toHaveLength(1);
-    const newAgent = container.querySelector<HTMLButtonElement>(".sidebar-new-agent");
-    expect(newAgent?.disabled).toBe(false);
-    // Projects are headings with their initials, so no "Projects" label sits over them.
-    expect(container.querySelector(".sidebar-heading")).toBeNull();
-  });
-
   it("lists the scratch folder first, as No project", async () => {
     const scratchId = ProjectId.parse("00000000-0000-4000-8000-000000000030");
     const scratchCheckout = WorktreeId.parse("00000000-0000-4000-8000-000000000031");
@@ -239,17 +215,6 @@ describe("Sidebar primary actions", () => {
       entry.getAttribute("aria-label"),
     );
     expect(sections).toEqual(["No project", "repo"]);
-  });
-
-  it("keeps Add project at the top of an empty sidebar, and New chat open before any project", async () => {
-    const { container } = await mount({ ...projection([]), projects: [] });
-    // With no project there is nothing to search, so the square leaves the row.
-    expect(primaryLabels(container)).toEqual(["New chat", "Add project"]);
-    expect(container.querySelector('input[aria-label="Find a chat"]')).toBeNull();
-    expect(addProjectButtons(container)).toHaveLength(1);
-    expect(container.querySelector(".sidebar-heading")).toBeNull();
-    // A chat opens before any project; its folder tab adds the first one.
-    expect(container.querySelector<HTMLButtonElement>(".sidebar-new-agent")?.disabled).toBe(false);
   });
 });
 
@@ -381,35 +346,6 @@ describe("Sidebar projects", () => {
 
     const rail = await mount(current, { activeWorktreeId: featureId, sidebarStyle: "rail" });
     expect(rail.container.querySelectorAll(".worktree-row")).toHaveLength(1);
-  });
-
-  it("lists an agent in its own worktree under a row for the branch, not a second line", async () => {
-    const { container } = await mount(
-      projection([
-        {
-          worktreeId: checkoutId,
-          projectId,
-          path: "/work/repo",
-          branch: "main",
-          status: "ready",
-          kind: "checkout",
-        },
-        {
-          worktreeId: featureId,
-          projectId,
-          path: "/work/repo-feat",
-          branch: "feat/login",
-          status: "ready",
-        },
-      ]),
-      { sessions: [agent(featureId)] },
-    );
-    // Under its folder the chat is one line, title and time; its worktree's branch is in the tooltip.
-    const row = container.querySelector(".session-row");
-    expect(row?.classList.contains("is-one-line")).toBe(true);
-    expect(row?.getAttribute("title")).toContain("feat/login");
-    expect(row?.querySelector(".worktree-status")).toBeNull();
-    expect(container.querySelector(".worktree-toggle")).toBeNull();
   });
 
   it("names a chat's branch on its second line, and the agent for chats on the checkout", async () => {

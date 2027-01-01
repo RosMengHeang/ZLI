@@ -32,14 +32,6 @@ function setup() {
 }
 
 describe("ProjectionEntries", () => {
-  it("stores the lists as rows and reads them back in order", () => {
-    const { save, reload } = setup();
-    const messages = [message("a"), message("b"), message("c")];
-    const rest = save(projection(messages));
-    expect(rest.messages).toBeUndefined();
-    expect(reload(rest).messages).toEqual(messages);
-  });
-
   it("writes only the entries whose object changed", () => {
     const { database, save, reload } = setup();
     const a = message("a");

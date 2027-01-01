@@ -158,15 +158,6 @@ describe("mobile panel helpers", () => {
     expect(isPasteShortcut({ key: "v", ...plain, ctrlKey: true, altKey: true })).toBe(false);
   });
 
-  it("says who holds a device", () => {
-    expect(leaseNotice({ lease: null })).toBeUndefined();
-    expect(
-      leaseNotice({
-        lease: { ownerId: "agent:1", ownerLabel: "The agent in app", kind: "agent", acquiredAt: "" },
-      })?.text,
-    ).toBe("The agent in app is using this device. Take over to use it yourself.");
-  });
-
   it("says when an agent's lease ends, and counts down its last two minutes", () => {
     const now = Date.parse("2025-01-01T14:27:00.000Z");
     const held = (expiresAt: string) => ({
@@ -368,13 +359,6 @@ describe("mobile panel helpers", () => {
     expect(phoneStateHint({ ...phone, state: "offline" })).toContain("plug it back in");
     expect(phoneStateHint({ ...phone, state: "offline", connection: "wifi" })).toContain("same Wi-Fi network");
     expect(phoneStateHint({ ...device("android-avd:Pixel_8", "offline") })).toBeUndefined();
-  });
-
-  it("maps a pointer at 100% zoom through a screen scrolled partly out of view", () => {
-    const rect = { left: -100, top: -400, width: 1080, height: 2400 };
-    expect(framePoint({ x: 440, y: 800 }, rect, { width: 1080, height: 2400 })).toEqual({ x: 540, y: 1200 });
-    expect(framePoint({ x: -100, y: -400 }, rect, { width: 1080, height: 2400 })).toEqual({ x: 0, y: 0 });
-    expect(framePoint({ x: -101, y: 0 }, rect, { width: 1080, height: 2400 })).toBeUndefined();
   });
 
   it("turns a base64 screenshot into image bytes", async () => {

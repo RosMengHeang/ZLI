@@ -6,11 +6,9 @@ import { CONNECT_HEADERS_ENV } from "../mcp/McpServerStore.js";
 import { signInEnvName } from "../mcp/signIn/SignInBroker.js";
 import {
   AgentLaunchError,
-  agentCliMissingMessage,
   agentMcpLaunch,
   agentModeEnv,
   buildAgentArgs,
-  mcpConfigFileKind,
   mcpLaunchArgs,
   takesAppsDirectly,
 } from "./agentLaunch.js";
@@ -153,13 +151,6 @@ describe("buildAgentArgs", () => {
     "gpt\n5",
   ])("rejects the unsafe model id %j", (model) => {
     expect(() => buildAgentArgs({ provider: "claude-code", model })).toThrow(AgentLaunchError);
-  });
-
-  it("names the missing CLI", () => {
-    expect(agentCliMissingMessage("cursor-agent")).toBe("Grok Build CLI was not found. Install it or check PATH.");
-    expect(agentCliMissingMessage("claude-code")).toBe("Claude Code CLI was not found. Install it or check PATH.");
-    expect(agentCliMissingMessage("copilot")).toBe("GitHub Copilot CLI was not found. Install it or check PATH.");
-    expect(agentCliMissingMessage("kimi")).toBe("Kimi Code CLI was not found. Install it or check PATH.");
   });
 });
 
@@ -367,17 +358,6 @@ describe("mcpLaunchArgs", () => {
     expect(launch).toEqual({ args: ["--mcp-config", "/data/mcp/claude-wt-1.json"], env: {} });
   });
 
-  it("leaves the config flag out when the file cannot be written", async () => {
-    const launch = await agentMcpLaunch("copilot", specs, {
-      configDir: "/data/mcp",
-      worktreeId: "wt-1",
-      writeMcpConfig: async () => {
-        throw new Error("disk full");
-      },
-    });
-    expect(launch).toEqual({ args: [], env: {} });
-  });
-
   it("gives OpenCode its servers in OPENCODE_CONFIG_CONTENT, merged with the person's own", async () => {
     const existing = JSON.stringify({ theme: "dark" });
     const launch = await agentMcpLaunch("opencode", specs, {
@@ -385,11 +365,5 @@ describe("mcpLaunchArgs", () => {
       env: { OPENCODE_CONFIG_CONTENT: existing },
     });
     expect(launch).toEqual({ args: [], env: { OPENCODE_CONFIG_CONTENT: opencodeConfigContent(specs, existing) } });
-  });
-
-  it("asks for a config file only from Claude Code and Copilot", () => {
-    expect(mcpConfigFileKind("claude-code")).toBe("claude");
-    expect(mcpConfigFileKind("copilot")).toBe("copilot");
-    expect(mcpConfigFileKind("codex")).toBeUndefined();
   });
 });

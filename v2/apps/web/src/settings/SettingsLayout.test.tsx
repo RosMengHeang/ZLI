@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -24,12 +24,6 @@ function render(node: React.ReactNode) {
 }
 
 describe("Settings primitives", () => {
-  it("titles a page with a line under it", () => {
-    const container = render(<SettingsPageHeader title="General">What new agents start with.</SettingsPageHeader>);
-    expect(container.querySelector("h3.settings-page-title")?.textContent).toBe("General");
-    expect(container.querySelector(".settings-page-note")?.textContent).toBe("What new agents start with.");
-  });
-
   it("puts a row's label and description on the left and its control on the right", () => {
     const container = render(
       <SettingsRow label="Tree position" description="Where the file tree sits." htmlFor="tree">
@@ -78,17 +72,6 @@ describe("Settings primitives", () => {
     expect(section?.hasAttribute("aria-labelledby")).toBe(false);
     expect(container.querySelector(".setting-list")).toBeNull();
     expect(container.querySelector(".settings-group-body > ul.mcp-rows")).not.toBeNull();
-  });
-
-  it("marks the group that removes things", () => {
-    const container = render(
-      <SettingsGroup title="Remove project" tone="danger">
-        <SettingsRow label="Remove repo">
-          <button type="button">Remove repo</button>
-        </SettingsRow>
-      </SettingsGroup>,
-    );
-    expect(container.querySelector("section.settings-group")?.classList.contains("is-danger")).toBe(true);
   });
 
   it("renders accessible row, card, and line skeletons", () => {

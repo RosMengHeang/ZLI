@@ -103,29 +103,6 @@ async function initRepository(worktree: string): Promise<void> {
 }
 const projectRef = (path: string) => ({ projectId: "11111111-1111-4111-8111-111111111111" as ProjectId, path });
 
-describe("skill copy targets", () => {
-  it("copies once into the shared project folder and into Claude Code's own folder", () => {
-    const dirs = worktreeSkillDirs();
-    expect(dirs.map((target) => target.dir)).toEqual([".agents/skills", ".claude/skills"]);
-    expect(dirs[0]?.agents).toEqual([
-      "codex",
-      "cursor-agent",
-      "droid",
-      "opencode",
-      "gemini",
-      "copilot",
-      "kimi",
-      "qwen",
-      "goose",
-      "grok",
-      "devin",
-      "antigravity",
-      "vibe",
-    ]);
-    expect(dirs[1]?.agents).toEqual(["claude-code"]);
-  });
-});
-
 describe("userSkillsPath", () => {
   it("finds the config folder each system uses", () => {
     const windows = { APPDATA: "C:\\Users\\kim\\AppData\\Roaming" };

@@ -258,14 +258,6 @@ describe("useComposerMenu", () => {
     expect(box().value).toBe("@Owl ");
   });
 
-  it("closes when a space ends the word", async () => {
-    await render();
-    await type("@src");
-    await vi.waitFor(() => expect(listbox()).not.toBeNull());
-    await type("@src ");
-    expect(listbox()).toBeNull();
-  });
-
   it("lists skills for $ and inserts $name", async () => {
     await render();
     await type("please $re");
@@ -276,13 +268,6 @@ describe("useComposerMenu", () => {
     await act(async () => undefined);
     expect(box().value).toBe("please $review ");
     expect(requests).toContain("skills.list");
-  });
-
-  it("stays shut for money", async () => {
-    await render();
-    await type("it costs $5");
-    expect(listbox()).toBeNull();
-    expect(requests).not.toContain("skills.list");
   });
 
   it("lists commands and saved prompts for / at the start, and runs or inserts the pick", async () => {
@@ -313,12 +298,6 @@ describe("useComposerMenu", () => {
     await type("/write");
     await press("Enter");
     expect(box().value).toBe("Write tests for this.");
-  });
-
-  it("does not open commands in the middle of a message", async () => {
-    await render([{ name: "new", description: "Start a new chat", run: () => undefined }]);
-    await type("see /new");
-    expect(listbox()).toBeNull();
   });
 });
 

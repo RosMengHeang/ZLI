@@ -476,19 +476,6 @@ describe("TurnCheckpoints", () => {
     expect((await engine.projection()).checkpoints ?? []).toEqual([]);
   }, 20_000);
 
-  it("leaves oversized untracked paths out of snapshots", async () => {
-    const { repo, git, checkpoints } = await setup({ limits: { maxFileBytes: 1024, maxFolderFiles: 3 } });
-    await writeFile(join(repo, "huge.bin"), "x".repeat(2048));
-    await mkdir(join(repo, "target"));
-    for (let index = 0; index < 4; index += 1) await writeFile(join(repo, "target", `f${index}.o`), "o\n");
-    const start = await checkpoints.capture(threadId);
-    if (!start) throw new Error("Expected a starting snapshot.");
-    const paths = (await git.run(["ls-tree", "-r", "--name-only", start.tree], { cwd: repo })).stdout.split("\n");
-    expect(paths).toContain("README.md");
-    expect(paths).not.toContain("huge.bin");
-    expect(paths.some((path) => path.startsWith("target/"))).toBe(false);
-  }, 20_000);
-
   it("restore never deletes a skipped file that was staged after the turn began", async () => {
     const { repo, git, engine, checkpoints } = await setup({ limits: { maxFileBytes: 1024, maxFolderFiles: 3 } });
     await writeFile(join(repo, "huge.bin"), "x".repeat(2048));

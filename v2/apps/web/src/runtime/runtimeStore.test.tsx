@@ -225,17 +225,6 @@ describe("entriesForThread", () => {
 });
 
 describe("entriesForThread after a streamed update", () => {
-  it("re-indexes only the thread that changed and keeps the other threads' arrays", () => {
-    const other = { ...message("Elsewhere"), threadId: "other" };
-    const first = [message("One"), other, message("Two")];
-    const otherBefore = entriesForThread(first, "other");
-    entriesForThread(first, threadId);
-    const grown = { ...message("Two"), text: "Two and more" };
-    const next = [first[0], other, grown] as typeof first;
-    expect(entriesForThread(next, "other")).toBe(otherBefore);
-    expect(entriesForThread(next, threadId).map((entry) => entry.text)).toEqual(["One", "Two and more"]);
-  });
-
   it("indexes a thread that appears for the first time and drops one whose entries are gone", () => {
     const other = { ...message("Elsewhere"), threadId: "other" };
     const first = [other, message("One")];

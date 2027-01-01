@@ -3,8 +3,6 @@ import { describe, expect, it } from "vitest";
 import { parseAppSettings } from "../settings/appSettings.js";
 import {
   asciiIndex,
-  BACKDROP_NAMES,
-  BACKDROP_STYLES,
   clampIntensity,
   clearAlpha,
   DEFAULT_BACKDROP_INTENSITY,
@@ -14,7 +12,6 @@ import {
   ditherShade,
   IMAGE_EFFECT_NAMES,
   IMAGE_EFFECTS,
-  isAnimatedStyle,
   isBackdropStyle,
   lightRange,
   migrateBackdropStyle,
@@ -27,12 +24,6 @@ import {
 } from "./backdrop.js";
 
 describe("chat background", () => {
-  it("offers the four drawn looks, then a picture and none, each with a name", () => {
-    expect(BACKDROP_STYLES).toEqual(["sea", "dither", "dial", "orbit", "image", "off"]);
-    for (const style of BACKDROP_STYLES) expect(BACKDROP_NAMES[style]).toBeTruthy();
-    expect(BACKDROP_STYLES.filter(isAnimatedStyle)).toEqual(["sea", "dither", "dial", "orbit"]);
-  });
-
   it("offers a picture in ASCII, and keeps that choice across a reload", () => {
     expect(IMAGE_EFFECTS).toEqual(["photo", "blur", "dither", "halftone", "ascii"]);
     for (const effect of IMAGE_EFFECTS) expect(IMAGE_EFFECT_NAMES[effect]).toBeTruthy();

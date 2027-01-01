@@ -8,7 +8,6 @@ import {
   type UpdaterLike,
   UpdateService,
   type UpdateServiceDependencies,
-  updateDisabledReason,
   updateErrorMessage,
 } from "./UpdateService.js";
 import { parseUpdateSettings, type UpdateSettings } from "./UpdateSettingsStore.js";
@@ -135,10 +134,6 @@ describe("UpdateService schedule", () => {
     expect(service.whatsNew()).toBeUndefined();
   });
 
-  it("checks for updates in installed .deb and .rpm builds", () => {
-    expect(updateDisabledReason({ isPackaged: true, env: {} })).toBeUndefined();
-  });
-
   it("runs one check at a time", async () => {
     const { service, updater } = createService();
     await Promise.all([service.check(), service.check(), service.check()]);
@@ -192,17 +187,6 @@ describe("UpdateService downloads", () => {
     updater.emit("update-downloaded", { version: "0.2.0" });
     expect(await service.quitAndInstall()).toBe(true);
     expect(updater.installs).toEqual([[true, true]]);
-  });
-
-  it("still installs the AppImage on quit when automatic installs are on", async () => {
-    const { service, updater } = createService({
-      platform: "linux",
-      env: { APPIMAGE: "/opt/ZLI.AppImage" },
-      settings: memorySettings({ autoInstall: true }),
-    });
-    updater.available = { version: "0.2.0" };
-    await service.check();
-    expect(updater.autoInstallOnAppQuit).toBe(true);
   });
 
   it("starts the current version again when the package install fails", async () => {

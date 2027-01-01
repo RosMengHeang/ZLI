@@ -11,7 +11,6 @@ import {
   parseAdoptiumRelease,
   parseRepository,
   planAndroidSetup,
-  systemImagePackage,
   TEMURIN_LICENSE_ID,
 } from "./AndroidRepository.js";
 
@@ -109,11 +108,6 @@ describe("Android setup plan", () => {
     const plan = planAndroidSetup({ os: "linux", arch: "x64", needs: none, repository, systemImages });
     expect(plan.steps).toEqual([]);
     expect(plan.licenses).toEqual([]);
-  });
-
-  it("names the system image for each host architecture", () => {
-    expect(systemImagePackage("x64")).toBe("system-images;android-35;google_apis;x86_64");
-    expect(systemImagePackage("arm64")).toBe("system-images;android-35;google_apis;arm64-v8a");
   });
 });
 

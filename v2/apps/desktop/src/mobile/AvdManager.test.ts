@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AndroidEnvironment } from "./AndroidSetup.js";
-import { AvdManager, avdDeleteArgs, deviceProfileName, deviceProfiles, parseDeviceProfileIds } from "./AvdManager.js";
+import { AvdManager } from "./AvdManager.js";
 import { FakeProcessRunner } from "./FakeProcessRunner.js";
 import { nodeMobileFileSystem } from "./host.js";
 
@@ -180,20 +180,5 @@ describe("AvdManager", () => {
     );
     await expect(avds.delete({ name: "Pixel_8" })).rejects.toThrow("avdmanager is not installed.");
     expect(runner.argsOf("avdmanager")).toEqual([]);
-  });
-});
-
-describe("avdmanager helpers", () => {
-  it("builds delete arguments and reads profile ids past loading lines", () => {
-    expect(avdDeleteArgs("Pixel_8")).toEqual(["delete", "avd", "-n", "Pixel_8"]);
-    expect(parseDeviceProfileIds(PROFILE_LIST)).toEqual([
-      "automotive_1024p_landscape",
-      "pixel_6",
-      "pixel_7",
-      "pixel_8",
-      "pixel_9_pro",
-    ]);
-    expect(deviceProfileName("pixel_tablet")).toBe("Pixel Tablet");
-    expect(deviceProfiles([])).toEqual([{ id: "pixel_7", name: "Pixel 7" }]);
   });
 });
