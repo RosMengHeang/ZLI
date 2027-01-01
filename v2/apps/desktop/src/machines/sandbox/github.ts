@@ -23,10 +23,36 @@ export function assertLimitedToken(token: string): void {
   );
 }
 
+type GitHubUser = { login: string } & Pick<GitHubAccess, "name" | "email">;
+
+/** Asks GitHub whether the token works, and whose it is. */
+export async function gitHubUser(fetch: FetchLike, token: string): Promise<GitHubUser> {
+  assertLimitedToken(token);
+  const user = await reader(fetch, token)("/user");
+  if (!user.body) throw new Error(`GitHub answered with HTTP ${user.status}. Try again in a moment.`);
+  const { login, id, name } = user.body as { login?: string; id?: number; name?: string | null };
+  if (!login) throw new Error("GitHub returned an answer ZLI cannot read.");
+  return {
+    login,
+    name: name?.trim() || login,
+    email: `${id === undefined ? "" : `${id}+`}${login}@users.noreply.github.com`,
+  };
+}
+
 /** Asks GitHub whether the token works and can see the repository. */
 export async function checkGitHubAccess(fetch: FetchLike, token: string, repo: string): Promise<GitHubAccess> {
-  assertLimitedToken(token);
-  const get = async (path: string) => {
+  const { name, email } = await gitHubUser(fetch, token);
+  const found = await reader(fetch, token)(`/repos/${repo}`);
+  if (found.status === 404 || found.status === 403) {
+    throw new Error(`This token cannot see ${repo}. Add the repository to the token on GitHub, then try again.`);
+  }
+  if (!found.body) throw new Error(`GitHub answered with HTTP ${found.status}. Try again in a moment.`);
+  const { full_name: fullName } = found.body as { full_name?: string };
+  return { repo: fullName ?? repo, name, email };
+}
+
+function reader(fetch: FetchLike, token: string) {
+  return async (path: string) => {
     let response: Awaited<ReturnType<FetchLike>>;
     try {
       response = await fetch(`${API}${path}`, {
@@ -45,20 +71,5 @@ export async function checkGitHubAccess(fetch: FetchLike, token: string, repo: s
       throw new Error("GitHub did not accept this token. It may have expired. Make a new one and paste it here.");
     }
     return { status: response.status, body: response.ok ? (JSON.parse(await response.text()) as unknown) : undefined };
-  };
-  const user = await get("/user");
-  if (!user.body) throw new Error(`GitHub answered with HTTP ${user.status}. Try again in a moment.`);
-  const found = await get(`/repos/${repo}`);
-  if (found.status === 404 || found.status === 403) {
-    throw new Error(`This token cannot see ${repo}. Add the repository to the token on GitHub, then try again.`);
-  }
-  if (!found.body) throw new Error(`GitHub answered with HTTP ${found.status}. Try again in a moment.`);
-  const { login, id, name } = user.body as { login?: string; id?: number; name?: string | null };
-  const { full_name: fullName } = found.body as { full_name?: string };
-  if (!login) throw new Error("GitHub returned an answer ZLI cannot read.");
-  return {
-    repo: fullName ?? repo,
-    name: name?.trim() || login,
-    email: `${id === undefined ? "" : `${id}+`}${login}@users.noreply.github.com`,
   };
 }

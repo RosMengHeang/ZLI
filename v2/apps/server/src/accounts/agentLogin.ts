@@ -74,6 +74,8 @@ async function claudeLogin(context: LoginContext): Promise<AgentLogin> {
       ...withPlan(text(oauth?.subscriptionType)),
     };
   }
+  // What `claude setup-token` prints: a plan's sign-in without the files.
+  if (context.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return { status: "signed-in", method: "subscription" };
   if (context.env.ANTHROPIC_API_KEY?.trim() || text(config?.primaryApiKey)) {
     return { status: "signed-in", method: "api-key" };
   }

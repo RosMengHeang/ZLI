@@ -54,6 +54,14 @@ export class CloudProviderError extends Error {
   }
 }
 
+export type CreateSandboxInput = {
+  name?: string;
+  templateId?: string;
+  publicKey?: string;
+  /** A copy `saveCopy` made, to start from in place of a template. */
+  copyId?: string;
+};
+
 export interface CloudProviderClient {
   readonly provider: CloudProviderId;
   readonly apiUrl: string;
@@ -64,10 +72,7 @@ export interface CloudProviderClient {
   /** Runs before a sandbox is made, on services where a key added later takes minutes to reach it. */
   prepareAccess?(apiKey: string, publicKey: string): Promise<void>;
   /** May return while the sandbox still boots; the manager waits for it. A server takes ZLI's key only here. */
-  createSandbox(
-    apiKey: string,
-    input: { name?: string; templateId?: string; publicKey?: string },
-  ): Promise<CloudSandboxInfo>;
+  createSandbox(apiKey: string, input: CreateSandboxInput): Promise<CloudSandboxInfo>;
   resumeSandbox(apiKey: string, remoteId: string, currentState?: string): Promise<CloudSandboxInfo>;
   pauseSandbox?(apiKey: string, remoteId: string): Promise<CloudSandboxInfo>;
   stopSandbox?(apiKey: string, remoteId: string): Promise<CloudSandboxInfo>;
@@ -77,6 +82,9 @@ export interface CloudProviderClient {
   keepAwake?(apiKey: string, remoteId: string): Promise<void>;
   /** Gives back what `keepAwake` asked for, on services where it would otherwise stay. */
   letSleep?(apiKey: string, remoteId: string): Promise<void>;
+  /** Saves a running sandbox's disk so new ones can start from it, and returns the copy's id once it can be used. */
+  saveCopy?(apiKey: string, remoteId: string, name: string): Promise<string>;
+  deleteCopy?(apiKey: string, copyId: string): Promise<void>;
   /** Limits outgoing traffic to these domains and their subdomains, or lifts the limit. */
   setWebsites?(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void>;
 }

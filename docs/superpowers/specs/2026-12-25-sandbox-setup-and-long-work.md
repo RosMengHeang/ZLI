@@ -42,8 +42,36 @@ What ZLI does between "I want a sandbox" and "the agent finished there". Contrac
 - The page is a native view over the window, so the panel hides it whenever something covers its place, in
   the machine's own page or in the window around it.
 
+## New sandbox from a new chat
+
+- `SandboxStarter`, in the main process, owns the whole start: create, tools, sign-in, send, setup, chat. It goes
+  on while the person works elsewhere. A retry goes on from the step that failed and never makes a second machine.
+- `SandboxConnectionStore` keeps the service, one sign-in per agent, and one GitHub token, sealed by the system
+  keychain. A sandbox gets only the sign-in of the agent its chat uses. Anything that runs there can read it, and
+  the form says so; "I'll sign in on each sandbox myself" is the other choice.
+- `detectSetup` reads lockfiles, `zli.json`, and `.env.example` in the folder and suggests packages, commands, and
+  secret names. Nothing runs before the person saves it. Commands in `zli.json` run there only when the person
+  saw that exact list. A setup counts as worked once it ran to the end on a sandbox.
+- On InstaBox, E2B, and Morph, ZLI saves a copy of the first sandbox right after the agent is installed, before any
+  sign-in, secret, or project is on it, and starts the next ones from it. A copy the service no longer has is
+  forgotten and the sandbox is made without it.
+- The service's terms are agreed to once, in a system dialog that names the cost.
+
+## Computers on the same network
+
+- A computer answers on UDP port 47323 only while Share this computer is on. The answer has its name, platform,
+  public key, and addresses. ZLI asks while Settings > Machines or the place menu is open.
+- Asking to connect runs over the same Noise channel as an invitation, with a fixed, public secret, so what proves
+  the other side is the code: each side commits to a random value before it sees the other's, and both show six
+  digits made from both values and both keys. Someone in between would show different digits.
+- `PeerReconnector` looks again every 45 seconds and updates an address that changed. Away from the network it uses
+  the relay when one is set.
+
 ## Checking it without a cloud account
 
 `BOAT_API_BASE` points the Boat client at a local server. A container with `sshd` can stand in for the
 sandbox: answer `/sandboxes`, `/sandboxes/:id/sshkey`, and the keep-awake `PATCH`. A source build also needs
 `apps/desktop/dist/host/linux-x64/pty.node`, which release builds include.
+
+`tests/e2e/new-sandbox.spec.ts` does the same for InstaBox with `INSTABOX_API_URL`. With `ZLI_E2E_DOCKER=1` its
+machines are containers, Codex is installed on them from npm, and a local server stands in for the model.

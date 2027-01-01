@@ -70,6 +70,9 @@ import { reloadPlanLimits } from "../limits/limits.js";
 import { MachineFrameView, useMachineFrames } from "../machines/frames/machineFrames.js";
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import { type MoveRequest, onMoveRequest } from "../machines/move/moves.js";
+import { JoinRequestNotice } from "../machines/nearby/NearbyComputers.js";
+import { AgentTrustContext } from "../machines/newSandbox/newSandbox.js";
+import { SandboxStarts } from "../machines/newSandbox/SandboxStarts.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { buddyPageOnScreen } from "../notifications/buddyPages.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
@@ -259,17 +262,21 @@ function ShellContexts({
   installAgent,
   resetClaude,
   scratch,
+  ensureTrusted,
   children,
 }: {
   installAgent: ComponentProps<typeof AgentInstallContext.Provider>["value"];
   resetClaude: ComponentProps<typeof ClaudeResetContext.Provider>["value"];
   scratch: ScratchPlace | undefined;
+  ensureTrusted: ComponentProps<typeof AgentTrustContext.Provider>["value"];
   children: ReactNode;
 }) {
   return (
     <AgentInstallContext.Provider value={installAgent}>
       <ClaudeResetContext.Provider value={resetClaude}>
-        <ScratchPlaceContext.Provider value={scratch}>{children}</ScratchPlaceContext.Provider>
+        <ScratchPlaceContext.Provider value={scratch}>
+          <AgentTrustContext.Provider value={ensureTrusted}>{children}</AgentTrustContext.Provider>
+        </ScratchPlaceContext.Provider>
       </ClaudeResetContext.Provider>
     </AgentInstallContext.Provider>
   );
@@ -4044,7 +4051,12 @@ function WorkspaceApp() {
   );
 
   return (
-    <ShellContexts installAgent={installAgent} resetClaude={resetClaude} scratch={scratchPlace}>
+    <ShellContexts
+      installAgent={installAgent}
+      resetClaude={resetClaude}
+      scratch={scratchPlace}
+      ensureTrusted={ensureTrusted}
+    >
       <FileIndexProvider onOpenFile={openFile}>
         <div
           className={`app-shell${sidebarOpen ? "" : " is-sidebar-hidden"}${columnsLayout ? " is-columns" : ""}${sidePane ? " has-panel" : ""}`}
@@ -4148,6 +4160,15 @@ function WorkspaceApp() {
                 </div>
               ) : null}
               {bridge ? <ExpiredSignInNotice onSignInAgain={openConnectors} /> : null}
+              {bridge?.machine?.peer && bridge.machine.current().kind === "local" ? (
+                <JoinRequestNotice peer={bridge.machine.peer} />
+              ) : null}
+              {bridge?.machine?.sandbox && bridge.machine.current().kind === "local" ? (
+                <SandboxStarts
+                  sandbox={bridge.machine.sandbox}
+                  place={framedMachineId ?? (settingsSection ? "settings" : (activeSession?.sessionId ?? "start"))}
+                />
+              ) : null}
             </div>
             {!bridge ? (
               <DisconnectedState />

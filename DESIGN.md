@@ -169,6 +169,14 @@ not cover, add it to the primitives instead of styling it locally.
   Sign in. The footer says Ready only when an agent there is signed in. When ZLI
   cannot check that, it says Ready to try and still lets a chat start. The setup is saved per project and offered
   for the next sandbox. The first-run intro never shows on another machine.
+- The place menu under a new chat has New sandbox. Picking it opens New sandbox settings only while something
+  is missing: the service key, the agent's sign-in, an optional GitHub token, and the project's setup as ZLI
+  read it from its own files, all in one form. After that, Send starts the sandbox. Its progress is one card in
+  the notice stack with one line, "2 of 6. Installing the agent.", and Stop. It opens the chat by itself only
+  while the person is still where they sent it from and is not typing; otherwise the card offers Open the chat.
+- Computers on the same network that share themselves show under On this network in Settings > Machines and in
+  the place menu. Connect shows six digits on both screens; the person compares them, then allows it on the
+  other computer. A request shows as a notice there wherever that person is in the app.
 - Wherever a machine is listed (Settings > Machines, the card at the top right of a
   chat, Move chat) its state (Connected, Paused, Signed in) is plain gray
   text (`StateText`), with no dot and no fill. Only a problem takes a text

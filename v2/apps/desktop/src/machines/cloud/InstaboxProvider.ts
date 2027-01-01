@@ -9,6 +9,7 @@ import {
   type CloudProviderClient,
   CloudProviderError,
   type CloudSshAccess,
+  type CreateSandboxInput,
   type FetchLike,
   withSubdomains,
 } from "./CloudProvider.js";
@@ -17,6 +18,8 @@ import { redactCloudSecrets } from "./redact.js";
 export const DEFAULT_INSTABOX_API_URL = "https://api.instabox.sh";
 const DEFAULT_TEMPLATE = "agent-browser";
 const MAX_OPERATION_POLLS = 20;
+const COPY_TIMEOUT_MS = 5 * 60_000;
+const COPY_POLL_MS = 1_500;
 
 export type InstaboxProviderOptions = {
   apiUrl?: string;
@@ -126,9 +129,9 @@ export class InstaboxProvider implements CloudProviderClient {
     }
   }
 
-  async createSandbox(apiKey: string, input: { name?: string; templateId?: string }): Promise<CloudSandboxInfo> {
+  async createSandbox(apiKey: string, input: CreateSandboxInput): Promise<CloudSandboxInfo> {
     const body: Record<string, unknown> = {
-      templateId: input.templateId || DEFAULT_TEMPLATE,
+      ...(input.copyId ? { snapshotId: input.copyId } : { templateId: input.templateId || DEFAULT_TEMPLATE }),
       ...(input.name ? { name: input.name } : {}),
     };
     const response = await this.#request<InstaboxOperationRaw & InstaboxMachineRaw>(apiKey, "POST", "/v1/machines", {
@@ -195,6 +198,35 @@ export class InstaboxProvider implements CloudProviderClient {
       headers: { "X-Confirm-Delete": remoteId },
     });
     await this.#awaitOperationIfNeeded(apiKey, response);
+  }
+
+  async saveCopy(apiKey: string, remoteId: string, name: string): Promise<string> {
+    type Snapshot = { id?: string; status?: string; error?: string };
+    const path = `/v1/machines/${encodeURIComponent(remoteId)}/snapshots`;
+    let saved = await this.#request<Snapshot>(apiKey, "POST", path, { body: { name }, idempotent: true });
+    const id = saved.id;
+    if (!id) {
+      throw new CloudProviderError("instabox", "invalid_response", "InstaBox did not say which snapshot it saved.");
+    }
+    // A running machine is saved while it works, and the copy can be used only once that is done.
+    const deadline = this.#now() + COPY_TIMEOUT_MS;
+    while (saved.status === "pending") {
+      if (this.#now() > deadline) throw new CloudProviderError("instabox", "timeout", "InstaBox is still saving.");
+      await delay(COPY_POLL_MS);
+      saved = await this.#request<Snapshot>(apiKey, "GET", `/v1/snapshots/${encodeURIComponent(id)}`);
+    }
+    if (saved.status === "failed") {
+      const reason = redactCloudSecrets(saved.error || "InstaBox could not save the machine.");
+      throw new CloudProviderError("instabox", "snapshot_failed", reason);
+    }
+    return id;
+  }
+
+  async deleteCopy(apiKey: string, copyId: string): Promise<void> {
+    await this.#request(apiKey, "DELETE", `/v1/snapshots/${encodeURIComponent(copyId)}`, {
+      idempotent: true,
+      headers: { "X-Confirm-Delete": copyId },
+    });
   }
 
   async keepAwake(apiKey: string, remoteId: string): Promise<void> {

@@ -1,0 +1,94 @@
+/* The settings for new sandboxes, and the card that shows one on its way. */
+.sandbox-saved-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.sandbox-command {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+}
+
+.sandbox-command-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-2) var(--zli-space-3);
+  border-radius: var(--zli-radius-sm);
+  background: var(--zli-well);
+}
+
+.sandbox-command-line > code {
+  min-width: 0;
+  color: var(--zli-text);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-xs);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.sandbox-project { gap: var(--zli-space-4); }
+
+.sandbox-reasons {
+  display: grid;
+  margin: 0;
+  padding: var(--zli-space-3);
+  border-radius: var(--zli-radius-sm);
+  background: var(--zli-well);
+  color: var(--zli-muted);
+  font-size: var(--zli-text-xs);
+  gap: var(--zli-space-1-5) var(--zli-space-3);
+  grid-template-columns: auto minmax(0, 1fr);
+  list-style: none;
+}
+
+.sandbox-reasons > li { display: contents; }
+.sandbox-reasons code { justify-self: start; color: var(--zli-text); font-family: var(--zli-mono); }
+.sandbox-reasons span { overflow-wrap: anywhere; }
+
+.sandbox-env { grid-column: 1 / -1; color: var(--zli-muted); font-size: var(--zli-text-xs); }
+
+/* The card sits in the notice stack, which floats over the work. */
+.sandbox-start {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-3);
+  border-radius: 12px;
+  background: var(--zli-card);
+  box-shadow: var(--zli-shadow-pop);
+  font-size: var(--zli-text-sm);
+  pointer-events: auto;
+}
+
+.sandbox-start-head { display: flex; align-items: center; gap: var(--zli-space-2); }
+.sandbox-start-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+
+.sandbox-start-title {
+  overflow: hidden;
+  color: var(--zli-text);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sandbox-start-step { color: var(--zli-muted); font-size: var(--zli-text-xs); overflow-wrap: anywhere; }
+.sandbox-start-bar { width: 100%; }
+
+.sandbox-start-message {
+  max-height: 120px;
+  margin: 0;
+  overflow: auto;
+  color: var(--zli-text);
+  font-size: var(--zli-text-xs);
+  line-height: var(--zli-leading-normal);
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: pre-wrap;
+}
+
+.sandbox-start-message.is-error { color: var(--zli-red-ink); }
+.sandbox-start-actions { display: flex; flex-wrap: wrap; gap: var(--zli-space-1-5); }

@@ -25,6 +25,7 @@ import {
 } from "../chat/modelMentions.js";
 import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
+import { useNewSandbox } from "../machines/newSandbox/useNewSandbox.js";
 import { RunOnButton } from "../machines/runOn/RunOnButton.js";
 import { readAppSettings, resolveLaunchDefaults } from "../settings/appSettings.js";
 import { Button, IconButton } from "../ui/Button.js";
@@ -200,9 +201,35 @@ function StartChat({
   });
   const { names, shown: shownText } = useBoxNames(text, menu.skillNames, textareaRef);
 
+  const agent = provider && {
+    provider: provider as MoveAgentChoice["provider"],
+    permissionMode: startingPermission(provider, defaults.permissionMode ?? "supervised"),
+    ...(model ? { model } : {}),
+    ...(accountId ? { accountId } : {}),
+  };
+  const sandbox = useNewSandbox({
+    folder: async () => {
+      if (!project || !folderOf) throw new Error("Add a folder first.");
+      return folderOf(project);
+    },
+    projectId: project?.projectId,
+    projectName: project?.name,
+    provider,
+    agentName: provider ? providerDisplayName(provider, projection.providers) : "",
+  });
+  const [startingSandbox, setStartingSandbox] = useState(false);
+
   const send = () => {
     const typed = text.trim();
-    if (!typed) return;
+    if (!typed || startingSandbox) return;
+    if (sandbox.choice.chosen && agent) {
+      setStartingSandbox(true);
+      void sandbox
+        .start({ text: typed, agent })
+        .then((started) => started && setText(""))
+        .finally(() => setStartingSandbox(false));
+      return;
+    }
     onStart(typed, project, { ...choice, ...(provider ? { provider } : {}), ...(model ? { model } : {}) });
     setText("");
   };
@@ -289,26 +316,33 @@ function StartChat({
                 }
               />
             ) : null}
-            {provider && project && folderOf ? (
+            {agent && project && folderOf ? (
               <RunOnButton
                 text={() => text}
                 folder={() => folderOf(project)}
-                agent={{
-                  provider: provider as MoveAgentChoice["provider"],
-                  permissionMode: startingPermission(provider, defaults.permissionMode ?? "supervised"),
-                  ...(model ? { model } : {}),
-                  ...(accountId ? { accountId } : {}),
-                }}
+                agent={agent}
                 providers={projection.providers}
+                sandbox={sandbox.choice}
                 onSent={() => setText("")}
               />
             ) : null}
           </div>
-          <button type="submit" className="send-button" aria-label="Start chat" disabled={!text.trim()}>
+          <button
+            type="submit"
+            className="send-button"
+            aria-label="Start chat"
+            disabled={!text.trim() || startingSandbox}
+          >
             <Icon name="arrowUp" size={15} />
           </button>
         </div>
       </form>
+      {sandbox.problem ? (
+        <p className="inline-error" role="alert">
+          {sandbox.problem}
+        </p>
+      ) : null}
+      {sandbox.dialog}
       <p className="start-chat-note">{hint ?? "Enter starts a new chat. Shift+Enter adds a line."}</p>
       {children ? <div className="start-chat-more">{children}</div> : null}
     </div>

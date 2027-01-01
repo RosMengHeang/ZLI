@@ -43,6 +43,14 @@ describe("readAgentLogin", () => {
     });
   });
 
+  it("takes a token from `claude setup-token` as the plan's sign-in", async () => {
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: "t", ANTHROPIC_API_KEY: "k" };
+    expect(await readAgentLogin("claude-code", { home, env })).toEqual({
+      status: "signed-in",
+      method: "subscription",
+    });
+  });
+
   it("reads Codex's ChatGPT account from its id token, and an API key without one", async () => {
     const codex = join(home, ".codex");
     await mkdir(codex);

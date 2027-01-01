@@ -6,6 +6,7 @@ import {
   CLOUD_REQUEST_TIMEOUT_MS,
   CloudProviderError,
   type CloudSshAccess,
+  type CreateSandboxInput,
   withSubdomains,
 } from "./CloudProvider.js";
 import { SANDBOX_RELAY_PORT, startSandboxSsh } from "./sandboxSsh.js";
@@ -25,6 +26,7 @@ type Session = Sandbox & { domain?: string | null; envdAccessToken?: string; tra
 
 /** E2B counts from the moment it is set, not from the last use, and every account may set an hour. */
 const LIFETIME_SECONDS = 3_600;
+const COPY_TIMEOUT_MS = 5 * 60_000;
 const ENVD_PORT = 49_983;
 const DOMAIN = /^[a-z0-9.-]{1,200}$/iu;
 
@@ -58,9 +60,9 @@ export class E2bProvider extends ApiProvider {
     return this.#read(await this.call(apiKey, "GET", pathOf("sandboxes", remoteId)));
   }
 
-  async createSandbox(apiKey: string, input: { name?: string; templateId?: string }): Promise<CloudSandboxInfo> {
+  async createSandbox(apiKey: string, input: CreateSandboxInput): Promise<CloudSandboxInfo> {
     const body = {
-      templateID: input.templateId ?? "base",
+      templateID: input.copyId ?? input.templateId ?? "base",
       timeout: LIFETIME_SECONDS,
       autoPause: true,
       secure: true,
@@ -83,6 +85,22 @@ export class E2bProvider extends ApiProvider {
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
     await this.call(apiKey, "DELETE", pathOf("sandboxes", remoteId));
+  }
+
+  /** Without its memory, so a new sandbox starts with no program or token of the old one still running. */
+  async saveCopy(apiKey: string, remoteId: string, name: string): Promise<string> {
+    const body = { name, memory: false };
+    const saved = await this.call<{ snapshotID?: string }>(apiKey, "POST", pathOf("sandboxes", remoteId, "snapshots"), {
+      body,
+      timeoutMs: COPY_TIMEOUT_MS,
+    });
+    if (!saved.snapshotID) throw this.unreadable();
+    return saved.snapshotID;
+  }
+
+  async deleteCopy(apiKey: string, copyId: string): Promise<void> {
+    // A snapshot is a template with a tag after it, and only the template can be deleted.
+    await this.call(apiKey, "DELETE", pathOf("templates", copyId.replace(/:[^:/]*$/u, "")));
   }
 
   async keepAwake(apiKey: string, remoteId: string): Promise<void> {

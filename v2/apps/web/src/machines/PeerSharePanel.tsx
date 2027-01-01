@@ -16,6 +16,7 @@ import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { StateText } from "../ui/StateText.js";
 import { Switch } from "../ui/Switch.js";
+import { PairCode } from "./nearby/AskComputerDialog.js";
 
 function platformLabel(platform: PeerHostPlatform): string {
   if (platform === "macos") return "macOS";
@@ -124,7 +125,7 @@ export function PeerSharePanel({
         <div className="peer-share-head">
           <Switch
             label={`Allow paired ZLI desktops to connect to ${status?.hostName ?? "this computer"}`}
-            hint="End-to-end encrypted over LAN or a relay you choose. Every new computer needs a one-time invitation and your explicit approval."
+            hint="End-to-end encrypted over LAN or a relay you choose. Computers on your network can then see this one and ask to connect. Each needs your approval once."
             checked={status?.enabled === true}
             disabled={busy || !status}
             onChange={(checked) => void run(() => peerApi.setEnabled(checked))}
@@ -375,6 +376,12 @@ function PendingApprovalCard({
           <span className="cloud-sandbox-meta">Key fingerprint: {request.fingerprint}</span>
         </div>
       </div>
+      {request.code ? (
+        <>
+          <PairCode code={request.code} />
+          <p className="machine-note">Allow this only when {request.peerName} shows the same code.</p>
+        </>
+      ) : null}
 
       <ChoiceSegmented
         name={`peer-grant-${request.requestId}`}

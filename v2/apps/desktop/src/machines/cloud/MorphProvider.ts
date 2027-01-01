@@ -1,6 +1,12 @@
 import type { CloudProviderUsage, CloudSandboxInfo } from "@zli-v2/contracts";
 
-import { type CloudProviderClient, CloudProviderError, type CloudSshAccess, type FetchLike } from "./CloudProvider.js";
+import {
+  type CloudProviderClient,
+  CloudProviderError,
+  type CloudSshAccess,
+  type CreateSandboxInput,
+  type FetchLike,
+} from "./CloudProvider.js";
 import { jsonRequest, positiveNumber } from "./jsonRequest.js";
 
 const DEFAULT_MORPH_API_URL = "https://cloud.morph.so/api";
@@ -47,10 +53,13 @@ export class MorphProvider implements CloudProviderClient {
     return readInstance(await this.#request(apiKey, "GET", instancePath(remoteId)));
   }
 
-  async createSandbox(apiKey: string, input: { name?: string; templateId?: string }): Promise<CloudSandboxInfo> {
+  async createSandbox(apiKey: string, input: CreateSandboxInput): Promise<CloudSandboxInfo> {
     const { image, ...size } = NEW_INSTANCE;
+    const from = input.copyId
+      ? `/snapshot/${encodeURIComponent(input.copyId)}`
+      : `/image/${encodeURIComponent(input.templateId ?? image)}`;
     return readInstance(
-      await this.#request(apiKey, "POST", `/image/${encodeURIComponent(input.templateId ?? image)}/boot`, {
+      await this.#request(apiKey, "POST", `${from}/boot`, {
         ...size,
         ...(input.name ? { metadata: { name: input.name } } : {}),
       }),
@@ -68,6 +77,19 @@ export class MorphProvider implements CloudProviderClient {
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
     await this.#request(apiKey, "DELETE", instancePath(remoteId));
+  }
+
+  async saveCopy(apiKey: string, remoteId: string, name: string): Promise<string> {
+    const body = { metadata: { name }, sync: true };
+    const saved = await this.#request<{ id?: string }>(apiKey, "POST", `${instancePath(remoteId)}/snapshot`, body);
+    if (!saved.id) {
+      throw new CloudProviderError("morph", "invalid_response", "Morph Cloud did not say which snapshot it saved.");
+    }
+    return saved.id;
+  }
+
+  async deleteCopy(apiKey: string, copyId: string): Promise<void> {
+    await this.#request(apiKey, "DELETE", `/snapshot/${encodeURIComponent(copyId)}`);
   }
 
   async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {

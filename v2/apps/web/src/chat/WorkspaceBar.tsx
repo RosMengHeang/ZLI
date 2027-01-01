@@ -375,7 +375,7 @@ export function PlaceButton({
   onPick,
 }: {
   className: string;
-  icon: "folder" | "monitor" | "folderTree" | "branch";
+  icon: "folder" | "monitor" | "folderTree" | "branch" | "globe";
   /** "Local" or "Worktree", shown before the branch. */
   prefix?: string;
   /** Off, the prefix is only in the button's accessible name. */

@@ -689,6 +689,11 @@ export const PendingPeerApproval = z.object({
   peerPlatform: PeerHostPlatform,
   fingerprint: z.string().min(1).max(64),
   via: PeerTransportKind,
+  /** Set when the computer asked without an invitation. It shows the same digits, and the person compares them. */
+  code: z
+    .string()
+    .regex(/^\d{6}$/u)
+    .optional(),
   receivedAt: z.string().datetime({ offset: true }),
   expiresAt: z.string().datetime({ offset: true }),
 });
@@ -747,6 +752,22 @@ export const PeerJoinInput = z.object({
   label: z.string().trim().max(60).optional(),
 });
 export type PeerJoinInput = z.infer<typeof PeerJoinInput>;
+
+/** A computer on this network that runs ZLI with sharing on. Anyone there could send this, so it only fills a list. */
+export const NearbyComputer = z.object({
+  /** Its public key, which names it here. */
+  key: z.string().min(40).max(50),
+  name: z.string().min(1).max(80),
+  platform: PeerHostPlatform,
+  hosts: z.array(z.string().min(1).max(253)).min(1).max(8),
+  port: z.number().int().min(1).max(65_535),
+  /** The machine it is here already. */
+  machineId: MachineId.optional(),
+});
+export type NearbyComputer = z.infer<typeof NearbyComputer>;
+
+export const PeerAskInput = z.object({ key: NearbyComputer.shape.key });
+export const PeerCodeAnswer = z.object({ same: z.boolean() });
 
 export const PeerRelayConfigInput = z.object({
   relayUrl: z.string().trim().max(512).nullable(),

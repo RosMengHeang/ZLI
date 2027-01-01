@@ -165,6 +165,8 @@ export const SandboxSetup = z.object({
   ...setupShape,
   secretNames: z.array(SandboxSecretName).max(50),
   hasGitHubToken: z.boolean(),
+  /** It ran to the end on a sandbox. Changing it takes this away until it runs again. */
+  worked: z.boolean().optional(),
 });
 export type SandboxSetup = z.infer<typeof SandboxSetup>;
 

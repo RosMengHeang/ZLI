@@ -1,4 +1,11 @@
-import type { MachineId, MachineSummary, MoveAgentChoice, ProviderDiscovery, WorktreeId } from "@zli-v2/contracts";
+import type {
+  MachineId,
+  MachineSummary,
+  MoveAgentChoice,
+  NearbyComputer,
+  ProviderDiscovery,
+  WorktreeId,
+} from "@zli-v2/contracts";
 import { useState } from "react";
 
 import { type Group, PlaceButton } from "../../chat/WorkspaceBar.js";
@@ -9,18 +16,19 @@ import { Icon } from "../../ui/Icon.js";
 import { sharesOnlyProjects } from "../connectMachine.js";
 import { MachineIcon } from "../MachineIcon.js";
 import { machineStatus } from "../machineStatus.js";
+import { AskComputerDialog } from "../nearby/AskComputerDialog.js";
+import { askApi, useNearby } from "../nearby/nearby.js";
 import { useMachineView } from "../useMachineView.js";
+import type { NewSandboxChoice } from "../newSandbox/useNewSandbox.js";
 import { RunOnDialog } from "./RunOnDialog.js";
 
-/**
- * Where a new chat runs: this computer, or a machine the person added. Picking one opens what goes there.
- * With no machine added there is nothing to pick, so nothing shows; Settings, Machines adds the first one.
- */
+/** Where a new chat runs: this computer, a sandbox made for it, or a machine the person added. */
 export function RunOnButton({
   text,
   folder,
   agent,
   providers,
+  sandbox,
   onSent,
 }: {
   /** What is typed so far, read when the chat opens there. */
@@ -30,6 +38,8 @@ export function RunOnButton({
   agent: MoveAgentChoice;
   /** The agents on this computer, for names the other machine does not have. */
   providers: readonly ProviderDiscovery[] | undefined;
+  /** A sandbox made for this chat, when this ZLI can make one. */
+  sandbox?: NewSandboxChoice;
   /** The chat opened on the other machine with the text typed here. */
   onSent(): void;
 }) {
@@ -39,10 +49,20 @@ export function RunOnButton({
   const [open, setOpen] = useState(false);
   const [to, setTo] = useState<MachineId>();
   const move = machine?.move;
+  const peer = isRemoteMachine(bridge) ? undefined : askApi(machine?.peer);
+  const { found } = useNearby(peer, open);
+  const [asking, setAsking] = useState<NearbyComputer>();
   // A machine's own page sends nothing on, and an older desktop app cannot.
   if (!machine?.frames || !move || isRemoteMachine(bridge)) return null;
   const others = view?.machines.filter((entry) => entry.kind !== "local") ?? [];
-  if (others.length === 0) return null;
+  const offered = sandbox?.available === true;
+  const chosen = offered && sandbox.chosen;
+  if (others.length === 0 && !offered) return null;
+  const nearby = found?.filter((computer) => !computer.machineId) ?? [];
+  const close = (then: () => void) => () => {
+    setOpen(false);
+    then();
+  };
   const pick = (entry: MachineSummary) => {
     setOpen(false);
     setTo(entry.machineId);
@@ -50,7 +70,27 @@ export function RunOnButton({
   const groups: Group[] = [
     {
       key: "here",
-      options: [{ key: "local", label: "This computer", icon: <Icon name="monitor" size={14} />, current: true }],
+      options: [
+        {
+          key: "local",
+          label: "This computer",
+          icon: <Icon name="monitor" size={14} />,
+          current: !chosen,
+          ...(sandbox ? { run: close(sandbox.leave) } : {}),
+        },
+        ...(offered
+          ? [
+              {
+                key: "new-sandbox",
+                label: "New sandbox",
+                detail: "Makes a cloud machine for this chat when you press Send",
+                icon: <Icon name="globe" size={14} />,
+                current: chosen,
+                run: close(sandbox.choose),
+              },
+            ]
+          : []),
+      ],
     },
     {
       key: "others",
@@ -70,18 +110,42 @@ export function RunOnButton({
         };
       }),
     },
+    ...(nearby.length > 0
+      ? [
+          {
+            key: "nearby",
+            label: "On this network",
+            options: nearby.map((computer) => ({
+              key: computer.key,
+              label: computer.name,
+              side: "Connect",
+              detail: "Asks this computer to let you in, once",
+              icon: <Icon name="monitor" size={14} />,
+              run: close(() => setAsking(computer)),
+            })),
+          },
+        ]
+      : []),
     {
       key: "add",
       options: [
+        ...(offered
+          ? [
+              {
+                key: "sandbox-settings",
+                label: "Sandbox settings",
+                detail: "Service, sign-ins, and this project's setup",
+                icon: <Icon name="settings" size={14} />,
+                run: close(sandbox.configure),
+              },
+            ]
+          : []),
         {
           key: "add-machine",
           label: "Add a machine",
           detail: "Opens Settings, Machines",
           icon: <Icon name="plus" size={14} />,
-          run: () => {
-            setOpen(false);
-            requestSettings("machines");
-          },
+          run: close(() => requestSettings("machines")),
         },
       ],
     },
@@ -90,9 +154,9 @@ export function RunOnButton({
     <>
       <PlaceButton
         className="is-machine"
-        icon="monitor"
-        label="Local"
-        title="Runs on this computer"
+        icon={chosen ? "globe" : "monitor"}
+        label={chosen ? "New sandbox" : "Local"}
+        title={chosen ? "Runs on a sandbox made when you press Send" : "Runs on this computer"}
         menuLabel="Pick where this chat runs"
         open={open}
         enabled
@@ -100,6 +164,17 @@ export function RunOnButton({
         groups={groups}
         onPick={() => undefined}
       />
+      {asking && peer ? (
+        <AskComputerDialog
+          peer={peer}
+          computer={asking}
+          onConnected={(machineId) => {
+            setAsking(undefined);
+            setTo(machineId as MachineId);
+          }}
+          onClose={() => setAsking(undefined)}
+        />
+      ) : null}
       {to ? (
         <RunOnDialog
           machine={machine}
