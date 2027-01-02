@@ -111,7 +111,7 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
   document.body.append(container);
   const root = createRoot(container);
   mountedRoots.add(root);
-  await act(async () => {
+  const render = (options: MountOptions) =>
     root.render(
       <RuntimeProvider bridge={bridge}>
         <Sidebar
@@ -148,9 +148,10 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
         />
       </RuntimeProvider>,
     );
-  });
+  await act(async () => render(options));
   return {
     container,
+    update: (next: MountOptions) => act(async () => render(next)),
     unmount: () => {
       mountedRoots.delete(root);
       return act(async () => root.unmount());
@@ -556,6 +557,38 @@ describe("Sidebar projects", () => {
     // Grouping by project goes back to the project tree.
     await act(async () => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
     expect(container.querySelector(".project-label")).not.toBeNull();
+  });
+
+  it("keeps the open chat in place while it is read, and lists it on top once its turn ends", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const now = Date.now();
+    const chat = (sessionId: string, minutesAgo: number, status: AgentSession["status"] = "ready"): AgentSession => ({
+      ...agent(checkoutId),
+      sessionId,
+      mode: "chat",
+      status,
+      createdAt: new Date(now - 600 * 60_000).toISOString(),
+      updatedAt: new Date(now - minutesAgo * 60_000).toISOString(),
+      pending: { name: sessionId } as NonNullable<AgentSession["pending"]>,
+    });
+    const others = [chat("a", 10), chat("b", 20), chat("c", 30), chat("d", 40)];
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const view = await mount(current, { sessions: [...others, chat("open", 50)], activeSessionId: "open" });
+    const order = () =>
+      [...view.container.querySelectorAll(".session-row.is-activity .activity-agent")].map((name) => name.textContent);
+    const show = (open: AgentSession) => view.update({ sessions: [...others, open], activeSessionId: "open" });
+    expect(order()).toEqual(["a", "b", "c", "d", "open"]);
+
+    await show(chat("open", 5));
+    expect(order()).toEqual(["a", "b", "c", "d", "open"]);
+
+    await show(chat("open", 0, "working"));
+    expect(order()).toEqual(["open", "a", "b", "c", "d"]);
+
+    await show(chat("open", 0));
+    expect(order()).toEqual(["open", "a", "b", "c", "d"]);
   });
 
   it("moves chats archived by an older version into Settled, and unsettles them from the menu", async () => {

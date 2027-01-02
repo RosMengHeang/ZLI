@@ -60,6 +60,17 @@ export function chatSettled({
   if (askedAfter(askedAt, closedAt, since)) return false;
   return pullRequestState === "MERGED" || pullRequestState === "CLOSED";
 }
+
+/**
+ * Where the open chat sorts. It keeps the place it had when opened, so it does not move while being read. Once it
+ * runs, its place follows its latest activity, so it comes back from Working to the top rather than to its old spot.
+ */
+export function heldPlace(held: ActivityChat | undefined, open: ActivityChat | undefined): ActivityChat | undefined {
+  if (!open) return undefined;
+  if (held?.sessionId === open.sessionId && !BUSY.has(open.status)) return held;
+  return { sessionId: open.sessionId, status: open.status, updatedAt: open.updatedAt, createdAt: open.createdAt };
+}
+
 /** A chat that moved in the last hour is Recent too. */
 const RECENT_MS = 60 * 60_000;
 
@@ -67,9 +78,8 @@ const RECENT_MS = 60 * 60_000;
  * Every chat from newest to oldest: those waiting on the person first, then the working ones, then pinned ones,
  * then the rest in one list, and the settled ones at the bottom. A chat joins Needs input or Working by what it is doing
  * now, pinned or not, and drops back once it stops. Chats that moved in the last hour lead each group; each row
- * shows its own time, so the list needs no day headings. Empty groups are left out. `held` is the open chat as it
- * was when the person opened it: it keeps that place in its group while they read it, and takes its real place
- * once they leave. `statusOf` is what the chat's row shows, which counts the work of its sub-agents.
+ * shows its own time, so the list needs no day headings. Empty groups are left out. `held` is the open chat's place
+ * in its group, see heldPlace. `statusOf` is what the chat's row shows, which counts the work of its sub-agents.
  */
 export function activityGroups<T extends ActivityChat>(
   chats: readonly T[],

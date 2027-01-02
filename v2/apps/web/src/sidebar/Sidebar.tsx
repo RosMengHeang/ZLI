@@ -88,7 +88,7 @@ import { Icon } from "../ui/Icon.js";
 import { Menu, type MenuAction, MenuButton, type MenuItem, type MenuRequest } from "../ui/Menu.js";
 import { ZliLogo } from "../ui/ZliLogo.js";
 import { AgentStack, chatAgents } from "./AgentStack.js";
-import { type ActivityChat, activityGroups, canSettle, chatSettled } from "./activity.js";
+import { type ActivityChat, activityGroups, canSettle, chatSettled, heldPlace } from "./activity.js";
 import { BranchesView } from "./BranchesView.js";
 import {
   ActivityState,
@@ -524,7 +524,6 @@ export const Sidebar = memo(function Sidebar({
   };
   const threads = projection?.threads ?? [];
   const activeSession = sessions.find((session) => session.sessionId === activeSessionId);
-  // The open chat as it was when opened. The activity list keeps it there, so it does not move while being read.
   const heldChat = useRef<ActivityChat | undefined>(undefined);
   const activeRemote =
     focus && focus.machineId === openMachineId
@@ -533,14 +532,7 @@ export const Sidebar = memo(function Sidebar({
         )
       : undefined;
   const openChat: ActivityChat | undefined = activeRemote ?? activeSession;
-  if (heldChat.current?.sessionId !== openChat?.sessionId) {
-    heldChat.current = openChat && {
-      sessionId: openChat.sessionId,
-      status: openChat.status,
-      updatedAt: openChat.updatedAt,
-      createdAt: openChat.createdAt,
-    };
-  }
+  heldChat.current = heldPlace(heldChat.current, openChat);
   const runIds = new Set(runGroups.flatMap((group) => group.sessionIds));
   const groupsBySource = new Map<string, RunGroup[]>();
   for (const group of runGroups) {
