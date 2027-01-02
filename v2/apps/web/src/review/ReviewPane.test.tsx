@@ -132,7 +132,7 @@ describe("ReviewPane", () => {
 async function openSync(container: HTMLElement): Promise<void> {
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="More Git actions"]')?.click());
   const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (entry) => entry.textContent === "Compare, pull and push",
+    (entry) => entry.textContent === "Compare and pull",
   );
   await act(async () => item?.click());
 }
@@ -231,6 +231,45 @@ const button = (root: ParentNode, name: string) =>
     (candidate) => candidate.textContent === name || candidate.getAttribute("aria-label") === name,
   );
 
+const menuItem = (name: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((entry) => entry.textContent === name);
+
+const tab = (root: ParentNode, name: string) =>
+  [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((item) => item.textContent === name);
+
+describe("ReviewPane steps", () => {
+  const committed = (): NonNullable<RuntimeProjection["reviews"]> =>
+    changesReview().map((review) => ({ ...review, files: review.files.filter((file) => file.path === "done.ts") }));
+
+  it("opens the step that comes next and shows only that one", async () => {
+    const { container } = await render(undefined, gitReplies, changesReview());
+    expect(tab(container, "Commit")?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector('textarea[aria-label="Commit message"]')).not.toBeNull();
+    expect(container.querySelector(".review-pr")).toBeNull();
+
+    const next = await render(undefined, gitReplies, committed());
+    expect(tab(next.container, "Push")?.getAttribute("aria-selected")).toBe("true");
+    await act(async () => next.container.querySelector<HTMLButtonElement>(".step-dock-foot .btn-primary")?.click());
+    expect(next.commands.some((command) => command.type === "review.pr.push")).toBe(true);
+  });
+
+  it("moves between steps with the arrow keys", async () => {
+    const { container } = await render(undefined, gitReplies, changesReview());
+    const press = (key: string) =>
+      act(async () =>
+        document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+      );
+    await act(async () => tab(container, "Commit")?.focus());
+    await press("ArrowRight");
+    expect(document.activeElement).toBe(tab(container, "Push"));
+    expect(tab(container, "Push")?.getAttribute("aria-selected")).toBe("true");
+    await press("End");
+    expect(document.activeElement).toBe(tab(container, "Checks"));
+    await press("ArrowRight");
+    expect(document.activeElement).toBe(tab(container, "Commit"));
+  });
+});
+
 describe("ReviewPane staging", () => {
   it("shows each file's staging state and commits only staged files when some are staged", async () => {
     const { container } = await render(undefined, () => undefined, changesReview());
@@ -314,7 +353,9 @@ describe("ReviewPane staging", () => {
             : gitReplies(command),
       changesReview(),
     );
-    await act(async () => button(container, "Stashes (0)")?.click());
+    expect(button(container, "Stashes (0)")).toBeUndefined();
+    await act(async () => button(container, "More Git actions")?.click());
+    await act(async () => menuItem("Stash changes…")?.click());
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Stash message"]');
     await act(async () => {
       if (!input) return;

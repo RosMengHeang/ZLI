@@ -168,6 +168,7 @@ test("creates a draft pull request from the Changes panel and opens it", async (
     await togglePanel(page, "Changes");
     await page.getByRole("button", { name: "Refresh changes" }).click();
     const section = page.getByRole("group", { name: "Pull request" });
+    await page.getByRole("tab", { name: /^Pull request/u }).click();
     await expect(section).toContainText("No pull request");
 
     await section.getByRole("button", { name: "Create PR" }).click();
@@ -179,9 +180,12 @@ test("creates a draft pull request from the Changes panel and opens it", async (
     const commitMessage = page.getByLabel("Commit message");
     await expect(commitMessage).toBeFocused();
     await commitMessage.fill("Add a greeting");
-    await page.getByRole("button", { name: "Commit all changes" }).click();
+    await page.getByRole("button", { name: "Commit 1 file" }).click();
     await expect.poll(() => git(worktreePath, ["log", "-1", "--format=%s"])).toBe("Add a greeting");
 
+    // The step moved on by itself; the pull request can still be opened without pushing first.
+    await expect(page.getByRole("tab", { name: /^Push/u })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: /^Pull request/u }).click();
     await section.getByRole("button", { name: "Create PR" }).click();
     await expect(dialog.getByLabel("Title")).toHaveValue("Add a greeting");
     await expect(dialog.getByLabel("Description")).toHaveValue("- Add a greeting");
@@ -206,7 +210,7 @@ test("creates a draft pull request from the Changes panel and opens it", async (
     await expect(section).toContainText("#7");
     await expect(section).toContainText("Draft");
     await expect(section.getByRole("button", { name: "Create PR" })).toHaveCount(0);
-    await section.getByRole("button", { name: "View PR" }).click();
+    await section.getByRole("button", { name: "Open PR" }).click();
     await expect.poll(() => page.evaluate(() => window.zli?.test?.takeExternalUrl?.())).toBe(PR_URL);
   } finally {
     if (fixture) await closeDesktop(fixture);

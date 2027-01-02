@@ -62,8 +62,6 @@ span.review-file-check { cursor: default; }
 .diff-composer-label .is-mono { color: var(--zli-text); font-family: var(--zli-mono); font-size: .95em; overflow-wrap: anywhere; }
 .diff-composer-input { min-height: 64px; font-size: var(--zli-text-sm); }
 .diff-composer-actions, .review-comment-edit-actions { display: flex; justify-content: flex-end; gap: var(--zli-space-2); }
-.review-actions { display: flex; flex: 0 0 auto; flex-direction: column; gap: var(--zli-space-2); padding: var(--zli-space-3) var(--zli-space-3) var(--zli-space-3) var(--zli-space-4); border-top: 1px solid var(--zli-border); background: var(--zli-well); }
-.review-commit, .review-merge { display: flex; align-items: center; gap: var(--zli-space-2); }
 .review-stash { display: flex; flex-direction: column; gap: var(--zli-space-1-5); }
 .review-stash-toggle { display: inline-flex; align-self: flex-start; align-items: center; gap: var(--zli-space-1); height: var(--zli-control-xs); padding: 0 var(--zli-space-1); margin-left: calc(var(--zli-space-1) * -1); border: 0; border-radius: var(--zli-radius-xs); background: transparent; color: var(--zli-muted); cursor: default; font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
 .review-stash-toggle:hover { background: var(--zli-hover); color: var(--zli-text); }
@@ -80,7 +78,6 @@ span.review-file-check { cursor: default; }
 .review-stash-note { margin: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .review-stash-error { display: flex; align-items: flex-start; gap: var(--zli-space-1-5); margin: 0; }
 .review-stash-error > svg { flex: 0 0 auto; margin-top: 2px; }
-.review-commit .input { min-width: 0; flex: 1; }
 .btn.is-spinning > svg { animation: zli-spin 900ms linear infinite; }
 .review-pane > .inline-error { display: flex; align-items: flex-start; gap: var(--zli-space-1-5); margin: 0 var(--zli-space-4) var(--zli-space-2-5); }
 .review-pane > .inline-error > svg { margin-top: 2px; }
@@ -138,16 +135,15 @@ span.review-file-check { cursor: default; }
 .send-comments-dialog .is-mono { font-family: var(--zli-mono); font-size: .95em; }
 
 /* ---------- Pull request ---------- */
-.review-pr { display: flex; min-width: 0; flex-direction: column; gap: var(--zli-space-1-5); margin: 0; padding: 0; border: 0; }
+/* A fieldset's inner box does not stretch, so its content is laid out by the card and the buttons reach the bottom. */
+.review-pr { display: contents; }
 .review-pr-line { display: flex; min-width: 0; min-height: var(--zli-control-sm); align-items: center; gap: var(--zli-space-2); }
 .review-pr-flash { color: var(--zli-dim); font-size: var(--zli-text-xs); animation: zli-fade-in var(--zli-duration-fast) var(--zli-ease); }
 .review-pr-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--zli-space-1); margin-left: auto; }
 .pr-checks-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-dim); cursor: default; }
 .pr-checks-toggle:hover { color: var(--zli-text); }
 .pr-checks-toggle:focus-visible { outline: 2px solid var(--zli-accent-line); outline-offset: 1px; }
-.pr-checks { display: flex; min-width: 0; flex: 1 0 100%; flex-direction: column; gap: var(--zli-space-1-5); }
-.pr-checks-summary { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: var(--zli-space-1-5); }
-.pr-check-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.pr-check-list { display: flex; max-height: 148px; flex: 0 1 auto; flex-direction: column; overflow: auto; scrollbar-width: thin; gap: 1px; margin: 0; padding: 0; list-style: none; }
 .pr-check { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-1-5); min-height: 24px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .pr-check > svg { flex: 0 0 auto; }
 .pr-check.is-passed > svg { color: var(--zli-green); }
@@ -155,6 +151,8 @@ span.review-file-check { cursor: default; }
 .pr-check.is-pending > svg { color: var(--zli-amber); }
 .pr-check.is-skipped > svg { color: var(--zli-dim); }
 .pr-check-name { min-width: 0; flex: 1; overflow: hidden; font-family: var(--zli-mono); text-overflow: ellipsis; white-space: nowrap; }
+.pr-check-state { color: var(--zli-dim); }
+.pr-check.is-failed .pr-check-state { color: var(--zli-red); }
 .pr-comments { display: flex; min-width: 0; flex: 1 0 100%; flex-direction: column; gap: var(--zli-space-1); }
 .pr-comments-header { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-1-5); }
 .pr-comments-status { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--zli-space-1-5); color: var(--zli-muted); font-size: var(--zli-text-xs); }
@@ -177,11 +175,11 @@ span.review-file-check { cursor: default; }
 .pr-comment-form-actions { display: flex; justify-content: flex-end; gap: var(--zli-space-1); }
 .pr-review-body { min-height: 104px; font-size: var(--zli-text-sm); }
 .send-preview-loading { display: flex; align-items: center; gap: var(--zli-space-2); }
-.review-pr-state { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--zli-space-1-5); color: var(--zli-muted); font-size: var(--zli-text-sm); }
-.review-pr-state:has(.review-pr-number) { flex: 1 0 auto; flex-wrap: wrap; }
+.review-pr-state { display: flex; min-width: 0; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1-5); color: var(--zli-muted); font-size: var(--zli-text-sm); }
 .review-pr-state > span:last-child:not(.badge) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review-pr-state > .badge { flex: 0 0 auto; }
 .review-pr-state > svg { flex: 0 0 auto; color: var(--zli-dim); }
+.review-pr-state.is-problem { flex-wrap: nowrap; }
 .review-pr-state.is-problem > svg { color: var(--zli-amber); }
 .review-pr-state.is-problem > span:last-child { white-space: normal; }
 .review-pr-number { color: var(--zli-text); font-family: var(--zli-mono); font-variant-numeric: tabular-nums; }
@@ -281,10 +279,9 @@ span.review-file-check { cursor: default; }
 .pr-code-diff { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: auto; }
 .pr-code-diff .review-diff-panel { margin: 0; border: 0; border-radius: 0; background: transparent; }
 
-/* A clean worktree: one calm line in the middle, and only the stash and pull request rows below it. */
+/* A clean worktree: one calm line in the middle, with the dock below it. */
 .review-clean { display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .review-clean > .empty-state { flex: 1; }
-.review-actions.is-clean { gap: var(--zli-space-1-5); }
 .review-pr-quiet { margin: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 /* A narrow panel wraps the sync buttons under the branch picker instead of squeezing the branch name away. */
 .review-toolbar { flex-wrap: wrap; row-gap: var(--zli-space-1); }
@@ -331,19 +328,6 @@ span.review-file-check { cursor: default; }
 .review-diff-head .review-file-name { display: flex; min-width: 0; flex: 1; align-items: baseline; gap: var(--zli-space-2); margin-left: var(--zli-space-1); font-family: inherit; }
 .review-diff-place { flex: 0 0 auto; margin-right: var(--zli-space-1); color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
 .review-body.is-reading .review-diff-panel { margin: 0; border: 0; border-radius: 0; background: transparent; }
-
-/* The commit area: a message box, then Commit with its menu and Push, then merging on one quiet line. */
-.review-actions { gap: var(--zli-space-2); padding: var(--zli-space-2-5) var(--zli-space-3) var(--zli-space-3); background: var(--zli-surface); }
-.review-commit { flex-direction: column; align-items: stretch; gap: var(--zli-space-2); }
-.review-commit-message { min-height: 52px; max-height: 160px; padding: var(--zli-space-2) var(--zli-space-2-5); border-radius: var(--zli-radius-md); background: var(--zli-well); font: inherit; font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); resize: vertical; }
-.review-commit-row { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-2); }
-.review-commit-split { display: flex; min-width: 0; flex: 1; }
-.review-commit-split > .btn:first-child { min-width: 0; flex: 1; justify-content: center; border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.review-commit-split > .review-commit-more { flex: 0 0 auto; border-top-left-radius: 0; border-bottom-left-radius: 0; box-shadow: inset 1px 0 0 rgba(0, 0, 0, .22); }
-.review-merge { gap: var(--zli-space-1-5); color: var(--zli-dim); font-size: var(--zli-text-xs); }
-.review-merge-label { flex: 0 0 auto; white-space: nowrap; }
-.review-merge .review-branch-picker { flex: 0 1 auto; min-width: 72px; max-width: 160px; }
-.review-merge > .btn:first-of-type { margin-left: auto; }
 
 /* ---------- Pull requests page ---------- */
 /* Every pull request down the left like an inbox, in the order picked in the sort bar, the chosen one on the right. */
@@ -435,22 +419,9 @@ span.review-file-check { cursor: default; }
 .review-summary-row { padding: 2px var(--zli-space-1) 0 var(--zli-space-2-5); }
 .review-summary { font-size: var(--zli-text-2xs); font-weight: 400; }
 
-/* Ship: connected round nodes, done green with a check, the current one ringed orange, the rest gray. */
-.ship-pipe { position: relative; flex: 0 0 auto; padding: 12px 6px; overflow: hidden; }
-.ship-steps { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 0; list-style: none; }
-.ship-steps::before { position: absolute; top: 12px; right: 12.5%; left: 12.5%; border-top: 1px solid var(--zli-border-strong); content: ""; }
-.ship-step { position: relative; display: grid; min-width: 0; justify-items: center; gap: 4px; color: var(--zli-muted); font-size: var(--zli-text-2xs); text-align: center; }
-.ship-node { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-border-strong); color: var(--zli-dim); }
-.ship-step.is-done .ship-node { background: var(--zli-green-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--zli-green) 35%, transparent); color: var(--zli-green); }
-.ship-step.is-now .ship-node { box-shadow: 0 0 0 1px var(--zli-working); color: var(--zli-working); }
-.ship-step.is-failed .ship-node { background: var(--zli-red-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--zli-red) 40%, transparent); color: var(--zli-red); }
-.ship-step:is(.is-done, .is-now, .is-failed) { color: var(--zli-text); }
-.ship-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ship-detail { color: var(--zli-dim); font-family: var(--zli-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-.ship-progress { position: absolute; right: 10px; bottom: 0; left: 10px; height: 1.5px; overflow: hidden; border-radius: 2px; background: var(--zli-tick-off); }
-.ship-progress::after { position: absolute; inset: 0 auto 0 0; width: var(--p, 0%); background: var(--zli-working); content: ""; transition: width var(--zli-duration-base) var(--zli-ease); }
-.ship-progress.is-ok::after { background: var(--zli-green); }
-.ship-progress.is-bad::after { background: var(--zli-red); }
+/* Ship: the four steps, as the shared step card (.step-dock in primitives.css). */
+.ship-dock { max-height: 62%; flex: 0 1 auto; margin-top: 4px; }
+.ship-dock .step-dock-body { min-height: 126px; }
 
 /* The file list: one white block, mono paths with the folder dim, +n green and -n red. */
 .review-file-list { padding: 4px; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
@@ -481,20 +452,19 @@ span.review-file-check { cursor: default; }
 .review-comments { margin: 0; border: 0; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
 .review-comments-title { font-weight: 500; }
 
-/* The commit area sits on the well: a field with an inset hairline ring, then the black pill Commit. */
-.review-actions { gap: var(--zli-space-2); padding: var(--zli-space-2); border-top: 0; background: transparent; }
-.review-actions.is-clean { padding-top: var(--zli-space-1); }
-.review-commit-message { border: 0; border-radius: 8px; background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-border-strong); font-size: var(--zli-text-xs); }
-.review-commit-message:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--zli-border-hover); }
-.review-commit-message:focus-visible { box-shadow: 0 0 0 1px var(--zli-text); }
-.review-commit-split > .btn:first-child { border-top-left-radius: var(--zli-radius-pill); border-bottom-left-radius: var(--zli-radius-pill); }
-.review-commit-split > .review-commit-more { border-top-right-radius: var(--zli-radius-pill); border-bottom-right-radius: var(--zli-radius-pill); box-shadow: inset 1px 0 0 color-mix(in srgb, var(--zli-primary-ink) 22%, transparent); }
-.review-merge .review-branch-picker { font-size: var(--zli-text-2xs); }
+/* The message is written straight on the card's inner panel, so the panel takes the field's edge and focus. */
+.step-dock-panel:has(> .review-commit-message) { padding: 0; overflow: hidden; }
+.step-dock-panel:has(> .review-commit-message:hover:not(:disabled)) { box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
+.step-dock-panel:has(> .review-commit-message:focus-visible) { box-shadow: inset 0 0 0 1px var(--zli-text); }
+.review-commit-message.input { height: auto; min-height: 76px; max-height: 180px; flex: 1 1 auto; padding: var(--zli-space-3); border: 0; border-radius: 10px; background: transparent; box-shadow: none; font: inherit; font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); field-sizing: content; resize: none; }
+.review-commit-message.input:is(:hover, :focus-visible) { box-shadow: none; }
+.review-stash { flex: 0 0 auto; padding: 0 var(--zli-space-2); }
+.review-stash-body { padding-bottom: var(--zli-space-1); }
 .review-clean { gap: 4px; }
 .review-clean > .empty-state { border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
 .review-pane > .inline-error, .review-notice { margin: 0 var(--zli-space-2) var(--zli-space-2); }
 .review-stash-list { padding: 2px var(--zli-space-2); border-radius: 8px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
-.review-pr-setup { border: 0; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
+.review-pr-setup { padding: 0; border: 0; background: transparent; }
 
 /* Pull request state as a dot pill. */
 .pr-state { gap: 6px; height: 22px; padding: 0 9px; border-radius: var(--zli-radius-pill); font-size: var(--zli-text-2xs); }

@@ -32,27 +32,64 @@ const gitlab = {
   },
 };
 
-async function show(status: PullRequestStatusResult) {
+async function show(status: PullRequestStatusResult, view: "pr" | "checks" = "pr") {
   await renderWithRuntime(
-    <PullRequestSection worktree={worktree} base={undefined} checkKey={0} onCommitFirst={() => undefined} />,
+    <PullRequestSection
+      worktree={worktree}
+      view={view}
+      base={undefined}
+      checkKey={0}
+      mergeOpen={false}
+      onMergeOpen={() => undefined}
+      onCommitFirst={() => undefined}
+    />,
     () => ({ result: status }),
   );
   await act(async () => undefined);
-  return document.querySelector(".review-pr, .review-pr-quiet")?.textContent ?? "";
+  return document.querySelector(".review-pr")?.textContent ?? "";
 }
 
 describe("PullRequestSection on each forge", () => {
   it("speaks GitLab's words and offers only what glab can do", async () => {
-    const text = await show({
-      ...base,
-      forge: gitlab,
-      pullRequest: { number: 7, url: "https://gitlab.com/acme/app/-/merge_requests/7", state: "OPEN", isDraft: false },
-    });
+    const text = await show(
+      {
+        ...base,
+        forge: gitlab,
+        pullRequest: {
+          number: 7,
+          url: "https://gitlab.com/acme/app/-/merge_requests/7",
+          state: "OPEN",
+          isDraft: false,
+        },
+      },
+      "checks",
+    );
     expect(text).toContain("!7");
-    expect(text).toContain("View MR");
+    expect(text).toContain("Open MR");
     expect(text).toContain("Merge MR");
-    expect(text).not.toContain("Review comments");
+    expect(text).not.toContain("Comments");
     expect(text).not.toContain("Review");
+  });
+
+  it("makes the next thing to do the one main button", async () => {
+    const open = { number: 7, url: "https://github.com/acme/app/pull/7", state: "OPEN" as const, isDraft: false };
+    const main = () => [...document.querySelectorAll(".review-pr .btn-primary")].map((button) => button.textContent);
+    const check = (name: string, state: "passed" | "failed") => ({ name, state, url: `https://ci.test/${name}` });
+
+    await show(
+      { ...base, pullRequest: { ...open, checks: [check("lint", "failed"), check("test", "passed")] } },
+      "checks",
+    );
+    expect(main()).toEqual(["Send to agent"]);
+    await cleanupRuntimeRenders();
+    await show(
+      { ...base, pullRequest: { ...open, checks: [check("lint", "failed"), check("test", "failed")] } },
+      "checks",
+    );
+    expect(main()).toEqual(["Send all to agent"]);
+    await cleanupRuntimeRenders();
+    await show({ ...base, pullRequest: { ...open, checks: [check("lint", "passed")] } }, "checks");
+    expect(main()).toEqual(["Merge PR"]);
   });
 
   it("keeps the Create dialog open when Changes draws the section again elsewhere", async () => {
@@ -76,7 +113,7 @@ describe("PullRequestSection on each forge", () => {
 
   it("offers Create MR when the branch has none", async () => {
     const text = await show({ ...base, forge: gitlab });
-    expect(text).toContain("No merge request for this branch yet");
+    expect(text).toContain("No merge request yet");
     expect(text).toContain("Create MR");
   });
 

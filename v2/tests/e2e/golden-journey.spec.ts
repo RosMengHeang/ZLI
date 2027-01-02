@@ -139,7 +139,7 @@ test("completes the workspace, provider, browser, review, and restoration journe
     }, worktreeId);
     expect(previousReviewUpdate).not.toBe("");
     await page.getByLabel("Commit message").fill("exercise review flow");
-    await page.getByRole("button", { name: "Commit all changes" }).click();
+    await page.getByRole("button", { name: /^Commit \d+ files?$/u }).click();
     await expect
       .poll(
         () =>

@@ -5,15 +5,16 @@ import type {
   PullRequestUpdateResult,
   WorktreeProjection,
 } from "@zli-v2/contracts";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import type { SessionMode } from "../sessions/sessions.js";
 import { ConnectorLogo } from "../settings/connectorLogos.js";
 import { requestSettings } from "../settings/openSettings.js";
+import { checksView } from "../shell/overview.js";
 import { Badge, type BadgeTone } from "../ui/Badge.js";
 import { Button, IconButton } from "../ui/Button.js";
-import { Icon } from "../ui/Icon.js";
+import { Icon, type IconName } from "../ui/Icon.js";
 import { forgeWords, isSetupProblem } from "./forgeWords.js";
 import { openExternalLink, useCopyFeedback } from "./links.js";
 import { PullRequestComments } from "./PullRequestComments.js";
@@ -21,6 +22,7 @@ import { PullRequestDialog } from "./PullRequestDialog.js";
 import { readCheckLog, setAutoMerge } from "./pullRequestClient.js";
 import { recordPullRequest, refreshPullRequest, usePullRequestEntry } from "./pullRequestStore.js";
 import { SendToAgentDialog } from "./SendToAgentDialog.js";
+import { ShipDockHead, ShipDockPanel } from "./ShipDock.js";
 
 const MergePullRequestDialog = lazy(() =>
   import("./MergePullRequestDialog.js").then((module) => ({ default: module.MergePullRequestDialog })),
@@ -37,36 +39,46 @@ const ReviewPullRequestDialog = lazy(() =>
 const stateLabel: Record<PullRequestInfo["state"], string> = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" };
 const stateTone: Record<PullRequestInfo["state"], BadgeTone> = { OPEN: "success", CLOSED: "neutral", MERGED: "info" };
 
+const stateIcon: Record<PullRequestInfo["state"], IconName> = { OPEN: "pullRequest", CLOSED: "x", MERGED: "merge" };
+
 function pullRequestStateLabel(pullRequest: PullRequestInfo): string {
   return pullRequest.state === "OPEN" && pullRequest.isDraft ? "Draft" : stateLabel[pullRequest.state];
 }
 
 /**
- * The pull request row of the Changes panel: the branch's pull request when there is one, or the
- * action that creates it. Status comes from the shared store, which the shell keeps current;
- * `checkKey` changes whenever the panel refreshes, which checks again.
- */
-/**
- * Worktrees whose Create pull request dialog is open. Changes draws this section in one spot while there are
- * changes and in another once there are none, so a refresh can draw it anew; the dialog stays open through that.
+ * Worktrees whose Create pull request dialog is open. A reload can take this section away for a moment; the dialog
+ * comes back with it.
  */
 const createOpen = new Set<string>();
 
+/**
+ * The Pull request and Checks steps of the Changes panel: the branch's pull request when there is one, or the action
+ * that creates it. Status comes from the shared store, which the shell keeps current; `checkKey` changes whenever the
+ * panel refreshes, which checks again. It stays mounted while another step is open, so its dialogs do too.
+ */
 export function PullRequestSection({
   worktree,
+  view,
   base,
   checkKey,
   reviewedAt,
+  mergeOpen,
+  onMergeOpen,
   onCommitFirst,
   onShowAgent,
   onMerged,
 }: {
   worktree: WorktreeProjection;
+  /** The step to draw; absent while another step is open. */
+  view: "pr" | "checks" | undefined;
   /** Base branch the person chose for merging, if any; the dialog starts with it. */
   base: string | undefined;
   checkKey: number;
   /** When Changes last read the branch: an open, untouched Create dialog reads it again then. */
   reviewedAt?: string | undefined;
+  /** The merge dialog also opens from the panel's menu, so the panel holds its state. */
+  mergeOpen: boolean;
+  onMergeOpen(open: boolean): void;
   onCommitFirst(): void;
   onShowAgent?: ((sessionId: string, mode: SessionMode) => void) | undefined;
   onMerged?: ((result: PullRequestMergeResult) => void) | undefined;
@@ -83,7 +95,7 @@ export function PullRequestSection({
     setDialogShown(open);
   };
   const [commentsOpen, setCommentsOpen] = useState(false);
-  const [mergeOpen, setMergeOpen] = useState(false);
+  const [fixing, setFixing] = useState<readonly PullRequestCheck[]>();
   const [reviewOpen, setReviewOpen] = useState(false);
   const [turningOff, setTurningOff] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -103,6 +115,7 @@ export function PullRequestSection({
   useEffect(() => {
     setCommentsOpen(false);
     setReviewOpen(false);
+    setFixing(undefined);
   }, [worktreeId]);
 
   // The dialog gives focus back to the Create PR button as it closes, so the commit field is
@@ -134,171 +147,210 @@ export function PullRequestSection({
   const words = forgeWords(status?.forge);
   const { capabilities } = words;
 
-  if (status?.problem?.code === "no_origin" && !linkError && !error) {
-    return (
-      <fieldset className="review-pr">
-        <legend className="sr-only">{words.Noun}</legend>
-        <div className="review-pr-setup">
-          <span className="review-pr-setup-icon" aria-hidden="true">
-            <Icon name="upload" size={14} />
-          </span>
-          <div className="review-pr-setup-copy">
-            <span className="review-pr-setup-title">Not on a forge yet</span>
-            <span className="review-pr-setup-detail">
-              Publish it to GitHub, GitLab or Gitea to open pull requests from here.
-            </span>
-          </div>
-          <div className="review-pr-setup-actions">
-            <Button size="sm" variant="primary" onClick={() => setPublishOpen(true)}>
-              Publish
-            </Button>
-          </div>
-        </div>
-        {publishOpen ? (
-          <Suspense fallback={null}>
-            <PublishDialog
-              worktree={worktree}
-              onClose={() => setPublishOpen(false)}
-              onPublished={() => void refreshPullRequest(dispatch, worktreeId, true)}
-            />
-          </Suspense>
-        ) : null}
-      </fieldset>
-    );
-  }
-  // Setup problems get their own card with the way out, instead of a CLI error in the row.
-  if (status && isSetupProblem(status.problem) && !linkError && !error) {
-    const unknown = status.problem?.code === "unknown_forge";
-    return (
-      <fieldset className="review-pr">
-        <legend className="sr-only">{words.Noun}</legend>
+  const open = pullRequest?.state === "OPEN";
+  const checks = pullRequest?.checks && capabilities.checks ? pullRequest.checks : [];
+  const fixable = open ? checks.filter((check) => check.state === "failed" && check.url) : [];
+  const ready = checksSummary(checks).tone !== "danger" && !checks.some((check) => check.state === "pending");
+
+  const setupCard = (icon: ReactNode, title: string, detail: string | undefined, actions: ReactNode) => (
+    <>
+      <ShipDockPanel>
         <div className="review-pr-setup" role="status">
-          {unknown ? (
-            <span className="review-pr-setup-icon" aria-hidden="true">
-              <Icon name="globe" size={14} />
-            </span>
-          ) : (
-            <ConnectorLogo id={words.kind} title={words.label} size={20} />
-          )}
+          {icon}
           <div className="review-pr-setup-copy">
-            <span className="review-pr-setup-title">
-              {unknown ? "Unknown forge" : `${words.label} isn't connected`}
-            </span>
-            <span className="review-pr-setup-detail">{status.problem?.message}</span>
-          </div>
-          <div className="review-pr-setup-actions">
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="reload"
-              aria-label="Check again"
-              tooltip="Check again"
-              loading={checking}
-              onClick={() => void refreshPullRequest(dispatch, worktreeId, true)}
-            />
-            <Button size="sm" onClick={() => requestSettings("forges")}>
-              Forges
-            </Button>
+            <span className="review-pr-setup-title">{title}</span>
+            <span className="review-pr-setup-detail">{detail}</span>
           </div>
         </div>
-      </fieldset>
-    );
-  }
-  return (
-    <fieldset className="review-pr">
-      <legend className="sr-only">{words.Noun}</legend>
-      {checking && !status ? (
-        <span className="review-pr-state" role="status">
-          <span className="spinner" aria-hidden="true" />
-          Checking for a {words.noun}
-        </span>
-      ) : problem ? (
-        <span className="review-pr-state is-problem" role="alert" title={problem}>
-          <Icon name="alert" size={13} />
-          <span>{problem}</span>
-        </span>
-      ) : pullRequest ? (
-        <span className="review-pr-state">
-          {status?.forge ? (
-            <ConnectorLogo id={words.kind} title={words.label} size={14} />
-          ) : (
-            <Icon name="pullRequest" size={13} />
-          )}
-          <span className="review-pr-number">
-            {words.sign}
-            {pullRequest.number}
+      </ShipDockPanel>
+      <div className="step-dock-foot">
+        <span className="step-dock-space" />
+        {actions}
+      </div>
+    </>
+  );
+
+  const content = () => {
+    if (status?.problem?.code === "no_origin" && !linkError && !error) {
+      return setupCard(
+        <span className="review-pr-setup-icon" aria-hidden="true">
+          <Icon name="upload" size={14} />
+        </span>,
+        "Not on a forge yet",
+        "Publish it to GitHub, GitLab or Gitea to open pull requests from here.",
+        <Button size="sm" variant="primary" onClick={() => setPublishOpen(true)}>
+          Publish
+        </Button>,
+      );
+    }
+    // Setup problems get their own card with the way out, instead of a CLI error in the row.
+    if (status && isSetupProblem(status.problem) && !linkError && !error) {
+      const unknown = status.problem?.code === "unknown_forge";
+      return setupCard(
+        unknown ? (
+          <span className="review-pr-setup-icon" aria-hidden="true">
+            <Icon name="globe" size={14} />
           </span>
-          <Badge
-            tone={pullRequest.isDraft && pullRequest.state === "OPEN" ? "quiet" : stateTone[pullRequest.state]}
-            dot
-          >
-            {pullRequestStateLabel(pullRequest)}
-          </Badge>
-          {pullRequest.reviewDecision === "APPROVED" ? (
-            <Badge tone="success" dot>
-              Approved
-            </Badge>
-          ) : pullRequest.reviewDecision === "CHANGES_REQUESTED" ? (
-            <Badge tone="danger" dot>
-              Changes requested
-            </Badge>
-          ) : null}
-          {pullRequest.state === "OPEN" && pullRequest.autoMerge ? (
-            <Badge tone="info" dot>
-              Auto-merge is on
-            </Badge>
-          ) : null}
-        </span>
-      ) : (
-        <span className="review-pr-state">
-          {status?.forge ? (
-            <ConnectorLogo id={words.kind} title={words.label} size={14} />
-          ) : (
-            <Icon name="pullRequest" size={13} />
-          )}
-          <span>No {words.noun} for this branch yet</span>
-        </span>
-      )}
-      {pullRequest ? (
+        ) : (
+          <ConnectorLogo id={words.kind} title={words.label} size={20} />
+        ),
+        unknown ? "Unknown forge" : `${words.label} isn't connected`,
+        status.problem?.message,
         <>
-          <IconButton
-            label={
-              copyState === "copied"
-                ? "Link copied"
-                : copyState === "failed"
-                  ? "Copy failed"
-                  : `Copy ${words.noun} link`
-            }
-            icon={copyState === "copied" ? "check" : "copy"}
-            size="sm"
-            onClick={() => copy(pullRequest.url)}
-          />
           <Button
+            variant="ghost"
             size="sm"
-            icon="externalLink"
-            onClick={() =>
-              void openExternalLink(bridge, pullRequest.url).then((failure) => failure && setLinkError(failure))
-            }
-          >
-            View {words.short}
+            icon="reload"
+            aria-label="Check again"
+            tooltip="Check again"
+            loading={checking}
+            onClick={() => void refreshPullRequest(dispatch, worktreeId, true)}
+          />
+          <Button size="sm" onClick={() => requestSettings("forges")}>
+            Forges
           </Button>
-          {pullRequest.state === "OPEN" && capabilities.reviewThreads ? (
+        </>,
+      );
+    }
+    if (checking && !status) {
+      return (
+        <ShipDockPanel>
+          <span className="review-pr-state" role="status">
+            <span className="spinner" aria-hidden="true" />
+            Checking for a {words.noun}
+          </span>
+        </ShipDockPanel>
+      );
+    }
+    const head = pullRequest
+      ? view === "pr"
+        ? `${words.Noun} ${words.sign}${pullRequest.number}`
+        : pullRequest.state === "MERGED"
+          ? "Merged"
+          : pullRequest.state === "CLOSED"
+            ? "Closed without merging"
+            : checks.length > 0
+              ? checksSummary(checks).text
+              : `No checks on this ${words.noun}`
+      : view === "pr"
+        ? `No ${words.noun} yet`
+        : "No checks yet";
+    return (
+      <>
+        <ShipDockPanel>
+          {problem ? (
+            <span className="review-pr-state is-problem" role="alert" title={problem}>
+              <Icon name="alert" size={13} />
+              <span>{problem}</span>
+            </span>
+          ) : (
+            <ShipDockHead
+              title={head}
+              note={
+                pullRequest ? undefined : view === "checks" ? (
+                  `They run once this branch has a ${words.noun}.`
+                ) : (
+                  <>
+                    <span className="is-mono">{status?.branch ?? worktree.branch}</span> into{" "}
+                    <span className="is-mono">{base ?? status?.defaults?.base ?? "the default branch"}</span>
+                  </>
+                )
+              }
+            />
+          )}
+          {pullRequest ? (
+            <span className="review-pr-state">
+              {status?.forge ? (
+                <ConnectorLogo id={words.kind} title={words.label} size={14} />
+              ) : (
+                <Icon name="pullRequest" size={13} />
+              )}
+              {view === "checks" ? (
+                <span className="review-pr-number">
+                  {words.sign}
+                  {pullRequest.number}
+                </span>
+              ) : null}
+              <Badge
+                tone={pullRequest.isDraft && open ? "quiet" : stateTone[pullRequest.state]}
+                icon={pullRequest.isDraft && open ? "pencil" : stateIcon[pullRequest.state]}
+              >
+                {pullRequestStateLabel(pullRequest)}
+              </Badge>
+              {pullRequest.reviewDecision === "APPROVED" ? (
+                <Badge tone="success" icon="check">
+                  Approved
+                </Badge>
+              ) : pullRequest.reviewDecision === "CHANGES_REQUESTED" ? (
+                <Badge tone="danger" icon="annotate">
+                  Changes requested
+                </Badge>
+              ) : null}
+              {open && pullRequest.autoMerge ? (
+                <Badge tone="info" icon="merge">
+                  Auto-merge is on
+                </Badge>
+              ) : null}
+            </span>
+          ) : null}
+          {view === "checks" && checks.length > 0 ? (
+            <PullRequestChecks
+              checks={checksView(pullRequest)?.checks ?? checks}
+              forge={words.label}
+              single={fixable.length < 2}
+              onFix={(check) => setFixing([check])}
+            />
+          ) : null}
+          {view === "checks" && commentsOpen && open && capabilities.reviewThreads ? (
+            <PullRequestComments key={worktreeId} worktree={worktree} checkKey={checkKey} onShowAgent={onShowAgent} />
+          ) : null}
+        </ShipDockPanel>
+        <div className="step-dock-foot">
+          {pullRequest ? (
+            <>
+              {view === "pr" ? (
+                <IconButton
+                  label={
+                    copyState === "copied"
+                      ? "Link copied"
+                      : copyState === "failed"
+                        ? "Copy failed"
+                        : `Copy ${words.noun} link`
+                  }
+                  icon={copyState === "copied" ? "check" : "copy"}
+                  size="sm"
+                  onClick={() => copy(pullRequest.url)}
+                />
+              ) : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  void openExternalLink(bridge, pullRequest.url).then((failure) => failure && setLinkError(failure))
+                }
+              >
+                Open {words.short}
+              </Button>
+            </>
+          ) : null}
+          {view === "checks" && open && capabilities.reviewThreads ? (
             <Button
               variant="ghost"
               size="sm"
-              icon="message"
+              aria-label="Review comments"
               aria-expanded={commentsOpen}
-              onClick={() => setCommentsOpen((open) => !open)}
+              onClick={() => setCommentsOpen((shown) => !shown)}
             >
-              Review comments
+              Comments
             </Button>
           ) : null}
-          {pullRequest.state === "OPEN" && capabilities.review ? (
-            <Button size="sm" icon="check" onClick={() => setReviewOpen(true)}>
+          {view === "checks" && open && capabilities.review ? (
+            <Button variant="ghost" size="sm" onClick={() => setReviewOpen(true)}>
               Review
             </Button>
           ) : null}
-          {pullRequest.state === "OPEN" && pullRequest.autoMerge && capabilities.autoMerge ? (
+          <span className="step-dock-space" />
+          {open && pullRequest?.autoMerge && capabilities.autoMerge ? (
             <Button
               variant="ghost"
               size="sm"
@@ -310,33 +362,59 @@ export function PullRequestSection({
               Turn off
             </Button>
           ) : null}
-          {pullRequest.state === "OPEN" && !pullRequest.isDraft ? (
-            <Button size="sm" icon="merge" onClick={() => setMergeOpen(true)}>
+          {problem ? (
+            <Button
+              size="sm"
+              icon="reload"
+              loading={checking}
+              onClick={() => void refreshPullRequest(dispatch, worktreeId, true)}
+            >
+              Check again
+            </Button>
+          ) : view === "pr" && canCreate ? (
+            <Button
+              size="sm"
+              variant={pullRequest ? "secondary" : "primary"}
+              icon="pullRequest"
+              onClick={() => setDialogOpen(true)}
+            >
+              Create {words.short}
+            </Button>
+          ) : view === "checks" && fixable.length > 0 ? (
+            <Button size="sm" variant="primary" icon="message" onClick={() => setFixing(fixable)}>
+              {fixable.length > 1 ? "Send all to agent" : "Send to agent"}
+            </Button>
+          ) : view === "checks" && open && !pullRequest.isDraft ? (
+            <Button
+              size="sm"
+              variant={ready && pullRequest.reviewDecision !== "CHANGES_REQUESTED" ? "primary" : "secondary"}
+              icon="merge"
+              onClick={() => onMergeOpen(true)}
+            >
               Merge {words.short}
             </Button>
           ) : null}
-        </>
+        </div>
+      </>
+    );
+  };
+
+  return (
+    <>
+      {view ? (
+        <fieldset className="review-pr">
+          <legend className="sr-only">{words.Noun}</legend>
+          {content()}
+        </fieldset>
       ) : null}
-      {problem ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          icon="reload"
-          loading={checking}
-          onClick={() => void refreshPullRequest(dispatch, worktreeId, true)}
-        >
-          Check again
-        </Button>
-      ) : canCreate ? (
-        <Button size="sm" icon="pullRequest" onClick={() => setDialogOpen(true)}>
-          Create {words.short}
-        </Button>
-      ) : null}
-      {pullRequest?.checks && capabilities.checks ? (
-        <PullRequestChecks worktree={worktree} pullRequest={pullRequest} onShowAgent={onShowAgent} />
-      ) : null}
-      {commentsOpen && pullRequest?.state === "OPEN" && capabilities.reviewThreads ? (
-        <PullRequestComments key={worktreeId} worktree={worktree} checkKey={checkKey} onShowAgent={onShowAgent} />
+      {publishOpen ? (
+        <Suspense fallback={null}>
+          <PublishDialog
+            worktree={worktree}
+            onClose={() => setPublishOpen(false)}
+            onPublished={() => void refreshPullRequest(dispatch, worktreeId, true)}
+          />
+        </Suspense>
       ) : null}
       {mergeOpen && pullRequest?.state === "OPEN" ? (
         <Suspense fallback={null}>
@@ -344,14 +422,14 @@ export function PullRequestSection({
             worktree={worktree}
             pullRequest={pullRequest}
             forge={status?.forge}
-            onClose={() => setMergeOpen(false)}
+            onClose={() => onMergeOpen(false)}
             onMerged={(result) => {
-              setMergeOpen(false);
+              onMergeOpen(false);
               recordPullRequest(worktreeId, result.pullRequest);
               onMerged?.(result);
             }}
             onAutoMerge={(result) => {
-              setMergeOpen(false);
+              onMergeOpen(false);
               updated(result);
             }}
           />
@@ -370,6 +448,15 @@ export function PullRequestSection({
           />
         </Suspense>
       ) : null}
+      {fixing && pullRequest ? (
+        <FixCheckDialog
+          worktree={worktree}
+          pullRequest={pullRequest}
+          checks={fixing}
+          onClose={() => setFixing(undefined)}
+          onShowAgent={onShowAgent}
+        />
+      ) : null}
       {dialogOpen ? (
         <Suspense fallback={null}>
           <PullRequestDialog
@@ -386,7 +473,7 @@ export function PullRequestSection({
           />
         </Suspense>
       ) : null}
-    </fieldset>
+    </>
   );
 }
 
@@ -415,68 +502,47 @@ export function checksSummary(checks: readonly PullRequestCheck[]): { text: stri
   };
 }
 
-/** The pull request's CI checks, each with a link and a way to hand a failure to an agent. */
-export function PullRequestChecks({
-  worktree,
-  pullRequest,
-  onShowAgent,
+/** The pull request's CI checks, each with a link and, when several failed, its own way to hand it to an agent. */
+function PullRequestChecks({
+  checks,
+  forge,
+  single,
+  onFix,
 }: {
-  worktree: WorktreeProjection;
-  pullRequest: PullRequestInfo;
-  onShowAgent?: ((sessionId: string, mode: SessionMode) => void) | undefined;
+  checks: readonly PullRequestCheck[];
+  forge: string;
+  /** One failure at most: the step's main button already sends it. */
+  single: boolean;
+  onFix(check: PullRequestCheck): void;
 }) {
   const { bridge } = useRuntime();
-  const checks = pullRequest.checks ?? [];
-  const [fixing, setFixing] = useState<readonly PullRequestCheck[]>();
-  const summary = checksSummary(checks);
-  const fixable = checks.filter((check) => check.state === "failed" && check.url);
   return (
-    <div className="pr-checks">
-      <span className="pr-checks-summary">
-        <Badge tone={summary.tone} dot>
-          {summary.text}
-        </Badge>
-        {fixable.length > 1 ? (
-          <Button variant="ghost" size="xs" icon="message" onClick={() => setFixing(fixable)}>
-            Send all to agent
-          </Button>
-        ) : null}
-      </span>
-      <ul className="pr-check-list" aria-label="Checks">
-        {checks.map((check) => (
-          <li className={`pr-check is-${check.state}`} key={`${check.workflow ?? ""}:${check.name}`}>
-            <Icon name={checkIcon[check.state]} size={12} />
-            <span className="pr-check-name" title={check.workflow ? `${check.workflow} · ${check.name}` : check.name}>
-              {check.name}
-            </span>
-            {check.url ? (
-              <IconButton
-                label={`Open ${check.name} on GitHub`}
-                tooltip="Open check"
-                icon="externalLink"
-                size="xs"
-                iconSize={11}
-                onClick={() => void openExternalLink(bridge, check.url ?? "")}
-              />
-            ) : null}
-            {check.state === "failed" && check.url ? (
-              <Button variant="ghost" size="xs" icon="message" onClick={() => setFixing([check])}>
-                Send to agent
-              </Button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-      {fixing ? (
-        <FixCheckDialog
-          worktree={worktree}
-          pullRequest={pullRequest}
-          checks={fixing}
-          onClose={() => setFixing(undefined)}
-          onShowAgent={onShowAgent}
-        />
-      ) : null}
-    </div>
+    <ul className="pr-check-list" aria-label="Checks">
+      {checks.map((check) => (
+        <li className={`pr-check is-${check.state}`} key={`${check.workflow ?? ""}:${check.name}`}>
+          <Icon name={checkIcon[check.state]} size={12} />
+          <span className="pr-check-name" title={check.workflow ? `${check.workflow} · ${check.name}` : check.name}>
+            {check.name}
+          </span>
+          {check.state === "failed" && check.url && !single ? (
+            <Button variant="ghost" size="xs" onClick={() => onFix(check)}>
+              Send to agent
+            </Button>
+          ) : null}
+          <span className="pr-check-state">{check.state}</span>
+          {check.url ? (
+            <IconButton
+              label={`Open ${check.name} on ${forge}`}
+              tooltip="Open check"
+              icon="externalLink"
+              size="xs"
+              iconSize={11}
+              onClick={() => void openExternalLink(bridge, check.url ?? "")}
+            />
+          ) : null}
+        </li>
+      ))}
+    </ul>
   );
 }
 

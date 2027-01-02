@@ -17,21 +17,27 @@ function stashName(stash: GitStash): string {
   return `stash@{${stash.index}}`;
 }
 
-/** A disclosure with Stash changes and the repository's stashes, each with Apply, Pop, and Drop. */
+/**
+ * Stash changes and the repository's stashes, each with Apply, Pop, and Drop. It takes no room until it is opened from
+ * the panel's menu or there is a stash to remember.
+ */
 export function StashSection({
   worktreeId,
+  open,
   hasChanges,
   disabled = false,
+  onOpenChange,
   onChanged,
 }: {
   worktreeId: string;
+  open: boolean;
   hasChanges: boolean;
   disabled?: boolean;
+  onOpenChange(open: boolean): void;
   /** Called after the working tree may have changed, with what to tell the person. */
   onChanged(notice: string): void;
 }) {
   const { dispatch } = useRuntime();
-  const [open, setOpen] = useState(false);
   const [stashes, setStashes] = useState<GitStash[]>();
   const [message, setMessage] = useState("");
   const [running, setRunning] = useState<string>();
@@ -101,6 +107,7 @@ export function StashSection({
 
   const count = stashes?.length;
   const blocked = disabled || !!running;
+  if (!open && !count) return null;
   return (
     <div className="review-stash">
       <button
@@ -108,7 +115,7 @@ export function StashSection({
         className="review-stash-toggle"
         aria-expanded={open}
         onClick={() => {
-          setOpen((value) => !value);
+          onOpenChange(!open);
           if (!open) void load();
         }}
       >

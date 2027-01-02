@@ -172,6 +172,7 @@ test("lists GitHub issues and starts an agent from one", async () => {
     }).toPass({ timeout: 20_000 });
     await togglePanel(page, "Changes");
     await page.getByRole("button", { name: "Refresh changes" }).click();
+    await page.getByRole("tab", { name: /^Pull request/u }).click();
     const section = page.getByRole("group", { name: "Pull request" });
     const dialog = page.getByRole("dialog", { name: "Create pull request" });
     // The section can redraw while the refresh lands, closing a dialog opened just before; open it once it holds.
