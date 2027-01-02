@@ -1205,6 +1205,8 @@ ${prompt}`
       this.track(this.recordProviderSession(event.threadId, event.providerSessionId));
       return;
     }
+    // ChatTitler decides what becomes of it.
+    if (event.type === "session.titled") return;
     if (event.type === "model.served") {
       this.track(this.recordServedModel(event.threadId, event.model));
       return;

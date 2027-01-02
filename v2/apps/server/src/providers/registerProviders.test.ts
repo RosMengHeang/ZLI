@@ -253,6 +253,7 @@ describe("Cursor and Droid chats", () => {
       permissionMode: "read-only" as const,
       unattended: true,
       judging: true,
+      ephemeral: true,
     };
     await registry.get("claude-code")?.startSession(input);
     await registry.get("codex")?.startSession(input);
@@ -261,6 +262,7 @@ describe("Cursor and Droid chats", () => {
     const started = claude.mock.lastCall?.[0];
     expect(started).toMatchObject({ judging: true, unattended: true, permissionMode: "read-only" });
     for (const key of ["mcpConfig", "env", "appendSystemPromptFile"]) expect(started).not.toHaveProperty(key);
+    expect(startSession.mock.lastCall?.[0]).toMatchObject({ ephemeral: true });
     expect(startSession.mock.lastCall?.[0]?.config).toMatchObject({
       "features.shell_tool": false,
       "mcp_servers.linear.enabled": false,

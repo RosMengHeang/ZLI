@@ -35,6 +35,8 @@ export type AcpSessionUpdate =
   | { kind: "config"; configOptions: SessionConfigOption[] }
   /** totalCostUsd is the session's running total, not this turn's. */
   | { kind: "usage"; usage: ProviderUsage; totalCostUsd?: number }
+  /** The agent's own title for the conversation. */
+  | { kind: "title"; title: string }
   | { kind: "ignore" }
   | { kind: "invalid" };
 
@@ -54,7 +56,7 @@ export function parseSessionNotification(params: unknown): { sessionId: string; 
 }
 
 /**
- * Only assistant text, tool calls, and config changes affect ZLI. Thoughts, plans,
+ * Only assistant text, tool calls, titles, and config changes affect ZLI. Thoughts, plans,
  * command lists, mode changes, and user echoes are ignored.
  */
 export function classifySessionUpdate(update: Record<string, unknown>): AcpSessionUpdate {
@@ -72,6 +74,10 @@ export function classifySessionUpdate(update: Record<string, unknown>): AcpSessi
     }
     case "config_option_update":
       return { kind: "config", configOptions: parseConfigOptions(update.configOptions) };
+    case "session_info_update": {
+      const title = textValue(update.title)?.trim();
+      return title ? { kind: "title", title } : { kind: "ignore" };
+    }
     case "usage_update": {
       const cost = asRecord(update.cost);
       const totalCostUsd =

@@ -1,9 +1,21 @@
 import * as z from "zod";
 
 import { ThreadId } from "./ids.js";
+import { ListedProviderKind, ProviderModelOption } from "./provider.js";
 
 /** The one shorter history a person can pick: a month of the change log. */
 export const HISTORY_RETENTION_DAYS = 30;
+
+/** Who writes chat titles: nobody, or one agent for every chat. Without a model, the agent's smallest one. */
+export const ChatTitleSetting = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("off") }),
+  z.object({
+    mode: z.literal("agent"),
+    provider: ListedProviderKind,
+    model: ProviderModelOption.shape.id.optional(),
+  }),
+]);
+export type ChatTitleSetting = z.infer<typeof ChatTitleSetting>;
 
 /**
  * Settings the runtime applies itself, such as when it starts a chat agent. Kept by the runtime, not the
@@ -17,6 +29,8 @@ export const AgentSettings = z.object({
   historyRetentionDays: z.literal(HISTORY_RETENTION_DAYS).optional(),
   /** Whether a chat suggests the person's next message after a turn. Missing means it does. */
   suggestPrompts: z.boolean().optional(),
+  /** Missing means each chat's own agent writes its title. */
+  chatTitles: ChatTitleSetting.optional(),
 });
 export type AgentSettings = z.infer<typeof AgentSettings>;
 

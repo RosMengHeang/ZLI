@@ -307,6 +307,106 @@ describe("ProviderService", () => {
   });
 });
 
+describe("ProviderService questions", () => {
+  type Turn = { threadId: ThreadId; model?: string };
+  class AskedAdapter extends FakeAdapter {
+    started: Record<string, unknown> | undefined;
+    reply: (threadId: ThreadId) => void = () => undefined;
+    override async startSession(input: { threadId: ThreadId; cwd: string }): Promise<ProviderSession> {
+      this.started = input;
+      return super.startSession(input);
+    }
+    override async sendTurn(input: Turn & { text: string }): Promise<{ turnId: string }> {
+      this.calls.push(`turn:${input.text}`);
+      this.reply(input.threadId);
+      return { turnId: "turn-1" };
+    }
+  }
+  const setup = (reply: (adapter: AskedAdapter, id: ThreadId) => void) => {
+    const adapter = new AskedAdapter("droid");
+    adapter.reply = (id) => reply(adapter, id);
+    const service = new ProviderService(new ProviderRegistry([adapter]));
+    const heard: ProviderEvent[] = [];
+    service.subscribe((event) => heard.push(event));
+    const ask = (timeoutMs = 5_000) =>
+      service.ask({ provider: "droid", cwd: "/titles", text: "Name this", model: "small", timeoutMs });
+    return { adapter, service, heard, ask };
+  };
+  const done = (adapter: AskedAdapter, id: ThreadId, more: object = {}) =>
+    adapter.emit({ type: "turn.completed", threadId: id, turnId: "turn-1", status: "completed", ...more });
+
+  it("answers from a private session that no chat hears about, and stops it", async () => {
+    const { adapter, service, heard, ask } = setup((agent, id) => {
+      for (const text of ["Fix ", "login"])
+        agent.emit({ type: "assistant.delta", threadId: id, turnId: "turn-1", text });
+      done(agent, id);
+    });
+    expect(await ask()).toBe("Fix login");
+    await vi.waitFor(() => expect(adapter.calls).toEqual(["start:/titles", "turn:Name this", "stop"]));
+    expect(adapter.started).toMatchObject({
+      permissionMode: "read-only",
+      unattended: true,
+      judging: true,
+      ephemeral: true,
+      model: "small",
+    });
+    expect(adapter.started).not.toHaveProperty("worktreeId");
+    expect(heard).toEqual([]);
+    expect(service.listSessions()).toEqual([]);
+  });
+
+  it("refuses an agent that reaches for a tool", async () => {
+    const { adapter, ask } = setup((agent, id) =>
+      agent.emit({ type: "approval.requested", threadId: id, requestId: "r1", payload: {} }),
+    );
+    await expect(ask()).rejects.toThrow("tried to use a tool");
+    await vi.waitFor(() => expect(adapter.calls.slice(2).sort()).toEqual(["approval", "stop"]));
+
+    const tool = setup((agent, id) =>
+      agent.emit({
+        type: "activity",
+        threadId: id,
+        activity: { activityId: "a", kind: "command", status: "running", title: "ls" },
+      } as unknown as ProviderEvent),
+    );
+    await expect(tool.ask()).rejects.toThrow("tried to use a tool");
+  });
+
+  it("fails with the agent's reason, without calling its login broken", async () => {
+    const failed = setup((agent, id) =>
+      agent.emit({ type: "provider.error", threadId: id, message: "Not logged in. Run /login." }),
+    );
+    await expect(failed.ask()).rejects.toThrow("Not logged in");
+    expect(failed.heard).toEqual([]);
+    const problems = failed.service.runProblems.apply([
+      { provider: "droid", displayName: "Droid", status: "found", path: "/droid" },
+    ]);
+    expect(problems[0]).not.toHaveProperty("problem");
+
+    await expect(setup((agent, id) => done(agent, id)).ask()).rejects.toThrow("without an answer");
+    const start = setup(() => undefined);
+    start.adapter.failStart = new Error("No such model");
+    await expect(start.ask()).rejects.toThrow("No such model");
+  });
+
+  it("gives up in time, and stops a session that only starts later", async () => {
+    const slow = setup(() => undefined);
+    await expect(slow.ask(10)).rejects.toThrow("too long");
+    await vi.waitFor(() => expect(slow.adapter.calls).toContain("stop"));
+
+    const late = setup(() => undefined);
+    let start: () => void = () => undefined;
+    const original = late.adapter.startSession.bind(late.adapter);
+    late.adapter.startSession = async (input) => {
+      await new Promise<void>((resolve) => (start = resolve));
+      return original(input);
+    };
+    await expect(late.ask(10)).rejects.toThrow("too long");
+    start();
+    await vi.waitFor(() => expect(late.adapter.calls).toEqual(["start:/titles", "stop"]));
+  });
+});
+
 describe("ProviderService run problems", () => {
   const probe = {
     pathEntries: ["/tools"],

@@ -145,6 +145,7 @@ async function harness(
     model?: string;
     approveTool?: (name: string) => boolean;
     privateDir?: string;
+    ephemeral?: boolean;
   } = {},
   setup?: (child: FakeProcess) => void,
 ): Promise<{
@@ -714,6 +715,31 @@ describe("DroidClient", () => {
       message: "Droid CLI exited (1): not logged in",
     });
     expect(events).toEqual([]);
+  });
+
+  it("keeps a throwaway session out of the person's synced ones, unless Droid will not start that way", async () => {
+    const start = async (refuses: boolean) => {
+      const runs: Array<readonly string[]> = [];
+      const client = await DroidClient.start({
+        cwd: "/work/tree",
+        ephemeral: true,
+        spawnProcess: (_command, args) => {
+          runs.push(args);
+          const process = new FakeProcess();
+          if (refuses && args.includes("--no-cloud-sync")) {
+            process.handlers["droid.initialize_session"] = () => undefined;
+            setImmediate(() => process.exit(1));
+          }
+          return process;
+        },
+      });
+      await client.sendTurn({ text: "Name this" });
+      await client.close();
+      return runs.map((args) => args.includes("--no-cloud-sync"));
+    };
+    expect(await start(false)).toEqual([true]);
+    expect(await start(true)).toEqual([true, false]);
+    expect(droidArgs("/work/tree")).not.toContain("--no-cloud-sync");
   });
 
   it("rejects the turn when Droid refuses the session", async () => {

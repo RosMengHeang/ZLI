@@ -61,6 +61,7 @@ import {
   withWorkStyle,
   workStyleOf,
 } from "./appSettings.js";
+import { ChatTitleSettings } from "./ChatTitleSettings.js";
 import { ConnectedAppsLock } from "./ConnectedAppsLock.js";
 import { ForgesSection } from "./ForgesSection.js";
 import { IntegrationsSection, type IntegrationsView } from "./IntegrationsSection.js";
@@ -133,7 +134,8 @@ const pages: readonly PageEntry[] = [
     label: "General",
     icon: "settings",
     group: "App",
-    keywords: "new agents defaults model view permissions chats notifications sound alerts files tree setup",
+    keywords:
+      "new agents defaults model view permissions chats titles names notifications sound alerts files tree setup",
   },
   {
     id: "appearance",
@@ -705,6 +707,7 @@ function GeneralSettings({
           onChange={(checked) => updateAppSettings((current) => ({ ...current, severalChats: checked }))}
         />
         <SuggestPromptsSwitch />
+        <ChatTitleSettings providers={projection?.providers} />
         <SettingsRow
           label="Sending while the agent works"
           description={`Steer gets your message to the agent during its turn. Claude Code and Codex read it at their next step; other agents stop and start again with it. Queue waits for the turn to finish. ${shortcutText("Mod+Enter")} sends one message the other way.`}

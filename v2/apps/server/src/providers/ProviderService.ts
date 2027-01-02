@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import {
   type ListedProviderKind,
   type PermissionMode,
@@ -59,6 +61,8 @@ export type ProviderEvent =
   | { type: "session.closed"; threadId: ThreadId; reason: string; intentional?: boolean }
   /** The agent CLI named its conversation after the session started, for CLIs that only report it on the first turn. */
   | { type: "session.identified"; threadId: ThreadId; providerSessionId: string }
+  /** The title an agent gave its own conversation, for agents that do (ACP). */
+  | { type: "session.titled"; threadId: ThreadId; title: string }
   /** The agent switched models on its own, such as Droid moving to Droid Core. No model: it is back on the chat's. */
   | { type: "model.served"; threadId: ThreadId; model?: string }
   /**
@@ -76,8 +80,13 @@ export type ProviderSessionStart = {
   permissionMode?: PermissionMode;
   /** Nobody answers the agent's prompts as they come, so it must not stop to ask. */
   unattended?: boolean;
-  /** Start with no tools at all, and none of the person's or the project's settings. */
+  /**
+   * Claude Code and Codex start with no tools at all, and none of the person's or the project's settings. The other
+   * agents cannot, so they start without ZLI's tools and the servers from Settings.
+   */
   judging?: boolean;
+  /** Nobody comes back to this conversation, so agents that can keep it out of their own history do. */
+  ephemeral?: boolean;
   model?: string;
   /** Lets agent tools such as zli-browser act on this thread's worktree. */
   worktreeId?: string;
@@ -94,6 +103,18 @@ export type ProviderSessionStart = {
   trustedProjectPath?: string;
   /** The name the person gave the agent. Claude uses it as the session name instead of asking the model for one. */
   title?: string;
+};
+
+/** One question to an agent outside any chat, see `ProviderService.ask`. */
+export type ProviderQuestion = {
+  provider: ProviderKind;
+  /** An empty folder, so there is nothing for the agent to look at. */
+  cwd: string;
+  text: string;
+  model?: string;
+  reasoningEffort?: string;
+  account?: ProviderAccount;
+  timeoutMs: number;
 };
 
 export type ProviderAccount = { accountId: string; env: Readonly<Record<string, string>> };
@@ -216,6 +237,8 @@ export class ProviderService {
   private discoveryInFlight: Promise<readonly ProviderDiscovery[]> | undefined;
   /** Threads running on the agent's usual login. Only their failures say something about that login. */
   private readonly usualLogin = new Set<string>();
+  /** Questions under way, by a thread id only this service knows. Their events never reach the chats. */
+  private readonly questions = new Map<string, (event: ProviderEvent) => void>();
   private readonly grokBuildAccounts = new Map<ThreadId, string | undefined>();
   /** When each session's agent ran its first command. */
   private readonly firstCommands = new Map<ThreadId, number>();
@@ -382,7 +405,8 @@ export class ProviderService {
     }
     const adapter = this.registry.get(useCli ? "grok" : input.provider);
     if (!adapter) throw new ProviderServiceError("provider_missing", `Provider is not available: ${input.provider}`);
-    if (input.account) this.usualLogin.delete(input.threadId);
+    // A small model that refuses a question says nothing about the login, so questions never report one broken.
+    if (input.account || this.questions.has(input.threadId)) this.usualLogin.delete(input.threadId);
     else this.usualLogin.add(input.threadId);
     try {
       const session = await adapter.startSession(
@@ -421,6 +445,78 @@ export class ProviderService {
         error instanceof Error ? error.message : undefined,
       );
       throw error;
+    }
+  }
+
+  /**
+   * Asks an agent one thing in a session of its own and resolves with its reply. It may only answer: reaching for a
+   * tool or asking the person something fails the question.
+   */
+  async ask(question: ProviderQuestion): Promise<string> {
+    const threadId = ThreadId.parse(randomUUID());
+    const { provider, cwd, text, model, reasoningEffort, account, timeoutMs } = question;
+    let said = "";
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const answer = new Promise<string>((resolve, reject) => {
+      const usedTool = () => reject(new Error("The agent tried to use a tool instead of answering."));
+      timer = setTimeout(() => reject(new Error("The agent took too long to answer.")), timeoutMs);
+      this.questions.set(threadId, (event) => {
+        switch (event.type) {
+          case "assistant.delta":
+            said += event.text;
+            return;
+          case "turn.completed":
+            if (event.status === "completed" && !event.errorMessage && said.trim()) resolve(said);
+            else reject(new Error(event.errorMessage ?? "The agent ended without an answer."));
+            return;
+          case "provider.error":
+            return reject(new Error(event.message));
+          case "session.closed":
+            return reject(new Error(event.reason));
+          case "approval.requested":
+            void this.respondToRequest({
+              threadId,
+              requestId: event.requestId,
+              decision: { approved: false },
+            }).catch(() => undefined);
+            return usedTool();
+          case "activity":
+          case "user-input.requested":
+            return usedTool();
+        }
+      });
+    });
+    const started = this.startSession({
+      threadId,
+      provider,
+      cwd,
+      permissionMode: "read-only",
+      unattended: true,
+      judging: true,
+      ephemeral: true,
+      ...(model ? { model } : {}),
+      ...(account ? { account } : {}),
+    });
+    const sent = started.then(async () => {
+      if (over) return;
+      await this.sendTurn({
+        threadId,
+        text,
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      });
+    });
+    try {
+      return await Promise.race([answer, sent.then(() => answer)]);
+    } finally {
+      over = true;
+      clearTimeout(timer);
+      // A start that outlives the question is stopped once it is through, and its events stay private until then.
+      void started
+        .then(() => this.stopSession({ threadId }))
+        .catch(() => undefined)
+        .finally(() => this.questions.delete(threadId));
     }
   }
 
@@ -575,6 +671,11 @@ export class ProviderService {
   }
 
   private emit(event: ProviderEvent): void {
+    const question = event.threadId ? this.questions.get(event.threadId) : undefined;
+    if (question) {
+      question(event);
+      return;
+    }
     for (const listener of this.listeners) listener(event);
   }
 }

@@ -73,7 +73,7 @@ import { PluginStore } from "./plugins/PluginStore.js";
 import { AcpAgentStore } from "./providers/AcpAgentStore.js";
 import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
-import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
+import { ChatTitler } from "./providers/ChatTitler.js";
 import { ClaudeSubAgentTranscripts } from "./providers/ClaudeSubAgentTranscript.js";
 import { codexSubAgentTranscript } from "./providers/codexSubAgent.js";
 import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
@@ -86,6 +86,7 @@ import {
   createProviderRegistry,
   type ProviderRegistryOptions,
 } from "./providers/registerProviders.js";
+import { agentTitleWriter } from "./providers/titleWriter.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
 import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
@@ -819,7 +820,20 @@ export async function startRuntime(options: {
   usageLimitResumer = new UsageLimitResumer(engine);
   const chatTitler = new ChatTitler(
     engine,
-    claudeTitleWriter(() => providerService.discoverProviders()),
+    process.env.ZLI_TEST_PROVIDER === "mock"
+      ? async () => undefined
+      : agentTitleWriter({
+          setting: () => agentSettings.read().chatTitles,
+          discover: () => providerService.knownProviders(),
+          resolveAccount,
+          ask: (question) => providerService.ask(question),
+          cwd: join(dirname(databasePath), "titles"),
+        }),
+    {
+      agentEvents: (listener) => providerService.subscribe(listener),
+      useAgentTitles: () => agentSettings.read().chatTitles === undefined,
+      onFailure: (detail) => logger.record("warn", "A chat title could not be made.", {}, detail),
+    },
   );
   const unsubscribeWorktrees = engine.subscribe((envelope) => {
     const event = envelope.event;

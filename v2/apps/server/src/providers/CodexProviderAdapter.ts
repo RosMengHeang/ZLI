@@ -177,6 +177,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
     const buddyFullAccess = input.unattended === true && mode === "full-access";
     const settings = {
       cwd: input.cwd,
+      ...(input.ephemeral ? { ephemeral: true } : {}),
       ...(config ? { config } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.permissionMode === "supervised"
