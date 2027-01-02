@@ -116,6 +116,8 @@ export type DroidClientOptions = {
   model?: string;
   /** A session from an earlier process. The first turn loads it instead of starting a new one. */
   resumeSessionId?: string;
+  /** Nobody comes back to this session, so it stays out of the person's synced sessions where Droid allows that. */
+  ephemeral?: boolean;
   spawnProcess?: (command: string, args: readonly string[], options: DroidSpawnOptions) => DroidChild;
 };
 
@@ -219,11 +221,13 @@ export class DroidClient {
     );
     if (options.approveTool) client.approveTool = options.approveTool;
     if (options.privateDir) client.privateDir = options.privateDir;
+    if (options.ephemeral) client.cloudSync = false;
     return client;
   }
 
   private approveTool?: (name: string, mode: DroidPermissionMode) => boolean;
   private privateDir?: string;
+  private cloudSync = true;
 
   subscribe(listener: (event: DroidProviderEvent) => void): () => void {
     this.listeners.add(listener);
@@ -432,6 +436,11 @@ export class DroidClient {
       this.ready = true;
     } catch (error) {
       await this.stopPeer();
+      // Older CLIs do not know the switch, and an organization that requires sync refuses to start with it.
+      if (!this.cloudSync && !this.closed) {
+        this.cloudSync = true;
+        return this.startSession();
+      }
       throw error;
     }
   }
@@ -477,7 +486,7 @@ export class DroidClient {
     const spawnProcess = this.spawnProcess ?? defaultSpawn;
     let child: DroidChild;
     try {
-      child = spawnProcess(this.command, droidArgs(this.cwd), {
+      child = spawnProcess(this.command, droidArgs(this.cwd, this.cloudSync), {
         cwd: this.cwd,
         env: sessionEnv(this.baseEnv, this.cwd),
         shell: false,

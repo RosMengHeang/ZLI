@@ -473,6 +473,7 @@ describe("AcpClient resume", () => {
         "old-1",
       );
       agent.update({ sessionUpdate: "tool_call", title: "no id" }, "old-1");
+      agent.update({ sessionUpdate: "session_info_update", title: "old title" }, "old-1");
       return {
         configOptions: [
           {
@@ -584,6 +585,16 @@ describe("AcpClient turns", () => {
       { providerTurnId: turn.providerTurnId, tool: { callId: "a", status: "completed", output: "Report" } },
       { providerTurnId: turn.providerTurnId, tool: { callId: "b", status: "failed", output: "Build failed" } },
     ]);
+    await client.close();
+  });
+
+  it("passes on the title the agent gives the conversation, with or without a turn", async () => {
+    const { client, agent, events } = await harness();
+    agent.update({ sessionUpdate: "session_info_update", title: " Fix login " });
+    agent.update({ sessionUpdate: "session_info_update", title: null, updatedAt: "2026-01-05T10:00:00Z" });
+    agent.update({ sessionUpdate: "session_info_update", title: "Someone else's" }, "other-session");
+    await tick();
+    expect(events).toEqual([{ type: "session.titled", title: "Fix login" }]);
     await client.close();
   });
 

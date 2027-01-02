@@ -88,6 +88,8 @@ export type CodexSessionStartInput = {
   sandboxPolicy?: unknown;
   /** Dotted config keys overridden for this thread only, like `-c` on the command line. */
   config?: Record<string, unknown>;
+  /** Codex keeps the thread in memory only, out of the person's session list. */
+  ephemeral?: boolean;
 };
 /** Continues a thread an earlier app server ran, with the same per-thread settings a fresh start takes. */
 export type CodexSessionResumeInput = CodexSessionStartInput & { providerThreadId: string };
@@ -590,6 +592,7 @@ function threadSettings(input: CodexSessionStartInput): Record<string, unknown> 
     ...(input.approvalPolicy === undefined ? {} : { approvalPolicy: input.approvalPolicy }),
     ...(input.sandboxPolicy === undefined ? {} : { sandbox: input.sandboxPolicy }),
     ...(input.config ? { config: input.config } : {}),
+    ...(input.ephemeral ? { ephemeral: true } : {}),
   };
 }
 

@@ -4,8 +4,9 @@ export type DroidPermissionMode = "read-only" | "supervised" | "full-access";
  * One `droid exec` process per chat, driven by JSON-RPC on stdin and stdout. Model, autonomy, and
  * reasoning flags have no effect in this mode, so every setting goes through the session requests.
  */
-export function droidArgs(cwd: string): string[] {
-  return ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc", "--cwd", cwd];
+export function droidArgs(cwd: string, cloudSync = true): string[] {
+  const args = ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc", "--cwd", cwd];
+  return cloudSync ? args : [...args, "--no-cloud-sync"];
 }
 
 // factoryProtocolVersion is optional and is left out, so a newer CLI does not log a version mismatch.

@@ -57,6 +57,7 @@ export type AcpProviderEvent =
   | { type: "tool.updated"; providerTurnId: string; tool: AcpToolUpdate }
   | { type: "usage.updated"; providerTurnId: string; usage: ProviderUsage }
   | { type: "approval.requested"; providerTurnId: string; requestId: string; payload: Record<string, unknown> }
+  | { type: "session.titled"; title: string }
   | { type: "protocol.error"; message: string }
   | { type: "session.closed"; reason: string };
 
@@ -799,6 +800,9 @@ export class AcpClient {
         else if (update.totalCostUsd !== undefined) this.sessionCostUsd = update.totalCostUsd;
         return;
       }
+      case "title":
+        this.emit({ type: "session.titled", title: update.title });
+        return;
       case "invalid":
         this.emit({ type: "protocol.error", message: `Malformed ${this.displayName} session update.` });
         return;

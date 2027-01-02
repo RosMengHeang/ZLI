@@ -61,6 +61,46 @@ class FakeClient {
 }
 
 describe("AcpProviderAdapter", () => {
+  it("starts a private question without ZLI's tools, the person's servers, or folder trust", async () => {
+    const start = vi.spyOn(AcpClient, "start").mockResolvedValue(new FakeClient() as unknown as AcpClient);
+    const mcpServers = vi.fn(async () => [{ name: "extra", command: "custom", args: [], env: {} }]);
+    const adapter = new AcpProviderAdapter({
+      ...config,
+      browserTool: {
+        command: "ZLI.exe",
+        script: "browser.js",
+        controlFile: "control",
+        shimDir: "bin",
+        mcpConfigDir: "mcp",
+      },
+      approveTool: () => true,
+      mcpServers,
+    });
+    try {
+      const account = { accountId: "work", env: { KEY: "value" } };
+      await adapter.startSession({ threadId, cwd: "/titles", judging: true, permissionMode: "read-only", account });
+      const options = start.mock.lastCall?.[0];
+      expect(options).toMatchObject({ permissionMode: "read-only", env: { KEY: "value" } });
+      expect(Object.keys(options?.env ?? {})).toEqual(["KEY"]);
+      expect(options).not.toHaveProperty("approveTool");
+      if (typeof options?.mcpServers !== "function") throw new Error("Expected capability negotiation");
+      expect(await options.mcpServers(true)).toEqual([]);
+      expect(mcpServers).not.toHaveBeenCalled();
+    } finally {
+      start.mockRestore();
+    }
+  });
+
+  it("reports the title the agent gave its conversation", async () => {
+    const client = new FakeClient();
+    const adapter = new AcpProviderAdapter(config, { createClient: async () => client });
+    const events: ProviderEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    await adapter.startSession({ threadId, cwd: "/work" });
+    client.emit({ type: "session.titled", title: "Fix login" });
+    expect(events).toEqual([{ type: "session.titled", threadId, title: "Fix login" }]);
+  });
+
   it("shares all three built-in tools when possible and preserves user servers and stdio fallback", async () => {
     const start = vi.spyOn(AcpClient, "start").mockResolvedValue(new FakeClient() as unknown as AcpClient);
     const endpoint = { url: "http://127.0.0.1:1234", token: "test" };

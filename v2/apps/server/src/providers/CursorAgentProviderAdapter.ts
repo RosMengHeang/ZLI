@@ -15,7 +15,7 @@ import { toolActivity } from "./toolActivity.js";
 type CursorClient = Pick<CursorAgentClient, "sendTurn" | "interruptTurn" | "transcript" | "subscribe" | "close">;
 type ClientStart = Pick<
   ProviderSessionStart,
-  "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId"
+  "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "judging"
 > & { callerThreadId?: string };
 
 export class CursorAgentProviderAdapter implements ProviderAdapter {
@@ -44,6 +44,7 @@ export class CursorAgentProviderAdapter implements ProviderAdapter {
       ...(input.model ? { model: input.model } : {}),
       ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
+      ...(input.judging ? { judging: true } : {}),
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
     });
     const session: ProviderSession = {

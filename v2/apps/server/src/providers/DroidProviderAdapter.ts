@@ -17,7 +17,15 @@ type DroidSessionClient = Pick<DroidClient, "sendTurn" | "interruptTurn" | "tran
   Partial<Pick<DroidClient, "compactSession" | "respondToApproval" | "respondToUserInput" | "processId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
-  "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
+  | "cwd"
+  | "permissionMode"
+  | "model"
+  | "worktreeId"
+  | "account"
+  | "resumeSessionId"
+  | "trustedProjectPath"
+  | "judging"
+  | "ephemeral"
 > & { callerThreadId?: string };
 
 export class DroidProviderAdapter implements ProviderAdapter {
@@ -49,6 +57,8 @@ export class DroidProviderAdapter implements ProviderAdapter {
       ...(input.model ? { model: input.model } : {}),
       ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
+      ...(input.judging ? { judging: true } : {}),
+      ...(input.ephemeral ? { ephemeral: true } : {}),
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),
     });

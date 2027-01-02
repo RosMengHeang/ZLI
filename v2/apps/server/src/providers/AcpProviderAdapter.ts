@@ -89,6 +89,7 @@ type ClientStart = Pick<
   | "resumeSessionId"
   | "forkSessionId"
   | "trustedProjectPath"
+  | "judging"
 > & { callerThreadId?: string };
 
 const MAX_TITLE = 500;
@@ -127,8 +128,8 @@ export class AcpProviderAdapter implements ProviderAdapter {
     };
     this.createClient =
       options.createClient ??
-      (async ({ worktreeId, callerThreadId, account, trustedProjectPath, ...input }) => {
-        const browserTool = config.browserTool;
+      (async ({ worktreeId, callerThreadId, account, trustedProjectPath, judging, ...input }) => {
+        const browserTool = judging ? undefined : config.browserTool;
         const trust = trustedProjectPath
           ? await agentFolderTrust(config.provider, {
               projectPath: trustedProjectPath,
@@ -162,11 +163,12 @@ export class AcpProviderAdapter implements ProviderAdapter {
                 : [...config.acpArgs, ...(trust?.args ?? [])],
           displayName: config.displayName,
           authHint: config.authHint,
-          ...(config.approveTool ? { approveTool: config.approveTool } : {}),
+          ...(config.approveTool && !judging ? { approveTool: config.approveTool } : {}),
           ...(config.privateDir ? { privateDir: config.privateDir } : {}),
           ...(config.sessionModes ? { sessionModes: config.sessionModes } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
           mcpServers: async (supportsHttp) => {
+            if (judging) return [];
             const added =
               (await config.mcpServers?.({ ...(worktreeId ? { worktreeId } : {}), appsDirect: supportsHttp })) ?? [];
             if (!browserTool) return added.map(acpMcpServer);
@@ -188,6 +190,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
       ...(input.model ? { model: input.model } : {}),
       ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
+      ...(input.judging ? { judging: true } : {}),
       ...(input.forkSessionId
         ? { forkSessionId: input.forkSessionId }
         : input.resumeSessionId
@@ -355,6 +358,9 @@ export class AcpProviderAdapter implements ProviderAdapter {
         return;
       case "approval.requested":
         this.emit({ type: "approval.requested", threadId, requestId: event.requestId, payload: event.payload });
+        return;
+      case "session.titled":
+        this.emit({ type: "session.titled", threadId, title: event.title });
         return;
       case "session.closed":
         this.dropSession(threadId);

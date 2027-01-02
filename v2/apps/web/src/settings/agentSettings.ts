@@ -24,6 +24,9 @@ export type AgentSettingsState =
   | { status: "ready"; settings: AgentSettings; saveError?: string }
   | { status: "error"; message: string };
 
+/** Tells the other open settings about a save. Each save replaces every setting, so a stale copy would undo it. */
+const savedListeners = new Set<(settings: AgentSettings) => void>();
+
 /** The runtime's agent settings, and a save that shows the result once the runtime has it. */
 export function useAgentSettings(): {
   state: AgentSettingsState;
@@ -33,6 +36,11 @@ export function useAgentSettings(): {
   const [state, setState] = useState<AgentSettingsState>({ status: "loading" });
   useEffect(() => {
     let live = true;
+    const onSaved = (settings: AgentSettings) => {
+      live = false;
+      setState({ status: "ready", settings });
+    };
+    savedListeners.add(onSaved);
     readAgentSettings(dispatch).then(
       (settings) => live && setState({ status: "ready", settings }),
       (error: unknown) =>
@@ -40,12 +48,14 @@ export function useAgentSettings(): {
     );
     return () => {
       live = false;
+      savedListeners.delete(onSaved);
     };
   }, [dispatch]);
   const save = useCallback(
     async (settings: AgentSettings) => {
       try {
-        setState({ status: "ready", settings: await saveAgentSettings(dispatch, settings) });
+        const saved = await saveAgentSettings(dispatch, settings);
+        for (const listener of savedListeners) listener(saved);
       } catch (error) {
         setState((current) =>
           current.status === "ready"

@@ -476,10 +476,10 @@ export function createProviderRegistry(
       },
     }),
     new CursorAgentProviderAdapter({
-      createClient: async ({ worktreeId, callerThreadId, account, ...input }) => {
+      createClient: async ({ worktreeId, callerThreadId, account, judging, ...input }) => {
         // Existing CLI chats must resume with the executable which owns their session IDs.
         if (options.grokBuildDir && (!input.resumeSessionId || input.resumeSessionId.startsWith(SDK_SESSION_PREFIX))) {
-          const servers = await allServers(worktreeId, input.cwd, proofFor(worktreeId, callerThreadId));
+          const servers = judging ? [] : await allServers(worktreeId, input.cwd, proofFor(worktreeId, callerThreadId));
           return new GrokBuildClient({
             ...input,
             dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
@@ -488,6 +488,12 @@ export function createProviderRegistry(
             mcpServers: Object.fromEntries(servers.map(({ name, transport: _transport, ...config }) => [name, config])),
           });
         }
+        if (judging)
+          return CursorAgentClient.start({
+            ...input,
+            command: await resolveCursorCommand(),
+            ...(account ? { env: { ...account.env } } : {}),
+          });
         // Approval only for ZLI's own file, so servers a repository brings in .cursor/mcp.json are never approved for the person.
         const servers = await projectServers("cursor-agent", worktreeId, input.cwd, callerThreadId);
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);
@@ -502,7 +508,14 @@ export function createProviderRegistry(
       },
     }),
     new DroidProviderAdapter({
-      createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, ...input }) => {
+      createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, judging, ...input }) => {
+        if (judging)
+          return DroidClient.start({
+            ...input,
+            ...(options.privateDir ? { privateDir: options.privateDir } : {}),
+            command: await resolveDroidCommand(),
+            ...(account ? { env: { ...account.env } } : {}),
+          });
         await trustFolder("droid", { cwd: input.cwd, account, trustedProjectPath });
         const servers = await projectServers("droid", worktreeId, input.cwd, callerThreadId);
         // A repository's own .factory/mcp.json can name its servers like ZLI's, so nothing there runs unasked.
