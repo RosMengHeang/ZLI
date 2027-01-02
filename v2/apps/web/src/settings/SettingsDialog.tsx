@@ -23,6 +23,7 @@ import {
   saveCustomSound,
   useCustomSound,
 } from "../notifications/sounds.js";
+import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import type { NotificationSettings } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -1086,7 +1087,7 @@ function ConfigList({ items }: { items: readonly string[] | undefined }) {
   );
 }
 
-/** Removing takes two clicks on purpose: the first button only asks, so a stray click removes nothing. */
+/** Removing takes two clicks on purpose: the button only asks, so a stray click removes nothing. */
 function ProjectRemoval({
   projection,
   project,
@@ -1099,17 +1100,7 @@ function ProjectRemoval({
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [problem, setProblem] = useState<string>();
-  const keepRef = useRef<HTMLButtonElement>(null);
-  const askRef = useRef<HTMLButtonElement>(null);
-  const wasConfirming = useRef(false);
   const stats = projectStats(projection, project);
-
-  useEffect(() => {
-    if (confirming) keepRef.current?.focus();
-    else if (wasConfirming.current) askRef.current?.focus();
-    if (!confirming) setProblem(undefined);
-    wasConfirming.current = confirming;
-  }, [confirming]);
 
   const remove = async () => {
     setRemoving(true);
@@ -1121,33 +1112,31 @@ function ProjectRemoval({
 
   return (
     <SettingsGroup title="Remove" tone="danger">
+      <SettingsRow label="Remove from ZLI" description="Its agents and chats go too. The folder stays on disk.">
+        <Button
+          size="sm"
+          icon="trash"
+          onClick={() => {
+            setProblem(undefined);
+            setConfirming(true);
+          }}
+        >
+          Remove
+        </Button>
+      </SettingsRow>
       {confirming ? (
-        <div className="project-remove">
-          <div className="project-remove-copy">
-            <p className="project-remove-title">Remove {project.name} from ZLI?</p>
-            <p className="project-remove-detail">{removalDetail(stats)}</p>
-            {problem ? (
-              <p className="project-remove-problem" role="alert">
-                {problem}
-              </p>
-            ) : null}
-          </div>
-          <div className="project-remove-actions">
-            <Button ref={keepRef} size="sm" variant="ghost" disabled={removing} onClick={() => setConfirming(false)}>
-              Keep
-            </Button>
-            <Button size="sm" variant="danger" icon="trash" loading={removing} onClick={() => void remove()}>
-              Remove
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <SettingsRow label="Remove from ZLI" description="Its agents and chats go too. The folder stays on disk.">
-          <Button ref={askRef} size="sm" icon="trash" onClick={() => setConfirming(true)}>
-            Remove
-          </Button>
-        </SettingsRow>
-      )}
+        <ConfirmDialog
+          label="Remove project"
+          title={`Remove ${project.name} from ZLI?`}
+          detail={removalDetail(stats)}
+          confirmLabel="Remove"
+          busy={removing}
+          problem={problem}
+          stacked
+          onConfirm={() => void remove()}
+          onCancel={() => setConfirming(false)}
+        />
+      ) : null}
     </SettingsGroup>
   );
 }

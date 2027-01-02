@@ -151,17 +151,19 @@ test("removes a project from Settings after asking, and leaves its folder on dis
     const projects = settings.getByRole("list", { name: "Projects" });
     await expect(projects.getByRole("listitem")).toHaveCount(1);
     await expect(projects).toContainText(repo);
-    // A project opens on its own page; Remove there asks first, with Keep in focus.
+    // A project opens on its own page; Remove there asks first, with Cancel in focus.
     await settings.locator(".project-open").first().click();
     await settings.getByRole("button", { name: "Remove", exact: true }).click();
-    await expect(settings).toContainText("Remove repo from ZLI?");
-    await expect(settings.getByRole("button", { name: "Keep" })).toBeFocused();
-    await settings.getByRole("button", { name: "Keep" }).click();
-    await expect(settings).not.toContainText("Remove repo from ZLI?");
+    const warning = page.getByRole("dialog", { name: "Remove project" });
+    await expect(warning).toContainText("Remove repo from ZLI?");
+    await expect(warning.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(warning).toHaveCount(0);
+    await expect(settings).toBeVisible();
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await settings.getByRole("button", { name: "Remove", exact: true }).click();
-    await settings.locator(".project-remove-actions").getByRole("button", { name: "Remove", exact: true }).click();
+    await warning.getByRole("button", { name: "Remove", exact: true }).click();
     await expect(settings).toContainText("Removed repo from ZLI. Its folder is still on disk.");
     await expect(settings.getByRole("button", { name: "Add project" })).toBeVisible();
     await page.keyboard.press("Escape");

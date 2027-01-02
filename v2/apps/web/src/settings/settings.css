@@ -115,12 +115,6 @@
 .branch-token:hover:not(:disabled) { background: var(--zli-hover); color: var(--zli-text); }
 .branch-token:disabled { opacity: .45; }
 .branch-token:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
-.project-remove { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-3) var(--zli-space-6); min-height: 52px; padding: var(--zli-space-3) 0; }
-.project-remove-copy { display: flex; min-width: 200px; flex: 1; flex-direction: column; gap: 2px; }
-.project-remove-title { margin: 0; color: var(--zli-text); font-size: 13px; font-weight: 500; }
-.project-remove-detail { margin: 0; color: var(--zli-dim); font-size: 12px; line-height: var(--zli-leading-normal); }
-.project-remove-problem { margin: var(--zli-space-1) 0 0; color: var(--zli-red); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
-.project-remove-actions { display: flex; flex: 0 0 auto; gap: var(--zli-space-1-5); }
 .integrations-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--zli-space-2) var(--zli-space-3); }
 .integrations-search { width: 260px; max-width: 100%; flex: 0 1 260px; }
 @media (max-width: 640px) { .integrations-search { flex: 1 1 100%; width: auto; } }
@@ -256,8 +250,6 @@
 .mobile-device-name { overflow: hidden; color: var(--zli-text); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-device-meta { color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-xs); }
 .mobile-device-action { display: flex; min-width: 88px; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: var(--zli-space-1); }
-fieldset.mobile-device-confirm { margin: 0; padding: 0; border: 0; gap: var(--zli-space-1-5); }
-.mobile-device-confirm-text { color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .mobile-device-meta.is-prose { font-family: inherit; }
 .mobile-device-meta.is-warning { color: var(--zli-amber); white-space: normal; }
 .mobile-tool-state { display: inline-flex; min-width: 0; align-items: center; gap: var(--zli-space-2); }

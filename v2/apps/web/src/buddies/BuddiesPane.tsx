@@ -23,6 +23,7 @@ import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
 import { PasteGuard } from "../chat/PastedSecrets.js";
+import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { type AvatarMood, BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { BUDDY_COLOR_NAMES, buddyHex } from "../teammates/buddies.js";
@@ -964,22 +965,18 @@ export function JobCard({
         </PasteGuard>
       ) : null}
       {confirmUndo && task.status === "ready" ? (
-        <fieldset className="job-card-confirm" aria-label="Undo job">
-          <span>Delete its branch and worktree? This can't be undone.</span>
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => {
-              setConfirmUndo(false);
-              void run({ type: "task.close", taskId: task.taskId, undo: true });
-            }}
-          >
-            Undo job
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setConfirmUndo(false)}>
-            Keep it
-          </Button>
-        </fieldset>
+        <ConfirmDialog
+          label="Undo job"
+          title="Undo this job?"
+          detail="Deletes its branch and worktree, with every change the job made there. This can't be undone."
+          confirmLabel="Undo job"
+          stacked
+          onConfirm={() => {
+            setConfirmUndo(false);
+            void run({ type: "task.close", taskId: task.taskId, undo: true });
+          }}
+          onCancel={() => setConfirmUndo(false)}
+        />
       ) : null}
       <div className="job-card-actions">
         {task.status === "ready" ? (

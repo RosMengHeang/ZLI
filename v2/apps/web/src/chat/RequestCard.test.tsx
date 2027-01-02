@@ -232,6 +232,54 @@ describe("question card", () => {
     expect(request.onAnswer).toHaveBeenCalledWith({ q1: "All", q2: "1 fix" });
   });
 
+  it("gives each question a tab that says whether it is answered and goes back to it", async () => {
+    vi.useFakeTimers();
+    await show(pending("r1", questions, { kind: "user-input" }));
+    const tabs = () =>
+      [...(card()?.querySelectorAll('[role="tab"]') ?? [])].map((tab) => tab.getAttribute("aria-label"));
+    expect(tabs()).toEqual(["Scope", "Notes"]);
+    expect(card()?.querySelector(".chat-request-title")?.textContent).toBe("Claude Code asks");
+    await press(card(), "1");
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(tabs()).toEqual(["Scope, answered", "Notes"]);
+    await click("Scope, answered");
+    expect(card()?.querySelector(".chat-request-ask")?.textContent).toBe("How much?");
+    expect(card()?.querySelector(".is-picked")?.textContent).toContain("Some");
+    const panel = card()?.querySelector('[role="tabpanel"]');
+    expect(document.getElementById(panel?.getAttribute("aria-labelledby") ?? "")).toBe(button("Scope, answered"));
+  });
+
+  it("names only the open tab past four questions, and drops the tabs when they would be too thin", async () => {
+    const many = (count: number) => ({
+      questions: Array.from({ length: count }, (_, index) => ({
+        id: `q ${index}`,
+        header: `Topic ${index + 1}`,
+        question: "Which?",
+      })),
+    });
+    await show(pending("r1", many(6), { kind: "user-input" }));
+    expect(card()?.querySelectorAll('[role="tab"]')).toHaveLength(6);
+    const tabs = () => [...(card()?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+    expect(tabs().map((tab) => tab.textContent)).toEqual(["1Topic 1", "2", "3", "4", "5", "6"]);
+    await act(async () => tabs()[4]?.click());
+    expect(tabs().map((tab) => tab.textContent)).toEqual(["1", "2", "3", "4", "5Topic 5", "6"]);
+    expect(card()?.querySelector(".chat-request-title")?.textContent).toBe("Claude Code asks · 0 of 6 answered");
+    await show(pending("r2", many(9), { kind: "user-input" }));
+    expect(card()?.querySelector('[role="tab"]')).toBeNull();
+    expect(card()?.querySelector(".chat-request-title")?.textContent).toBe("Claude Code asks · 0 of 9 answered");
+    expect(card()?.querySelector(".chat-request-topic")?.textContent).toBe("Topic 1 · 1 of 9");
+  });
+
+  it("leads with the chat's name, over the question, when it shows outside that chat", async () => {
+    const chat = { title: "Add a health check", onOpen: vi.fn(), advice: "Lead would say Some." };
+    await show(pending("r1", questions, { kind: "user-input", chat }));
+    expect(card()?.querySelector(".chat-request-answers .chat-request-head")).toBeNull();
+    expect(card()?.querySelector(".chat-request-title")?.textContent).toBe(
+      "Add a health checkClaude Code has 2 questions",
+    );
+    expect(card()?.textContent).toContain("Lead would say Some.");
+  });
+
   it("ignores the second click of a double-click, which lands on the next question", async () => {
     await show(pending("r1", questions, { kind: "user-input" }));
     const option = card()?.querySelector(".chat-request-option");

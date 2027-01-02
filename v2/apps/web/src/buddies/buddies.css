@@ -79,7 +79,6 @@
 .job-card-reply { display: flex; align-items: center; gap: var(--zli-space-1-5); }
 .job-card-reply .input { min-width: 0; flex: 1; }
 .job-card-actions { display: flex; flex-wrap: wrap; gap: var(--zli-space-1-5); }
-.job-card-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1-5); padding: var(--zli-space-1-5) var(--zli-space-2); border: 1px solid var(--zli-red-line); border-radius: 8px; background: var(--zli-red-soft); color: var(--zli-red-ink); font-size: var(--zli-text-xs); }
 
 .buddy-profile { display: flex; flex-direction: column; gap: var(--zli-space-4); }
 /* Track record: four well cards, the number in mono over a bar. */
@@ -110,7 +109,7 @@
 .sidebar-buddy-name { display: flex; align-items: baseline; gap: var(--zli-space-1); color: var(--zli-text); font-size: var(--zli-text-xs); font-weight: 500; }
 .sidebar-buddy-time { margin-left: auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; font-weight: 400; }
 .sidebar-buddy-line { overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
-fieldset.job-card-actions, fieldset.job-card-confirm, fieldset.buddy-colors { min-inline-size: 0; margin: 0; }
+fieldset.job-card-actions, fieldset.buddy-colors { min-inline-size: 0; margin: 0; }
 fieldset.job-card-actions, fieldset.buddy-colors { padding: 0; border: 0; }
 
 /* A color choice in a buddy's settings. */

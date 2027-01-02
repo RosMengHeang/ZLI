@@ -633,7 +633,6 @@ span.room-person-chip { color: var(--zli-muted); }
 .guest-work-note.is-done { color: var(--zli-green-ink); }
 .guest-work-note.is-conflict, .guest-work-note.is-error { color: var(--zli-red-ink); overflow-wrap: anywhere; }
 .guest-work-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-2); }
-.guest-work-confirm { color: var(--zli-text); font-size: var(--zli-text-sm); }
 
 .review-card { margin: var(--zli-space-2) 0 var(--zli-space-3); border: 1px solid var(--zli-border); border-radius: var(--zli-radius-lg); background: var(--zli-raised); }
 .review-card-head { display: flex; align-items: center; gap: var(--zli-space-2); padding: var(--zli-space-2) var(--zli-space-2) var(--zli-space-2) var(--zli-space-3); border-bottom: 1px solid var(--zli-border); color: var(--zli-text); }
@@ -678,30 +677,6 @@ span.room-person-chip { color: var(--zli-muted); }
 .switch-line .tray-head { padding: 4px 6px 4px 14px; }
 .switch-line-text { min-width: 0; flex: 1; margin: 0; color: var(--zli-text); font-size: var(--zli-text-sm); overflow-wrap: anywhere; }
 .switch-line-detail { display: -webkit-box; margin: 0; padding: 0 14px 8px; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-
-/* ---------- The agent's plan ---------- */
-/* One tick per step on the right shows how far it is at a glance, the way a progress bar would without the
-   bar. Open, the steps read as a plain checklist: a check when done, a turning ring on the step in hand, an
-   empty ring for the rest. */
-.plan-card-toggle { display: flex; min-width: 0; height: 28px; flex: 1; align-items: center; gap: var(--zli-space-2); padding: 0 6px 0 8px; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
-.plan-card-toggle:hover { background: var(--zli-hover); }
-.plan-card-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
-.plan-card-done { flex: 0 0 auto; color: var(--zli-green); }
-.plan-card-now { min-width: 0; flex: 1; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
-.plan-card-steps { flex: 0 0 auto; }
-.plan-card-count { min-width: 26px; flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; text-align: right; }
-.plan-card-chevron { flex: 0 0 auto; color: var(--zli-dim); transition: transform var(--zli-duration-fast) var(--zli-ease); }
-.plan-card-toggle[aria-expanded="true"] .plan-card-chevron { transform: rotate(180deg); }
-.plan-card-list { display: flex; flex-direction: column; margin: 0; padding: 0 var(--zli-space-3) var(--zli-space-2) 14px; list-style: none; }
-.plan-step { display: flex; align-items: flex-start; gap: 10px; padding: 3px 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 20px; }
-.plan-step-mark { display: inline-grid; width: 14px; height: 14px; flex: 0 0 auto; margin-top: 3px; place-items: center; border: 1.5px solid var(--zli-border-strong); border-radius: 50%; }
-.plan-step.is-in_progress { color: var(--zli-text); }
-/* The step in hand: a plain red dot, still rather than turning, so a long plan costs no repaints. */
-.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-red); background: var(--zli-red); box-shadow: none; }
-.plan-step.is-completed .plan-step-mark { border: 0; color: var(--zli-green); }
-.plan-step.is-completed .plan-step-text { color: var(--zli-dim); }
-/* The dot is red only while the agent is on that step; once the turn ends, it goes back to an empty ring. */
-.plan-card.is-done .plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-border-strong); background: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .composer-tray > * { animation: none; }
@@ -996,7 +971,7 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 
 /* The one slot above the message box. Its height follows the one item in it, so the box glides rather than jumps;
    the negative margin cancels the column's gap while the slot is empty. */
-.chat-slot { flex: 0 0 auto; margin-bottom: calc(-1 * var(--zli-space-2)); overflow: hidden; transition: height var(--zli-duration-base) var(--zli-ease); }
+.chat-slot { flex: 0 0 auto; margin-bottom: calc(-1 * var(--zli-space-2)); overflow: clip; overflow-clip-margin: 12px; transition: height var(--zli-duration-base) var(--zli-ease); }
 .chat-slot-item { padding-bottom: var(--zli-space-2); animation: chat-slot-in var(--zli-duration-base) var(--zli-ease) both; }
 @keyframes chat-slot-in { from { opacity: 0; } }
 
@@ -1078,8 +1053,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 @media (prefers-reduced-motion: reduce) { .chat-slot { transition: none; } .chat-slot-item, .pr-chip.is-pending .pr-chip-dot { animation: none; } }
 
 /* ---------- Agent C: actions and plans ---------- */
-.plan-card-actions { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--zli-space-1); }
-.plan-card.is-approval .plan-card-label { padding-left: 6px; }
 
 /* ---------- The floating message box ----------
    The dock floats over the end of the log, so the chat scrolls on under the message box. The log keeps room
@@ -1394,12 +1367,11 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .chat-note.is-limit { box-shadow: inset 0 0 0 1px var(--zli-amber-line); }
 .chat-ended-title, .chat-connector-title { font-size: 12.5px; font-weight: 500; }
 .chat-ended-detail, .chat-connector-detail { font-size: var(--zli-text-xs); }
-/* Up next: the title and a count badge in the well, each queued message on its own white card, its
-   buttons faint until the card is hovered or focused. */
+/* Messages above the box: the title in the well, each message on its own white card, its buttons faint until the
+   card is hovered or focused. */
 .chat-queue { padding: 4px; }
 .chat-queue-head { align-items: center; justify-content: flex-start; gap: 8px; min-height: 28px; padding: 2px 10px 4px; }
 .chat-queue-head .chat-queue-title { overflow: visible; color: var(--zli-text); font-size: 12.5px; font-weight: 500; }
-.chat-queue-head .chat-queue-count { display: inline-grid; min-width: 18px; height: 18px; flex: 0 0 auto; padding: 0 5px; place-items: center; border-radius: var(--zli-radius-pill); background: var(--zli-primary); color: var(--zli-primary-ink); font-family: var(--zli-mono); font-size: 10.5px; font-weight: 500; }
 .chat-queue-head .chat-queue-note { flex: 1 1 auto; min-width: 0; color: var(--zli-dim); font-size: 11.5px; text-align: right; }
 .chat-queue-list { gap: 3px; }
 .chat-queue-item { min-height: 36px; gap: 8px; padding: 4px 4px 4px 10px; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
@@ -1430,13 +1402,51 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .review-card-title { font-size: 12.5px; }
 .review-card-file { border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
 .review-card-file + .review-card-file { margin-top: 4px; border-top: 0; }
-/* The plan in the tray: its progress as a bar, the count in mono. */
-.plan-card-steps { width: 56px; }
-.plan-step-mark { width: 15px; height: 15px; margin-top: 2.5px; }
-.plan-step.is-completed .plan-step-mark { background: var(--zli-green); color: var(--zli-card); }
-.plan-step.is-completed .plan-step-mark > svg { width: 9px; height: 9px; }
-.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-red); background: var(--zli-red); }
-.plan-card.is-done .plan-card-steps { opacity: .8; }
+
+/* The plan and the queue, on the shared step card. Alone, each has a line of its own in place of the tabs. Open, the
+   row ends in a small slanted piece that holds the fold button, in the same corner with or without tabs. */
+.work-card-head { display: flex; height: var(--zli-slant-row); align-items: center; padding: 0 8px 0 5px; }
+.work-card:not(.is-folded, .is-approval) > .work-card-head { padding-bottom: var(--zli-slant-gap); }
+.work-card-tail { position: absolute; top: 0; right: 0; display: flex; height: var(--zli-slant-piece-height); align-items: center; gap: 2px; padding-right: 8px; }
+.work-card:has(.work-card-fold:hover) .step-dock-piece.is-tail { fill: var(--zli-raised); }
+.work-card:has(.work-card-fold:hover) .work-card-chevron { color: var(--zli-text); }
+.work-card-line { display: flex; min-width: 0; height: 30px; flex: 1; align-items: center; gap: var(--zli-space-2); padding: 0 5px 0 12px; border: 0; border-radius: 9px; background: transparent; color: var(--zli-text); cursor: default; font: inherit; font-size: var(--zli-text-sm); text-align: start; }
+.work-card-line > svg, .work-card-icon, .work-card-also { flex: 0 0 auto; color: var(--zli-dim); }
+.work-card-icon { display: grid; }
+.work-card-icon.is-now { color: var(--zli-working); }
+.work-card-icon.is-done { color: var(--zli-green); }
+.work-card-line > .work-card-chevron { transition: color var(--zli-duration-fast) var(--zli-ease); }
+.work-card:not(.is-folded) .work-card-chevron { margin-left: 20px; }
+button.work-card-line:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.work-card-title { flex: 0 0 auto; font-weight: 500; }
+.work-card-note { min-width: 0; flex: 1; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.work-card-note.is-end { text-align: end; }
+.work-card-count { flex: 0 0 auto; color: var(--zli-muted); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
+.work-card-segments { display: flex; max-width: 128px; flex: 0 1 auto; gap: 3px; }
+.work-card-segments > span { width: 16px; min-width: 3px; height: 4px; flex: 0 1 auto; border-radius: 2px; background: var(--zli-border-strong); }
+.work-card-segments > .is-filled { background: var(--zli-working); }
+.work-card-segments > .is-now { background: color-mix(in srgb, var(--zli-working) 40%, transparent); }
+.work-card-segments.is-done > .is-filled { background: var(--zli-green); }
+.work-card-caption { margin: 0; padding: 2px 8px 4px; color: var(--zli-dim); font-size: var(--zli-text-xs); }
+.work-card-also { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 4px; }
+.work-card-actions { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--zli-space-1); }
+.work-card .step-dock-foot { flex-wrap: nowrap; padding: 6px 2px 2px 10px; }
+.work-card-actions .btn { padding-inline: 12px; border-radius: var(--zli-radius-pill); }
+.work-card .work-card-panel { position: relative; max-height: min(30vh, 236px); gap: 2px; padding: 6px; overscroll-behavior: contain; }
+.plan-card-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.plan-step { display: flex; align-items: flex-start; gap: 10px; padding: 5px 8px; border-radius: 8px; color: var(--zli-text); font-size: var(--zli-text-sm); line-height: 20px; }
+.plan-step-mark { display: grid; width: 15px; height: 15px; flex: 0 0 auto; margin-top: 2.5px; place-items: center; }
+.plan-step:not(.is-completed) .plan-step-mark { border: 1.5px solid var(--zli-border-strong); border-radius: 50%; }
+.plan-step-text { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+/* The step in hand: three quarters of a ring, still rather than turning, so a long plan costs no repaints. Once the
+   turn ends it is an empty ring like the rest. */
+.work-card.is-working .plan-step.is-in_progress { background: var(--zli-working-soft); font-weight: 500; }
+.work-card.is-working .plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-working); border-top-color: transparent; transform: rotate(45deg); }
+.plan-step.is-completed { color: var(--zli-dim); }
+.plan-step.is-completed .plan-step-mark { color: var(--zli-green); }
+.work-card .chat-queue-list { gap: 1px; }
+.work-card .chat-queue-item { min-height: 32px; padding: 2px 3px 2px 8px; border-radius: 8px; background: transparent; box-shadow: none; }
+.work-card .chat-queue-item:is(:hover, :focus-within) { background: var(--zli-hover); }
 
 /* ---------- The message box ----------
    A light well holds the white input block and, under it, a tray row for where the chat works, what it may

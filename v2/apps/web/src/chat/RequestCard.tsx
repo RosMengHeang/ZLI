@@ -11,6 +11,7 @@ import { type KeyboardEvent, type MouseEvent, useEffect, useId, useMemo, useRef,
 import { Button, cx } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuEntry } from "../ui/Menu.js";
+import { DockShape, DockTabs, dockPanelProps, MAX_DOCK_TABS } from "../ui/StepDock.js";
 import { insertAtCaret, usePastedSecrets } from "./PastedSecrets.js";
 import { type AskingChat, type RequestAsker, RequestBody, RequestHead, type RequestPosition } from "./RequestFrame.js";
 import { SecretCard } from "./SecretCard.js";
@@ -304,12 +305,13 @@ function ApprovalCard({ request, provider, displayName, buddy, chat, position, o
 
   return (
     <section
-      className="chat-request is-approval"
+      className="step-dock chat-request is-approval"
       aria-label="Approval request"
       aria-describedby={`${id}-title`}
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
+      <DockShape />
       <RequestHead
         id={`${id}-title`}
         asker={{ provider, buddy }}
@@ -431,8 +433,13 @@ function Lines({ text }: { text: string }) {
   ));
 }
 
+/** With more questions than this, only the open tab has its name; the others shrink to their number. */
+const MAX_NAMED_TABS = 4;
+/** How much wider than the others the open tab is then. */
+const OPEN_TAB_GROWTH = 3;
+
 /**
- * Several questions are asked one at a time, the way a person would ask them, with a step for each so any can be
+ * Several questions are asked one at a time, the way a person would ask them, with a tab for each so any can be
  * revisited. Picking a choice moves on by itself; a typed answer moves on with Next or Enter. Digits pick.
  */
 function QuestionCard({ request, provider, displayName, projectId, buddy, chat, position, onAnswer }: CardProps) {
@@ -497,11 +504,37 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, chat, 
 
   const several = questions.length > 1;
   const nextLabel = at < last ? "Next" : several ? "Send answers" : "Send answer";
+  const tabbed = several && questions.length <= MAX_DOCK_TABS;
+  const named = tabbed && questions.length <= MAX_NAMED_TABS;
+  // A card shown outside its chat leads with that chat's name, which is too long to share a line with the buttons.
+  const inFoot = several && !chat;
+  const grow = named ? 1 : OPEN_TAB_GROWTH;
+  const head = (
+    <RequestHead
+      id={`${id}-title`}
+      asker={{ provider, buddy }}
+      chat={chat}
+      inFoot={inFoot}
+      title={
+        <>
+          <strong>{name}</strong>{" "}
+          {inFoot
+            ? named
+              ? "asks"
+              : `asks · ${questions.length - open.length} of ${questions.length} answered`
+            : several
+              ? `has ${questions.length} questions`
+              : "has a question"}
+        </>
+      }
+      position={position}
+    />
+  );
 
   return (
     <section
       ref={cardRef}
-      className="chat-request is-question"
+      className="step-dock chat-request is-question"
       aria-label="Input request"
       aria-describedby={`${id}-title`}
       tabIndex={-1}
@@ -521,36 +554,36 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, chat, 
           focusedInside.current = false;
       }}
     >
-      <RequestHead
-        id={`${id}-title`}
-        asker={{ provider, buddy }}
-        chat={chat}
-        title={
-          <>
-            <strong>{name}</strong> has {several ? `${questions.length} questions` : "a question"}
-          </>
-        }
-        position={position}
-      />
-      {several ? (
-        <nav className="chat-request-steps" aria-label="Questions">
-          {questions.map((question, index) => (
-            <button
-              key={question.id}
-              type="button"
-              className={cx("chat-request-step", answered(question.id) && "is-done")}
-              aria-current={index === at ? "step" : undefined}
-              onClick={() => setStep(index)}
-            >
-              <span className="chat-request-step-mark" aria-hidden="true">
-                {answered(question.id) ? <Icon name="check" size={12} /> : index + 1}
-              </span>
-              {question.header ?? `Question ${index + 1}`}
-              {answered(question.id) ? <span className="sr-only">, answered</span> : null}
-            </button>
-          ))}
-        </nav>
+      <DockShape selected={tabbed ? at : 0} count={tabbed ? questions.length : 1} grow={tabbed ? grow : 1} />
+      {tabbed ? (
+        <DockTabs
+          id={id}
+          label="Questions"
+          selected={String(at)}
+          grow={grow}
+          onSelect={(tab) => setStep(Number(tab))}
+          tabs={questions.map((question, index) => {
+            const done = answered(question.id);
+            const topic = question.header ?? `Question ${index + 1}`;
+            const label = named || index === at ? topic : null;
+            return {
+              id: String(index),
+              label,
+              name: done ? `${topic}, answered` : topic,
+              title: topic,
+              icon: done ? (
+                <Icon name="check" size={15} />
+              ) : label && !question.header ? null : (
+                <span className="step-dock-number" aria-hidden="true">
+                  {index + 1}
+                </span>
+              ),
+              state: done ? "done" : index === at ? "now" : "todo",
+            };
+          })}
+        />
       ) : null}
+      {inFoot ? null : head}
       <form
         className="chat-request-form"
         onSubmit={(event) => {
@@ -560,10 +593,12 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, chat, 
       >
         <RequestBody
           key={current.id}
+          panel={tabbed ? dockPanelProps(id, String(at)) : undefined}
           answers={
             <>
               <AnswerNote answer={answer} name={name} />
               <div className="chat-request-main">
+                {inFoot ? head : null}
                 {at === last && answered(current.id) && !complete ? (
                   <span className="sr-only">
                     {open.length === 1 ? `Question ${open[0]} still needs` : `Questions ${open.join(", ")} still need`}{" "}
@@ -571,7 +606,7 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, chat, 
                   </span>
                 ) : null}
                 {at > 0 ? (
-                  <Button className="chat-request-choice" onClick={() => setStep(at - 1)}>
+                  <Button variant="ghost" className="chat-request-choice" onClick={() => setStep(at - 1)}>
                     Back
                   </Button>
                 ) : null}
@@ -587,7 +622,6 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, chat, 
                   {answer.phase === "sending" ? <span className="spinner" aria-hidden="true" /> : null}
                   {answer.phase === "sent" ? <Icon name="check" size={13} /> : null}
                   <span>{nextLabel}</span>
-                  <KeyCap>↵</KeyCap>
                 </Button>
               </div>
             </>
@@ -601,7 +635,7 @@ function QuestionCard({ request, provider, displayName, projectId, buddy, chat, 
                 ? `${current.header ? `${current.header} ·` : "Question"} ${at + 1} of ${questions.length}`
                 : current.header
             }
-            stepped={several}
+            stepped={tabbed}
             value={answers[current.id] ?? ""}
             typed={typed[current.id] ?? false}
             onType={(key, value) => set(key, value, true)}
@@ -631,7 +665,7 @@ function Question({
   question: InputQuestion;
   projectId: string | undefined;
   topic: string | undefined;
-  /** The steps above already show the topic, so it is only read aloud. */
+  /** The tabs above already show the topic, so it is only read aloud. */
   stepped: boolean;
   value: string;
   /** The value was typed, even when it reads the same as a choice. */
@@ -669,14 +703,11 @@ function Question({
             onChange={() => onPick(question.id, option.label)}
           />
           <span className="chat-request-digit" aria-hidden="true">
-            {index < 9 ? index + 1 : null}
+            {picked === option.label ? <Icon name="check" size={13} /> : index < 9 ? index + 1 : null}
           </span>
           <span className="chat-request-option-text">
             <span className="chat-request-option-label">{option.label}</span>
             {option.description ? <span className="chat-request-option-detail">{option.description}</span> : null}
-          </span>
-          <span className="chat-request-option-check" aria-hidden="true">
-            <Icon name="check" size={14} />
           </span>
         </label>
       ))}

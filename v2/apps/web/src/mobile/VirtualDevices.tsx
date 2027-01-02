@@ -1,6 +1,6 @@
 import type { MobileAvdList, MobileDevice } from "@zli-v2/contracts";
 import { useEffect, useId, useRef, useState } from "react";
-
+import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import type { MobileBridge } from "../runtime/bridge.js";
 import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
@@ -38,11 +38,9 @@ export function VirtualDevices({
   const [busy, setBusy] = useState<Busy>();
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<string>();
-  const [confirming, setConfirming] = useState<string>();
+  const [confirming, setConfirming] = useState<MobileAvdList["avds"][number]>();
   const [creating, setCreating] = useState(false);
   const askedRef = useRef(false);
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const deleteRefs = useRef(new Map<string, HTMLButtonElement>());
 
   useEffect(() => {
     let disposed = false;
@@ -88,18 +86,14 @@ export function VirtualDevices({
   };
 
   const remove = async (avd: MobileAvdList["avds"][number]) => {
-    const ok = await change(
+    await change(
       { kind: "delete", name: avd.name },
       () => mobile.deleteAvd(avd.name),
       `Deleted ${avd.displayName}.`,
       `${avd.displayName} could not be deleted.`,
     );
-    if (ok) setConfirming(undefined);
-  };
-
-  const closeConfirm = (avdName: string) => {
+    // A failure shows in the list, which the dialog would cover.
     setConfirming(undefined);
-    requestAnimationFrame(() => deleteRefs.current.get(avdName)?.focus());
   };
 
   return (
@@ -140,7 +134,6 @@ export function VirtualDevices({
           {list.avds.map((avd) => {
             const device = devices.find((candidate) => candidate.deviceId === `${AVD_PREFIX}${avd.name}`);
             const off = !device || device.state === "shutdown";
-            const deleting = busy?.kind === "delete" && busy.name === avd.name;
             return (
               <li key={avd.name} className="mobile-avd">
                 <span className="mobile-avd-copy">
@@ -154,61 +147,30 @@ export function VirtualDevices({
                       .join(", ")}
                   </span>
                 </span>
-                {confirming === avd.name ? (
-                  <fieldset className="mobile-avd-actions" aria-label={`Delete ${avd.displayName}?`}>
-                    <span className="mobile-avd-confirm">Delete it and its data?</span>
+                <span className="mobile-avd-actions">
+                  {device && off ? (
                     <Button
                       size="xs"
-                      variant="danger"
-                      loading={deleting}
-                      aria-label={`Delete ${avd.displayName} for good`}
-                      onClick={() => void remove(avd)}
+                      icon="play"
+                      disabled={booting}
+                      aria-label={`Boot ${avd.displayName}`}
+                      onClick={() => onBoot(device)}
                     >
-                      Delete
+                      Boot
                     </Button>
-                    <Button
-                      ref={cancelRef}
-                      size="xs"
-                      variant="ghost"
-                      disabled={deleting}
-                      onClick={() => closeConfirm(avd.name)}
-                    >
-                      Keep it
-                    </Button>
-                  </fieldset>
-                ) : (
-                  <span className="mobile-avd-actions">
-                    {device && off ? (
-                      <Button
-                        size="xs"
-                        icon="play"
-                        disabled={booting}
-                        aria-label={`Boot ${avd.displayName}`}
-                        onClick={() => onBoot(device)}
-                      >
-                        Boot
-                      </Button>
-                    ) : null}
-                    <Button
-                      ref={(element) => {
-                        if (element) deleteRefs.current.set(avd.name, element);
-                        else deleteRefs.current.delete(avd.name);
-                      }}
-                      size="xs"
-                      variant="ghost"
-                      icon="trash"
-                      disabled={!canChange || !off || busy !== undefined}
-                      tooltip={!canChange ? "Needs avdmanager" : !off ? "Shut it down before deleting it" : undefined}
-                      aria-label={`Delete ${avd.displayName}`}
-                      onClick={() => {
-                        setConfirming(avd.name);
-                        requestAnimationFrame(() => cancelRef.current?.focus());
-                      }}
-                    >
-                      Delete
-                    </Button>
-                  </span>
-                )}
+                  ) : null}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon="trash"
+                    disabled={!canChange || !off || busy !== undefined}
+                    tooltip={!canChange ? "Needs avdmanager" : !off ? "Shut it down before deleting it" : undefined}
+                    aria-label={`Delete ${avd.displayName}`}
+                    onClick={() => setConfirming(avd)}
+                  >
+                    Delete
+                  </Button>
+                </span>
               </li>
             );
           })}
@@ -227,6 +189,18 @@ export function VirtualDevices({
             </Button>
           </div>
         )
+      ) : null}
+      {confirming ? (
+        <ConfirmDialog
+          label="Delete device"
+          title={`Delete ${confirming.displayName}?`}
+          detail="Deletes the device with its apps, files, and settings. This can't be undone."
+          confirmLabel="Delete device"
+          busy={busy !== undefined}
+          stacked
+          onConfirm={() => void remove(confirming)}
+          onCancel={() => setConfirming(undefined)}
+        />
       ) : null}
       {creating ? (
         <NewDeviceDialog

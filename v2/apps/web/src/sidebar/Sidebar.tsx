@@ -864,58 +864,36 @@ export const Sidebar = memo(function Sidebar({
     return items;
   };
 
-  /** Fixes that need the person, and the delete confirm, shown in the flow under the row. */
+  /** Fixes that need the person, shown in the flow under the row. */
   const renderWorktreeFixes = (worktree: WorktreeProjection, info: ReturnType<typeof worktreeInfo>) => {
-    const confirming = confirmRemoveId === worktree.worktreeId;
-    if (!confirming && !info.needsAttention) return null;
+    if (!info.needsAttention) return null;
     return (
       <div className="worktree-actions">
-        {confirming ? (
-          <>
-            <Button
-              variant="ghost"
-              size="xs"
-              className="is-danger"
-              onClick={() => {
-                setConfirmRemoveId(undefined);
-                onWorktreeAction(worktree, "remove");
-              }}
-            >
-              {info.checkout ? "Forget checkout" : "Delete worktree"}
-            </Button>
-            <Button variant="ghost" size="xs" onClick={() => setConfirmRemoveId(undefined)}>
-              Keep
-            </Button>
-          </>
-        ) : (
-          <>
-            {info.needsApproval ? (
-              <Button variant="ghost" size="xs" icon="check" onClick={() => onReviewSetup(worktree)}>
-                Review setup
-              </Button>
-            ) : null}
-            {info.setupPaused && info.setup && onRetrySetup ? (
-              <Button variant="ghost" size="xs" icon="reload" onClick={() => onRetrySetup(worktree)}>
-                {setupRetryLabel(info.setup)}
-              </Button>
-            ) : null}
-            {info.setup?.terminalId ? (
-              <Button variant="ghost" size="xs" icon="terminal" onClick={() => onShowSetupOutput(worktree)}>
-                Setup output
-              </Button>
-            ) : null}
-            {info.setupPaused && onContinueSetup ? (
-              <Button variant="ghost" size="xs" onClick={() => onContinueSetup(worktree)}>
-                Continue anyway
-              </Button>
-            ) : null}
-            {worktree.status === "failed" ? (
-              <Button variant="ghost" size="xs" icon="reload" onClick={() => onWorktreeAction(worktree, "retry")}>
-                Retry
-              </Button>
-            ) : null}
-          </>
-        )}
+        {info.needsApproval ? (
+          <Button variant="ghost" size="xs" icon="check" onClick={() => onReviewSetup(worktree)}>
+            Review setup
+          </Button>
+        ) : null}
+        {info.setupPaused && info.setup && onRetrySetup ? (
+          <Button variant="ghost" size="xs" icon="reload" onClick={() => onRetrySetup(worktree)}>
+            {setupRetryLabel(info.setup)}
+          </Button>
+        ) : null}
+        {info.setup?.terminalId ? (
+          <Button variant="ghost" size="xs" icon="terminal" onClick={() => onShowSetupOutput(worktree)}>
+            Setup output
+          </Button>
+        ) : null}
+        {info.setupPaused && onContinueSetup ? (
+          <Button variant="ghost" size="xs" onClick={() => onContinueSetup(worktree)}>
+            Continue anyway
+          </Button>
+        ) : null}
+        {worktree.status === "failed" ? (
+          <Button variant="ghost" size="xs" icon="reload" onClick={() => onWorktreeAction(worktree, "retry")}>
+            Retry
+          </Button>
+        ) : null}
       </div>
     );
   };
@@ -1054,20 +1032,36 @@ export const Sidebar = memo(function Sidebar({
       <ConfirmDialog
         label="Remove project"
         title={`Remove ${project.name} from ZLI?`}
-        detail={
-          <>
-            {removalDetail(projectStats(projection, project))}
-            {problem ? (
-              <span className="project-confirm-problem" role="alert">
-                {problem}
-              </span>
-            ) : null}
-          </>
-        }
+        detail={removalDetail(projectStats(projection, project))}
+        problem={problem}
         confirmLabel="Remove"
         busy={removingProjectId === project.projectId}
         onConfirm={() => void removeProject(project)}
         onCancel={() => setConfirmRemoveProjectId(undefined)}
+      />
+    );
+  };
+
+  const renderWorktreeConfirm = () => {
+    const worktree = worktrees.find((entry) => entry.worktreeId === confirmRemoveId);
+    if (!worktree) return null;
+    const checkout = worktree.kind === "checkout";
+    return (
+      <ConfirmDialog
+        label={checkout ? "Forget checkout" : "Delete worktree"}
+        title={checkout ? "Forget this checkout?" : `Delete the ${worktree.branch} worktree?`}
+        detail={
+          checkout
+            ? "It goes from ZLI's list. Every file stays on disk."
+            : "Deletes its folder and keeps the branch. If it has uncommitted changes, Git stops and nothing is deleted."
+        }
+        confirmLabel={checkout ? "Forget checkout" : "Delete worktree"}
+        confirmVariant={checkout ? "primary" : "danger"}
+        onConfirm={() => {
+          setConfirmRemoveId(undefined);
+          onWorktreeAction(worktree, "remove");
+        }}
+        onCancel={() => setConfirmRemoveId(undefined)}
       />
     );
   };
@@ -1568,7 +1562,6 @@ export const Sidebar = memo(function Sidebar({
     const idleShown = idle.filter(
       (worktree) =>
         worktree.worktreeId === activeWorktreeId ||
-        worktree.worktreeId === confirmRemoveId ||
         worktree.status !== "ready" ||
         worktreeInfo(worktree).needsAttention,
     );
@@ -1639,6 +1632,7 @@ export const Sidebar = memo(function Sidebar({
     <>
       {contextMenu ? <Menu request={contextMenu} onClose={() => setContextMenu(undefined)} /> : null}
       {renderProjectConfirm()}
+      {renderWorktreeConfirm()}
     </>
   );
 
@@ -2676,10 +2670,7 @@ export const Sidebar = memo(function Sidebar({
                 // The folder view lists chats, not branches: a worktree without a chat shows only while it is busy
                 // or needs the person, such as a setup that failed. A branch just made is open already.
                 const idleShown = idle.filter(
-                  (worktree) =>
-                    worktree.worktreeId === confirmRemoveId ||
-                    worktree.status !== "ready" ||
-                    worktreeInfo(worktree).needsAttention,
+                  (worktree) => worktree.status !== "ready" || worktreeInfo(worktree).needsAttention,
                 );
                 const empty = projectSessions.length + remoteHere.length === 0;
                 // Sub-agents and best-of runs list under the chat they came from, in this project too.

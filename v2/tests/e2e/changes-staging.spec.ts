@@ -36,7 +36,7 @@ test("stages a hunk, commits only it, and stashes the rest", async () => {
     await page.getByRole("button", { name: "Refresh changes" }).click();
     const readme = page.getByRole("checkbox", { name: "Stage README.md" });
     await expect(readme).not.toBeChecked({ timeout: 20_000 });
-    await expect(page.getByRole("button", { name: "Commit all changes" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Commit 2 files" })).toBeVisible();
 
     await page.locator(".review-file", { hasText: "README.md" }).click();
     const diff = page.getByRole("region", { name: "Diff for README.md" });
@@ -57,7 +57,8 @@ test("stages a hunk, commits only it, and stashes the rest", async () => {
     expect(await git(worktreePath, ["status", "--porcelain=v1"])).toBe("?? scratch.txt");
 
     await page.getByRole("button", { name: "Refresh changes" }).click();
-    await page.getByRole("button", { name: /^Stashes/u }).click();
+    await page.getByRole("button", { name: "More Git actions" }).click();
+    await page.getByRole("menuitem", { name: "Stash changes…" }).click();
     await page.getByLabel("Stash message").fill("park the scratch file");
     await page.getByRole("button", { name: "Stash changes" }).click();
     await expect(page.getByRole("button", { name: /^Stashes \(1\)/u })).toBeVisible({ timeout: 20_000 });

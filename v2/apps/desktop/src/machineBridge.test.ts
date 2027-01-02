@@ -33,6 +33,8 @@ describe("preload while a remote machine is shown", () => {
     }
     const local = api("local").bridge;
     for (const name of ["mobile", "openIn", "capture", "agentReach"]) expect(local[name], name).toBeDefined();
+    // Quitting and deleting a sandbox can be asked while a host is shown.
+    expect(bridge.warnings).toBeDefined();
   });
 
   it("refuses browser actions instead of running them here", async () => {
@@ -124,6 +126,7 @@ describe("a machine framed beside this computer's chats", () => {
       "agentReach",
       "mobileAccess",
       "updates",
+      "warnings",
       "security",
       "phoneRuns",
     ])

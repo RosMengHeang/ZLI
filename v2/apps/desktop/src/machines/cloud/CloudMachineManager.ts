@@ -343,6 +343,7 @@ export class CloudMachineManager {
       message: "Running processes stop. Your persistent disk is kept so you can resume later.",
       detail: `${plan.displayName} ${plan.kind}: ${input.remoteId}`,
       confirmLabel: `Stop ${plan.kind}`,
+      tone: "caution",
     });
     if (!approved) throw new Error("Stop was cancelled.");
     const apiKey = await this.#requireKey(input.provider);
@@ -371,6 +372,7 @@ export class CloudMachineManager {
       message: "This permanently deletes the machine and its disk. This cannot be undone.",
       detail: `${plan.displayName} ${plan.kind}: ${input.remoteId}`,
       confirmLabel: `Delete ${plan.kind}`,
+      tone: "danger",
     });
     if (!approved) throw new Error("Delete was cancelled.");
     const existing = this.#configOf(input.provider, input.remoteId);

@@ -14,10 +14,10 @@ import {
   type RuntimeProjection,
   spentThisWeek,
 } from "@zli-v2/contracts";
-import { PasteGuard } from "../chat/PastedSecrets.js";
 import { type ReactNode, useState } from "react";
-
 import { listedDiscoveries } from "../agent/providers.js";
+import { PasteGuard } from "../chat/PastedSecrets.js";
+import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { relativeTime } from "../sessions/sessions.js";
 import { Button, IconButton } from "../ui/Button.js";
@@ -27,7 +27,7 @@ import { Icon } from "../ui/Icon.js";
 import { Picker, type PickerOption } from "../ui/Picker.js";
 import { RulesEditor, rulesSummary } from "./BuddyAutonomy.js";
 import { BuddyModelPicker } from "./BuddyModelPicker.js";
-import { exportBuddy, money } from "./team.js";
+import { buddyRemovalDetail, exportBuddy, money } from "./team.js";
 import type { Run } from "./useRun.js";
 import { WatchSettings } from "./WatchSettings.js";
 
@@ -431,6 +431,7 @@ export function SettingsTab({
 }) {
   const [writing, setWriting] = useState<Writing>();
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const others = buddiesInOrder(projection).filter((entry) => entry.buddyId !== buddy.buddyId);
   const providers = listedDiscoveries(projection.providers ?? []);
   const update = (changes: Record<string, unknown>) => run({ type: "buddy.update", buddyId: buddy.buddyId, changes });
@@ -444,6 +445,14 @@ export function SettingsTab({
     return `${to?.name ?? "A removed buddy"} ${ACTIONS.find((entry) => entry.value === rule.action)?.label ?? rule.action}`;
   };
   const close = () => setWriting(undefined);
+  const remove = async () => {
+    setRemoving(true);
+    const ok = await run({ type: "buddy.archive", buddyId: buddy.buddyId });
+    setRemoving(false);
+    // A failure shows in the pane, which the dialog would cover.
+    setConfirmRemove(false);
+    if (ok) onRemoved();
+  };
   const download = () => {
     const file = exportBuddy(buddy, projection.routines ?? []);
     const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }));
@@ -571,33 +580,27 @@ export function SettingsTab({
           Export
         </Button>
         <span className="buddy-spacer" />
-        {confirmRemove ? (
-          <>
-            <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(false)}>
-              Keep
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              icon="trash"
-              onClick={() =>
-                void run({ type: "buddy.archive", buddyId: buddy.buddyId }).then((ok) => ok && onRemoved())
-              }
-            >
-              Remove
-            </Button>
-          </>
-        ) : (
-          <IconButton
-            label={`Remove ${buddy.name}`}
-            icon="trash"
-            size="sm"
-            className="bset-remove"
-            onClick={() => setConfirmRemove(true)}
-          />
-        )}
+        <IconButton
+          label={`Remove ${buddy.name}`}
+          icon="trash"
+          size="sm"
+          className="bset-remove"
+          onClick={() => setConfirmRemove(true)}
+        />
       </div>
 
+      {confirmRemove ? (
+        <ConfirmDialog
+          label={`Remove ${buddy.name}`}
+          title={`Remove ${buddy.name}?`}
+          detail={buddyRemovalDetail(buddy.name)}
+          confirmLabel="Remove"
+          busy={removing}
+          stacked
+          onConfirm={() => void remove()}
+          onCancel={() => setConfirmRemove(false)}
+        />
+      ) : null}
       {writing === "here" ? (
         <WriteDialog
           title={`What ${buddy.name} is here for`}

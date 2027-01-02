@@ -1,6 +1,7 @@
 import type {
   GitBranchesResult,
   GitHunkAction,
+  GitUpstream,
   ReviewDiffProjection,
   ReviewFileProjection,
   RuntimeProjection,
@@ -21,13 +22,14 @@ import { branchOptions, defaultBranchOf, trackDescription, useBranches } from ".
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { changeTotals, type StageState, stageStateOf } from "./changes.js";
 import { DiffView } from "./DiffView.js";
+import { forgeWords } from "./forgeWords.js";
 import { MergeBranchDialog } from "./MergeBranchDialog.js";
 import { PullRequestSection } from "./PullRequestSection.js";
 import { applyHunk, discardFile, pullBranch, pushBranch, stageFiles, unstageFiles } from "./pullRequestClient.js";
 import { refreshPullRequest, usePullRequestEntry } from "./pullRequestStore.js";
 import { ReviewCommentList } from "./ReviewCommentList.js";
 import type { SentNotice } from "./SendToAgentButton.js";
-import { ShipPipeline, shipSteps } from "./ShipPipeline.js";
+import { currentShipStep, ShipDock, ShipDockHead, ShipDockPanel, type ShipStepId, shipSteps } from "./ShipDock.js";
 import { StashSection } from "./StashSection.js";
 import "./review.css";
 
@@ -97,6 +99,13 @@ export function ReviewPane({
   const [targetTouched, setTargetTouched] = useState(false);
   const [prCheckKey, setPrCheckKey] = useState(0);
   const commitRef = useRef<HTMLTextAreaElement>(null);
+  /** The step the person is working in. Without one, the panel opens the step that comes next. */
+  const [pickedStep, setPickedStep] = useState<ShipStepId>();
+  const [focusCommit, setFocusCommit] = useState(0);
+  const [stashOpen, setStashOpen] = useState(false);
+  const [mergePrOpen, setMergePrOpen] = useState(false);
+  /** A commit sent from this panel whose result has not arrived yet. */
+  const committing = useRef(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState<"pull" | "push">();
@@ -242,6 +251,10 @@ export function ReviewPane({
     setTargetTouched(false);
     setNotice(undefined);
     setError(undefined);
+    setPickedStep(undefined);
+    setStashOpen(false);
+    setMergePrOpen(false);
+    committing.current = false;
   }, [worktree?.worktreeId]);
 
   // Until the person picks a branch, both pickers follow the repository's default branch.
@@ -258,7 +271,6 @@ export function ReviewPane({
     () => branchOptions(branches, { remote: true, selected: baseRef }),
     [branches, baseRef],
   );
-  const targetChoices = useMemo(() => branchOptions(branches, { selected: targetRef }), [branches, targetRef]);
 
   const sync = async (kind: "pull" | "push") => {
     if (!worktree) return;
@@ -290,7 +302,6 @@ export function ReviewPane({
   const currentBranch = branches?.current ?? worktree?.branch;
   const upstream = branches?.current ? branches.details?.[branches.current]?.upstream : undefined;
   const toPull = upstream && !upstream.gone ? upstream.behind : 0;
-  const toPush = upstream && !upstream.gone ? upstream.ahead : 0;
 
   const fetchOrigin = async () => {
     setNotice(undefined);
@@ -299,20 +310,50 @@ export function ReviewPane({
 
   const shownError = error ?? branchState.error;
   const conflicted = review?.state === "conflicted";
-  // Commit, push, pull request, checks: shown once the branch has anything on its way out.
-  const prStatus = usePullRequestEntry(worktree?.worktreeId)?.status;
+  const prEntry = usePullRequestEntry(worktree?.worktreeId);
+  const prStatus = prEntry?.status;
+  const pullRequest = prStatus?.pullRequest;
+  const words = forgeWords(prStatus?.forge);
+  const noOrigin = prStatus?.problem?.code === "no_origin";
   const localFiles = stageStates.filter((state) => state !== "committed").length;
-  const steps =
-    review &&
-    !conflicted &&
-    (localFiles > 0 || (prStatus?.commitsAhead ?? 0) > 0 || toPush > 0 || prStatus?.pullRequest)
-      ? shipSteps({
-          localFiles,
-          commitsAhead: prStatus?.commitsAhead,
-          upstream: upstream ?? prStatus?.upstream,
-          pullRequest: prStatus?.pullRequest,
-        })
-      : undefined;
+  const tracked = upstream ?? prStatus?.upstream;
+  // The changed files already say when the branch has commits of its own, before the forge has been asked.
+  const ownCommits = prStatus?.commitsAhead || (!baseTouched && stageStates.includes("committed") ? 1 : 0);
+  const steps = shipSteps({ localFiles, commitsAhead: ownCommits, upstream: tracked, pullRequest });
+  const step = pickedStep ?? (conflicted ? "commit" : currentShipStep(steps));
+  const stepState = steps.find((candidate) => candidate.id === step)?.state;
+  const shownStep = useRef({ step, state: stepState });
+  // Finishing the open step moves on to the next one. Nothing else does, so an agent editing files does not take a
+  // half-written comment away.
+  useEffect(() => {
+    const before = shownStep.current;
+    shownStep.current = { step, state: stepState };
+    if (before.step === step && before.state !== "done" && stepState === "done") setPickedStep(undefined);
+  }, [step, stepState]);
+
+  useEffect(() => {
+    if (focusCommit > 0) commitRef.current?.focus();
+  }, [focusCommit]);
+
+  // An agent, or the Create dialog, can push too. The pull request lookup sees that first, so the branches are read
+  // again when it disagrees with them about what is left to push or pull.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a finished lookup reads them again.
+  useEffect(() => {
+    const seen = prStatus?.upstream;
+    if (!seen || !branches || prStatus.branch !== branches.current) return;
+    if (seen.ahead !== upstream?.ahead || seen.behind !== upstream.behind || seen.gone !== upstream.gone)
+      void branchState.reload();
+  }, [prEntry?.checkedAt]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: acts once, on the commit's own result.
+  useEffect(() => {
+    if (!committing.current || !worktree || !review?.committedAt) return;
+    committing.current = false;
+    if (review.errorMessage) return;
+    setMessage("");
+    void branchState.reload();
+    void refreshPullRequest(dispatch, worktree.worktreeId, true);
+  }, [review?.committedAt]);
 
   // Opening the panel loads the changes once, without a click.
   // biome-ignore lint/correctness/useExhaustiveDependencies: loads once per worktree.
@@ -338,16 +379,42 @@ export function ReviewPane({
   const commit = async (push: boolean) => {
     if (!worktree || !message.trim()) return;
     if (push) setPushAfter(new Date().toISOString());
+    committing.current = true;
     const done = await run({ type: "review.commit", worktreeId: worktree.worktreeId, message: message.trim() });
-    if (!done) setPushAfter(undefined);
+    if (!done) {
+      setPushAfter(undefined);
+      committing.current = false;
+    }
   };
 
-  // Comparing with another branch, pulling and pushing are a row of their own, out of the way until asked for
-  // or until there are commits to move.
-  const showSync = syncOpen || baseTouched || toPull > 0 || toPush > 0;
+  // Comparing with another branch and pulling are a row of their own, out of the way until asked for or until there
+  // are commits to pull. Pushing is a step in the dock.
+  const showSync = syncOpen || baseTouched || toPull > 0;
+  const copyLink = (url: string) => {
+    setError(undefined);
+    navigator.clipboard.writeText(url).then(
+      () => setNotice(`Copied the ${words.noun} link.`),
+      () => setError("The link could not be copied."),
+    );
+  };
   const moreItems = (): MenuItem[] => [
+    ...(pullRequest
+      ? [
+          ...(pullRequest.state === "OPEN" && !pullRequest.isDraft
+            ? [{ label: `Merge ${words.noun}…`, icon: "merge" as const, run: () => setMergePrOpen(true) }]
+            : []),
+          { label: `Copy ${words.noun} link`, icon: "copy" as const, run: () => copyLink(pullRequest.url) },
+          { separator: true as const },
+        ]
+      : []),
     {
-      label: showSync ? "Hide compare, pull and push" : "Compare, pull and push",
+      label: "Stash changes…",
+      icon: "stack",
+      disabled: !review,
+      run: () => setStashOpen(true),
+    },
+    {
+      label: showSync ? "Hide compare and pull" : "Compare and pull",
       icon: "rotate",
       run: () => setSyncOpen(!showSync),
     },
@@ -406,7 +473,10 @@ export function ReviewPane({
               size="sm"
               className={busy ? "is-spinning" : undefined}
               disabled={busy || !baseRef.trim()}
-              onClick={() => refresh()}
+              onClick={() => {
+                refresh();
+                void branchState.reload();
+              }}
             />
             <MenuButton label="More Git actions" items={moreItems} />
           </>
@@ -455,21 +525,6 @@ export function ReviewPane({
             Pull
             {toPull > 0 ? <span className="sync-count">↓{toPull}</span> : null}
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="upload"
-            aria-label={toPush > 0 ? `Push, ${toPush} to push` : undefined}
-            loading={syncing === "push"}
-            disabled={!!syncing}
-            tooltip={
-              toPush > 0 ? `Push this branch to origin. ${trackDescription(upstream)}` : "Push this branch to origin"
-            }
-            onClick={() => void sync("push")}
-          >
-            Push
-            {toPush > 0 ? <span className="sync-count">↑{toPush}</span> : null}
-          </Button>
         </div>
       ) : null}
       {!worktree ? (
@@ -513,7 +568,6 @@ export function ReviewPane({
         </div>
       ) : (
         <div className="review-body">
-          {steps ? <ShipPipeline steps={steps} /> : null}
           <div className="review-summary-row">
             <div className={`review-summary${conflicted ? " is-conflicted" : ""}`} role="status">
               {conflicted
@@ -631,25 +685,110 @@ export function ReviewPane({
       )}
       {worktree && review && review.files.length === 0 && !conflicted ? (
         <div className="review-clean">
-          {steps ? <ShipPipeline steps={steps} /> : null}
           <EmptyState
             icon="check"
             title="Nothing to review"
             detail={`No changes against ${baseRef || "the base branch"}.`}
           />
-          <div className="review-actions is-clean">
-            <StashSection
-              worktreeId={worktree.worktreeId}
-              hasChanges={hasLocalChanges}
-              disabled={changing || busy}
-              onChanged={(text) => void change(async () => undefined, text)}
-            />
+        </div>
+      ) : null}
+      {worktree && review ? (
+        <>
+          <StashSection
+            worktreeId={worktree.worktreeId}
+            open={stashOpen}
+            onOpenChange={setStashOpen}
+            hasChanges={hasLocalChanges}
+            disabled={changing || busy}
+            onChanged={(text) => void change(async () => undefined, text)}
+          />
+          <ShipDock steps={steps} selected={step} onSelect={setPickedStep} onUse={() => setPickedStep(step)}>
+            {step === "commit" ? (
+              conflicted ? (
+                <>
+                  <ShipDockPanel>
+                    <ShipDockHead
+                      title={`${plural(review.conflictFiles.length, "conflict")} to fix`}
+                      note="Fix the files, then refresh. Or go back to how it was before the merge."
+                    />
+                  </ShipDockPanel>
+                  <div className="step-dock-foot">
+                    <span className="step-dock-space" />
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void run({ type: "review.abortMerge", worktreeId: worktree.worktreeId })}
+                    >
+                      Abort merge
+                    </Button>
+                  </div>
+                </>
+              ) : localFiles === 0 ? (
+                <ShipDockPanel>
+                  <ShipDockHead title="Nothing to commit" note="Every change on this branch is saved in a commit." />
+                </ShipDockPanel>
+              ) : (
+                <>
+                  <ShipDockPanel>
+                    <textarea
+                      ref={commitRef}
+                      className="input review-commit-message"
+                      aria-label="Commit message"
+                      rows={2}
+                      value={message}
+                      onChange={(event) => setMessage(event.target.value)}
+                      placeholder="What changed?"
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey && canCommit) {
+                          event.preventDefault();
+                          void commit(false);
+                        }
+                      }}
+                    />
+                  </ShipDockPanel>
+                  <div className="step-dock-foot">
+                    <span className="step-dock-space" />
+                    <Button variant="ghost" size="sm" disabled={!canCommit} onClick={() => void commit(true)}>
+                      Commit and push
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={!canCommit}
+                      tooltip={
+                        stagedCount > 0
+                          ? "Commit only the staged changes. Unstaged changes stay in the working tree."
+                          : "Nothing is staged, so every change is committed, new files included."
+                      }
+                      onClick={() => void commit(false)}
+                    >
+                      Commit {stagedCount > 0 ? plural(stagedCount, "staged file") : plural(localFiles, "file")}
+                    </Button>
+                  </div>
+                </>
+              )
+            ) : step === "push" && !noOrigin ? (
+              <PushStep
+                branch={currentBranch ?? worktree.branch}
+                upstream={tracked}
+                ownCommits={prStatus?.commitsAhead ?? 0}
+                syncing={syncing}
+                onPush={() => void sync("push")}
+              />
+            ) : null}
             <PullRequestSection
               worktree={worktree}
+              view={step === "push" && noOrigin ? "pr" : step === "pr" || step === "checks" ? step : undefined}
               base={targetTouched ? targetRef.trim() || undefined : undefined}
               checkKey={prCheckKey}
-              reviewedAt={review?.updatedAt}
-              onCommitFirst={() => commitRef.current?.focus()}
+              reviewedAt={review.updatedAt}
+              mergeOpen={mergePrOpen}
+              onMergeOpen={setMergePrOpen}
+              onCommitFirst={() => {
+                setPickedStep("commit");
+                setFocusCommit((count) => count + 1);
+                if (localFiles === 0) refresh();
+              }}
               onShowAgent={onShowAgent}
               onMerged={(result) => {
                 setNotice(
@@ -660,117 +799,8 @@ export function ReviewPane({
                 void branchState.reload();
               }}
             />
-          </div>
-        </div>
-      ) : worktree && review ? (
-        <div className="review-actions">
-          <StashSection
-            worktreeId={worktree.worktreeId}
-            hasChanges={hasLocalChanges}
-            disabled={changing || busy}
-            onChanged={(text) => void change(async () => undefined, text)}
-          />
-          <div className="review-commit">
-            <textarea
-              ref={commitRef}
-              className="input review-commit-message"
-              aria-label="Commit message"
-              rows={2}
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-              placeholder="Commit message"
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && canCommit) {
-                  event.preventDefault();
-                  void commit(false);
-                }
-              }}
-            />
-            <div className="review-commit-row">
-              <div className="review-commit-split">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon="commit"
-                  disabled={!canCommit}
-                  tooltip={
-                    stagedCount > 0
-                      ? "Commit only the staged changes. Unstaged changes stay in the working tree."
-                      : "Nothing is staged, so every change is committed, new files included."
-                  }
-                  onClick={() => void commit(false)}
-                >
-                  {stagedCount > 0 ? `Commit ${plural(stagedCount, "staged file")}` : "Commit all changes"}
-                </Button>
-                <MenuButton
-                  label="More ways to commit"
-                  icon="chevronDown"
-                  variant="primary"
-                  className="review-commit-more"
-                  disabled={!canCommit}
-                  items={() => [{ label: "Commit and push", icon: "upload", run: () => void commit(true) }]}
-                />
-              </div>
-              {/* Push and Pull sit in the bar above, which shows whenever there is something to move. */}
-            </div>
-          </div>
-          <div className="review-merge">
-            <span className="review-merge-label" aria-hidden="true">
-              Merge into
-            </span>
-            <Picker
-              variant="field"
-              className="input-sm review-branch-picker"
-              label="Merge target"
-              value={targetRef}
-              options={targetChoices}
-              onChange={(next) => {
-                setTargetRef(next);
-                setTargetTouched(true);
-              }}
-            >
-              <span className="picker-trigger-label">{targetRef}</span>
-            </Picker>
-            <Button
-              size="xs"
-              variant="ghost"
-              icon="merge"
-              disabled={busy || !targetRef.trim() || review.state === "conflicted"}
-              onClick={() =>
-                void run({ type: "review.merge", worktreeId: worktree.worktreeId, targetRef: targetRef.trim() })
-              }
-            >
-              Merge into target
-            </Button>
-            {(review.state === "conflicted" || review.errorMessage) && (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="is-danger"
-                disabled={busy}
-                onClick={() => void run({ type: "review.abortMerge", worktreeId: worktree.worktreeId })}
-              >
-                Abort merge
-              </Button>
-            )}
-          </div>
-          <PullRequestSection
-            worktree={worktree}
-            base={targetTouched ? targetRef.trim() || undefined : undefined}
-            checkKey={prCheckKey}
-            reviewedAt={review?.updatedAt}
-            onCommitFirst={() => commitRef.current?.focus()}
-            onShowAgent={onShowAgent}
-            onMerged={(result) => {
-              setNotice(
-                result.branchDeleted
-                  ? `Merged #${result.pullRequest.number} and deleted ${worktree.branch} on origin.`
-                  : `Merged #${result.pullRequest.number} on GitHub.`,
-              );
-              void branchState.reload();
-            }}
-          />
-        </div>
+          </ShipDock>
+        </>
       ) : null}
       {discarding ? (
         <ConfirmDialog
@@ -820,6 +850,63 @@ export function ReviewPane({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** The Push step: what has not reached origin yet. Pull sits in the bar above, which shows when there is something to pull. */
+function PushStep({
+  branch,
+  upstream,
+  ownCommits,
+  syncing,
+  onPush,
+}: {
+  branch: string;
+  upstream: GitUpstream | undefined;
+  /** Commits the base does not have, for a branch origin has never seen. */
+  ownCommits: number;
+  syncing: "pull" | "push" | undefined;
+  onPush(): void;
+}) {
+  const tracked = upstream && !upstream.gone ? upstream : undefined;
+  const ahead = tracked ? tracked.ahead : ownCommits;
+  return (
+    <>
+      <ShipDockPanel>
+        <ShipDockHead
+          title={
+            ahead > 0
+              ? `${plural(ahead, "commit")} to push`
+              : tracked
+                ? "Everything is pushed"
+                : "This branch is only on this computer"
+          }
+          note={
+            <>
+              <span className="is-mono">{branch}</span> to <span className="is-mono">{tracked?.name ?? "origin"}</span>
+            </>
+          }
+        />
+      </ShipDockPanel>
+      <div className="step-dock-foot">
+        <span className="step-dock-space" />
+        {!tracked || ahead > 0 ? (
+          <Button
+            variant="primary"
+            size="sm"
+            aria-label={ahead > 0 ? `Push, ${ahead} to push` : undefined}
+            loading={syncing === "push"}
+            disabled={!!syncing}
+            tooltip={
+              tracked ? `Push this branch to origin. ${trackDescription(tracked)}` : "Push this branch to origin"
+            }
+            onClick={onPush}
+          >
+            Push
+          </Button>
+        ) : null}
+      </div>
+    </>
   );
 }
 

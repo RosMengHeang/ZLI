@@ -12,6 +12,7 @@ export * from "./checkpoints.js";
 export * from "./compaction.js";
 export * from "./connectedAppsCatalog.js";
 export * from "./contextCarry.js";
+export * from "./desktopWarning.js";
 export * from "./devServers.js";
 export * from "./diagnostics.js";
 export * from "./events.js";

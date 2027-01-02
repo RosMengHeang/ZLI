@@ -24,7 +24,7 @@ export function useMachineView(machine: MachineBridge | undefined): MachineView 
   return view;
 }
 
-/** Whether a failed action only means the person said no in the system dialog, which needs no error on screen. */
+/** Whether a failed action only means the person said no when asked, which needs no error on screen. */
 export function wasCancelled(message: string): boolean {
   return /\bwas cancelled\.$/u.test(message);
 }

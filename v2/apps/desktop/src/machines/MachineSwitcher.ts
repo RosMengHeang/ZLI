@@ -33,13 +33,18 @@ export function localMachineLabel(): string {
   return name || "This computer";
 }
 
-/** A question the person answers in a native dialog before ZLI does something on a host. */
+/** A question the person answers before ZLI does something on a host. */
 export type ApprovalRequest = {
   title: string;
   message: string;
   /** The exact command line run on the host. */
   detail: string;
   confirmLabel: string;
+  /**
+   * Set when a yes stops work ("caution") or deletes something ("danger"), so it shows as a warning in the window.
+   * Permission to connect or to run something new stays in a system dialog, which no page can answer.
+   */
+  tone?: "danger" | "caution";
 };
 
 export type MachineSwitcherOptions = {
@@ -466,6 +471,7 @@ export class MachineSwitcher {
       message: "Every agent and terminal running on the host stops. Chats and history stay on the host.",
       detail: `ssh ${remote.config.host} ${remote.config.launcher} stop`,
       confirmLabel: "Stop runtime",
+      tone: "caution",
     });
     if (!approved) return this.view();
     await remote.stop();

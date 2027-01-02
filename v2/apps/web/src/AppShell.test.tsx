@@ -1394,18 +1394,19 @@ describe("Settings", { timeout: 30_000 }, () => {
     expect(list?.textContent).toContain("C:/repo");
     await act(async () => settings.querySelector<HTMLButtonElement>(".project-open")?.click());
     await act(async () => button(settings, "Remove")?.click());
-    expect(settings.textContent).toContain("Remove repo from ZLI?");
-    expect(settings.textContent).toContain("1 agent and its chat are deleted from ZLI.");
-    expect(settings.textContent).toContain("The folder and its files stay on disk.");
-    expect(document.activeElement?.textContent).toBe("Keep");
-    await act(async () => button(settings, "Keep")?.click());
-    expect(settings.textContent).not.toContain("Remove repo from ZLI?");
+    const warning = () => document.querySelector<HTMLElement>(".dialog-warning");
+    expect(warning()?.textContent).toContain("Remove repo from ZLI?");
+    expect(warning()?.textContent).toContain("1 agent and its chat are deleted from ZLI.");
+    expect(warning()?.textContent).toContain("The folder and its files stay on disk.");
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    await press(document.activeElement as HTMLElement, { key: "Escape", code: "Escape" });
+    expect(warning()).toBeNull();
+    // Escape answers the question without closing Settings under it.
+    expect(settings.isConnected).toBe(true);
     expect(commands(dispatched).some((command) => command.type === "project.archive")).toBe(false);
 
     await act(async () => button(settings, "Remove")?.click());
-    await act(async () =>
-      [...settings.querySelectorAll<HTMLButtonElement>(".project-remove-actions button")].at(-1)?.click(),
-    );
+    await act(async () => document.querySelector<HTMLButtonElement>(".dialog-warning .btn-danger")?.click());
     const sent = commands(dispatched);
     expect(sent).toContainEqual({ type: "session.delete", sessionId: agentSessionId });
     expect(sent.at(-1)).toEqual({ type: "project.archive", projectId });
@@ -1440,13 +1441,10 @@ describe("Settings", { timeout: 30_000 }, () => {
     const settings = await openSettings(container, "Projects");
     await act(async () => settings.querySelector<HTMLButtonElement>(".project-open")?.click());
     await act(async () => button(settings, "Remove")?.click());
-    await act(async () =>
-      [...settings.querySelectorAll<HTMLButtonElement>(".project-remove-actions button")].at(-1)?.click(),
-    );
-    expect(settings.querySelector('[role="alert"]')?.textContent).toBe(
+    await act(async () => document.querySelector<HTMLButtonElement>(".dialog-warning .btn-danger")?.click());
+    expect(document.querySelector('.dialog-warning [role="alert"]')?.textContent).toBe(
       "Stop the agents and terminals in this project first.",
     );
-    expect(button(settings, "Remove")).not.toBeUndefined();
   });
 });
 

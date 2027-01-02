@@ -59,6 +59,17 @@ async function render(handle: (command: Command) => unknown = () => undefined) {
     terminals: [],
     browserTabs: [],
     attention: [],
+    reviews: [
+      {
+        worktreeId: worktree.worktreeId,
+        baseRef: "main",
+        branch: "feature",
+        state: "clean",
+        files: [],
+        conflictFiles: [],
+        updatedAt: "2025-01-01T00:00:00.000Z",
+      },
+    ],
     lastSequence: 1,
   } as unknown as RuntimeProjection;
   const bridge = {
@@ -131,7 +142,7 @@ describe("branch menu", () => {
     const push = document.querySelector<HTMLButtonElement>('button[aria-label="Push, 2 to push"]');
     expect(pull?.textContent).toBe("Pull↓1");
     expect(pull?.dataset.tooltip).toContain("1 commit to pull against origin/feature.");
-    expect(push?.textContent).toBe("Push↑2");
+    expect(push?.textContent).toBe("Push");
     expect(push?.dataset.tooltip).toContain("2 commits to push");
 
     await openMenu();

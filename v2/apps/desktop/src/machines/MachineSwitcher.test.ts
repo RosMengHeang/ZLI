@@ -129,6 +129,7 @@ describe("MachineSwitcher", () => {
     await switcher.start("ssh:devbox");
     await switcher.stop("ssh:devbox");
     expect(asked.map((request) => request.confirmLabel)).toEqual(["Connect", "Start on host", "Stop runtime"]);
+    expect(asked.map((request) => request.tone)).toEqual([undefined, undefined, "caution"]);
     expect(remotes[0]?.start).toHaveBeenCalledTimes(1);
     expect(remotes[0]?.stop).toHaveBeenCalledTimes(1);
   });

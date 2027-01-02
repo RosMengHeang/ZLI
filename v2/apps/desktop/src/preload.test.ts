@@ -291,6 +291,41 @@ describe("preload API", () => {
     expect(seen).toEqual([request, undefined]);
   });
 
+  it("passes only valid warnings and answers", async () => {
+    const calls: Array<{ channel: string; payload: unknown }> = [];
+    const listeners = new Map<string, (event: unknown, value: unknown) => void>();
+    const warning = {
+      requestId: "00000000-0000-4000-8000-000000000001",
+      tone: "caution",
+      title: "Quit ZLI?",
+      message: "An agent is still working.",
+      confirmLabel: "Quit anyway",
+    };
+    const api = createPreloadApi({
+      invoke: async (channel, payload) => {
+        calls.push({ channel, payload });
+        return channel === "zli:warnings:current" ? warning : undefined;
+      },
+      on: (channel, listener) => {
+        listeners.set(channel, listener);
+        return () => listeners.delete(channel);
+      },
+    });
+    expect(await api.warnings.current()).toEqual(warning);
+    await api.warnings.shown(warning.requestId);
+    expect(calls.at(-1)).toEqual({ channel: "zli:warnings:shown", payload: { requestId: warning.requestId } });
+    await api.warnings.answer({ requestId: warning.requestId, confirmed: true });
+    expect(calls.at(-1)?.channel).toBe("zli:warnings:answer");
+    await expect(api.warnings.answer({ requestId: "nope", confirmed: true })).rejects.toThrow();
+
+    const seen: unknown[] = [];
+    api.warnings.onRequest((value) => seen.push(value));
+    listeners.get("zli:warnings:request")?.({}, warning);
+    listeners.get("zli:warnings:request")?.({}, { ...warning, tone: "loud" });
+    listeners.get("zli:warnings:request")?.({}, null);
+    expect(seen).toEqual([warning, undefined]);
+  });
+
   it("validates update status from main and sends only a boolean auto-install setting", async () => {
     const calls: Array<{ channel: string; payload: unknown }> = [];
     const listeners = new Map<string, (event: unknown, value: unknown) => void>();

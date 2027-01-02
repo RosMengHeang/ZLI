@@ -299,7 +299,7 @@ describe("Settings > Mobile", () => {
     expect(document.querySelector<HTMLInputElement>(".new-device-form .field input")?.value).toBe("iPhone 16");
   });
 
-  it("deletes a shut down simulator or emulator only after asking in its row", async () => {
+  it("deletes a shut down simulator or emulator only after asking", async () => {
     const simulator: MobileDevice = {
       deviceId: "ios:5A3F2C1D-1111-4222-8333-944455556666",
       platform: "ios",
@@ -323,23 +323,23 @@ describe("Settings > Mobile", () => {
 
     await act(async () => button(container, "Delete iPhone 16").click());
     expect(mobile.deleteSimulator).not.toHaveBeenCalled();
-    expect(container.querySelector('fieldset[aria-label="Delete iPhone 16?"]')?.textContent).toContain(
-      "Delete it and its data?",
-    );
-    await act(async () => button(container, "Keep it").click());
-    expect(container.querySelector('fieldset[aria-label="Delete iPhone 16?"]')).toBeNull();
+    const warning = () => document.querySelector<HTMLElement>(".dialog-warning") as HTMLElement;
+    expect(warning().textContent).toContain("Delete iPhone 16?");
+    await act(async () => button(warning(), "Cancel").click());
+    expect(warning()).toBeNull();
+    expect(mobile.deleteSimulator).not.toHaveBeenCalled();
 
     await act(async () => button(container, "Delete iPhone 16").click());
-    await act(async () => button(container, "Delete iPhone 16 for good").click());
+    await act(async () => button(warning(), "Delete device").click());
     expect(mobile.deleteSimulator).toHaveBeenCalledWith("5A3F2C1D-1111-4222-8333-944455556666");
     expect(container.textContent).toContain("Deleted iPhone 16.");
 
     await act(async () => button(container, "Delete Pixel_8").click());
     mobile.deleteAvd.mockRejectedValueOnce(new Error("Shut down Pixel 8 before deleting it."));
-    await act(async () => button(container, "Delete Pixel_8 for good").click());
+    await act(async () => button(warning(), "Delete device").click());
     expect(mobile.deleteAvd).toHaveBeenCalledWith("Pixel_8");
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("Shut down Pixel 8 before deleting it.");
-    expect(container.querySelector('fieldset[aria-label="Delete Pixel_8?"]')).toBeNull();
+    expect(warning()).toBeNull();
   });
 
   it("saves, tests, and clears the Mac that runs iPhone simulators", async () => {
