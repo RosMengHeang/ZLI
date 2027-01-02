@@ -25,6 +25,8 @@ import {
   ChatSwitchAction,
   type ChatSwitchAnswer,
   type ChatSwitchSummary,
+  DesktopWarning,
+  DesktopWarningAnswer,
   FreePorts,
   FreePortsInput,
   MachineChats,
@@ -708,6 +710,30 @@ export function createPreloadApi(
           if (parsed.success) listener(parsed.data);
         }),
     },
+    /** Questions from the app itself before work stops or something is deleted. */
+    warnings: {
+      current: async () => {
+        const parsed = DesktopWarning.safeParse(await ipc.invoke("zli:warnings:current"));
+        return parsed.success ? parsed.data : undefined;
+      },
+      /** Says the question is on screen. Without it, the app asks in a system dialog instead. */
+      shown: async (requestId: string) => {
+        await ipc.invoke("zli:warnings:shown", { requestId });
+      },
+      answer: async (answer: DesktopWarningAnswer) => {
+        await ipc.invoke("zli:warnings:answer", DesktopWarningAnswer.parse(answer));
+      },
+      /** Fires with a new question, and with undefined once it is settled. */
+      onRequest: (listener: (warning: DesktopWarning | undefined) => void) =>
+        ipc.on("zli:warnings:request", (_event, value) => {
+          if (value === null) {
+            listener(undefined);
+            return;
+          }
+          const parsed = DesktopWarning.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }),
+    },
     updates: {
       getStatus: async () => UpdateStatus.parse(await ipc.invoke("zli:updates:get-status")),
       onStatus: (listener: (status: UpdateStatus) => void) =>
@@ -923,6 +949,7 @@ export function createFrameBridge<
   const stripped = remoteBridge(local) as T & Record<string, unknown>;
   const {
     updates: _updates,
+    warnings: _warnings,
     chatSwitches: _chatSwitches,
     phoneRuns: _phoneRuns,
     previews: _previews,

@@ -24,7 +24,7 @@ import { GroupMark } from "./GroupMark.js";
 import { GroupDialog, groupPageId, groupStatus, memberLine } from "./Groups.js";
 import { NewBuddyDialog } from "./NewBuddyDialog.js";
 import { teamPageId, teamStatus } from "./TeamView.js";
-import { moveBuddy } from "./team.js";
+import { buddyRemovalDetail, moveBuddy } from "./team.js";
 import type { Run } from "./useRun.js";
 
 /** What a buddy that needs the person is asking, in one line. */
@@ -359,7 +359,7 @@ export function BuddyList({
         <ConfirmDialog
           label={`Remove ${removing.name}`}
           title={`Remove ${removing.name}?`}
-          detail={`${removing.name} leaves the team for good, with its chat and what it remembers. Jobs waiting in its queue are cancelled. This can't be undone.`}
+          detail={buddyRemovalDetail(removing.name)}
           confirmLabel="Remove"
           busy={busy}
           onConfirm={() => void remove(removing)}

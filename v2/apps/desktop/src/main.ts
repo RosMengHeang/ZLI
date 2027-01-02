@@ -22,6 +22,8 @@ import {
   BrowserTabIdInput,
   BrowserWaitForNetworkIdleInput,
   CLOUD_PROVIDER_PLANS,
+  DesktopWarningAnswer,
+  DesktopWarningShown,
   FreePortsInput,
   LOCAL_MACHINE_ID,
   MobileTestInput,
@@ -31,8 +33,8 @@ import {
   OpenInRequest,
   RpcRequest,
   RunPreviewReloadInput,
-  remoteMachineId,
   type RuntimeProjection,
+  remoteMachineId,
   TerminalId,
   withoutPrivateEnv,
 } from "@zli-v2/contracts";
@@ -65,6 +67,7 @@ import { CrashReporter } from "./app/CrashReporter.js";
 import { busyAgentCount, QuitController, quitWarning } from "./app/QuitController.js";
 import { bringToFront, claimSingleInstance } from "./app/SingleInstance.js";
 import { TrayHide } from "./app/TrayHide.js";
+import { type WarningAsk, WarningRequests } from "./app/WarningRequests.js";
 import { BrowserAutomation } from "./browser/BrowserAutomation.js";
 import { createBrowserControlActions } from "./browser/BrowserControlActions.js";
 import { BrowserControlServer } from "./browser/BrowserControlServer.js";
@@ -92,7 +95,7 @@ import { cloudProviders } from "./machines/cloud/providers.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
 import { MachineLog } from "./machines/MachineLog.js";
 import { MachineStore } from "./machines/MachineStore.js";
-import { localMachineLabel, MachineSwitcher } from "./machines/MachineSwitcher.js";
+import { type ApprovalRequest, localMachineLabel, MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
 import { MoveCoordinator } from "./machines/move/MoveCoordinator.js";
 import { MoveJournal } from "./machines/move/MoveJournal.js";
@@ -104,9 +107,9 @@ import { PeerMachine } from "./machines/peer/PeerMachine.js";
 import { PeerReconnector } from "./machines/peer/PeerReconnector.js";
 import { PeerSecretStore } from "./machines/peer/PeerSecretStore.js";
 import { RemoteMachine } from "./machines/RemoteMachine.js";
+import { originOf } from "./machines/sandbox/gitOrigin.js";
 import { MachinePreviewPages } from "./machines/sandbox/MachinePreviewPages.js";
 import { RemotePreviews } from "./machines/sandbox/RemotePreviews.js";
-import { originOf } from "./machines/sandbox/gitOrigin.js";
 import { SandboxConnectionStore } from "./machines/sandbox/SandboxConnectionStore.js";
 import { SandboxKeeper } from "./machines/sandbox/SandboxKeeper.js";
 import { SandboxPlanner } from "./machines/sandbox/SandboxPlanner.js";
@@ -471,6 +474,9 @@ async function main(): Promise<void> {
   });
   trayHide = new TrayHide(electronWindow, (shown) => browserManager?.setWindowShown(shown));
   electronWindow.on("show", () => trayHide?.cancel());
+  electronWindow.on("hide", () => warnings.windowHidden());
+  electronWindow.on("unresponsive", () => warnings.pageLost());
+  electronWindow.webContents.on("render-process-gone", () => warnings.pageLost());
   let showUpdates: ShowUpdates | undefined;
   tray = new TrayController({
     createTray: () =>
@@ -979,7 +985,9 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   const zliSsh = new ZliSsh(dataDir, { spawner: spawnSystemSsh, env: process.env });
   const store = new MachineStore(join(dataDir, "machines.json"));
   void zliSsh.writeConfig(store.list()).catch(() => undefined);
-  const confirmAction = async (request: { title: string; message: string; detail: string; confirmLabel: string }) => {
+  const confirmAction = async (request: ApprovalRequest, detailLead = "") => {
+    const { title, message, confirmLabel, tone } = request;
+    if (tone) return warnings.ask({ tone, title, message, note: request.detail, confirmLabel });
     const options = {
       type: "question" as const,
       buttons: [request.confirmLabel, "Cancel"],
@@ -988,7 +996,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
       noLink: true,
       title: request.title,
       message: request.title,
-      detail: `${request.message}\n\n${request.detail}`,
+      detail: `${request.message}\n\n${detailLead}${request.detail}`,
     };
     const result = mainWindow ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options);
     return result.response === 0;
@@ -1146,22 +1154,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
         trusted: await zliSsh.trustedKeys(config.direct, [...userKnownHosts, zliKnownHosts]),
       });
     },
-    confirm: async (request) => {
-      const options = {
-        type: "question" as const,
-        buttons: [request.confirmLabel, "Cancel"],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-        title: request.title,
-        message: request.title,
-        detail: `${request.message}\n\nRuns on the host:\n${request.detail}`,
-      };
-      const result = mainWindow
-        ? await dialog.showMessageBox(mainWindow, options)
-        : await dialog.showMessageBox(options);
-      return result.response === 0;
-    },
+    confirm: (request) => confirmAction(request, "Runs on the host:\n"),
     reloadWindow: () => {
       if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.reload();
     },
@@ -1462,6 +1455,14 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
   ipcMain.handle("zli:agents:reach-answer", (_event, input: unknown) =>
     reachRequests?.answer(AgentReachAnswer.parse(input)),
   );
+  const fromMainWindow = (event: Electron.IpcMainInvokeEvent) => event.sender === mainWindow?.webContents;
+  ipcMain.handle("zli:warnings:current", (event) => (fromMainWindow(event) ? (warnings.current() ?? null) : null));
+  ipcMain.handle("zli:warnings:shown", (event, input: unknown) => {
+    if (fromMainWindow(event)) warnings.shown(DesktopWarningShown.parse(input).requestId);
+  });
+  ipcMain.handle("zli:warnings:answer", (event, input: unknown) => {
+    if (fromMainWindow(event)) warnings.answer(DesktopWarningAnswer.parse(input));
+  });
   ipcMain.handle("zli:app:version", () => app.getVersion());
   ipcMain.handle("zli:app:set-chrome", async (event, input: unknown) => {
     const chrome = parseWindowChrome(input);
@@ -1820,16 +1821,32 @@ app.on("will-quit", () => {
   browserControl?.stop();
 });
 
+const warnings = new WarningRequests({
+  canShow: () => mainWindow !== undefined && !mainWindow.isDestroyed() && mainWindow.isVisible(),
+  show: (warning) => {
+    if (mainWindow && !mainWindow.webContents.isDestroyed())
+      mainWindow.webContents.send("zli:warnings:request", warning ?? null);
+  },
+  askNatively: askWarningNatively,
+});
+
 const quitController = new QuitController({
   quit: () => app.quit(),
-  // Test launches quit without asking, because nobody is there to answer the dialog.
-  busyAgents: () => (process.env.ZLI_TEST_PROVIDER === "mock" ? 0 : busyAgentCount(runtime?.projection())),
+  // Test launches quit without asking, because nobody is there to answer, unless the test is about the question.
+  busyAgents: () =>
+    process.env.ZLI_TEST_PROVIDER === "mock" && process.env.ZLI_TEST_ASK_QUIT !== "1"
+      ? 0
+      : busyAgentCount(runtime?.projection()),
   confirm: confirmQuit,
   shutdown: shutdownRuntime,
   log: (message, error) => console.error(message, error),
 });
 
-app.on("before-quit", (event) => quitController.beforeQuit(event));
+app.on("before-quit", (event) => {
+  // Quitting again while a question is open would do nothing; the window holding it may be behind others.
+  if (warnings.current()) showMainWindow();
+  quitController.beforeQuit(event);
+});
 
 app.on("activate", showMainWindow);
 
@@ -1841,12 +1858,22 @@ function showMainWindow(): void {
   bringToFront(mainWindow);
 }
 
-async function confirmQuit(busyCount: number): Promise<boolean> {
+function confirmQuit(busyCount: number): Promise<boolean> {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) showMainWindow();
+  return warnings.ask({
+    tone: "caution",
+    title: "Quit ZLI?",
+    message: quitWarning(busyCount),
+    confirmLabel: "Quit anyway",
+  });
+}
+
+async function askWarningNatively(ask: WarningAsk): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {
     type: "warning",
-    message: "Quit ZLI?",
-    detail: quitWarning(busyCount),
-    buttons: ["Quit anyway", "Cancel"],
+    message: ask.title,
+    detail: ask.note ? `${ask.message}\n\n${ask.note}` : ask.message,
+    buttons: [ask.confirmLabel, "Cancel"],
     defaultId: 1,
     cancelId: 1,
     noLink: true,

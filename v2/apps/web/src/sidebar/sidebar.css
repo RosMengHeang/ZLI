@@ -41,7 +41,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .project-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
 .project-toggle > svg:first-child { flex: 0 0 auto; color: var(--zli-dim); }
 .project-label:hover .project-toggle > svg:first-child { color: var(--zli-muted); }
-.project-confirm-problem { display: block; margin-top: var(--zli-space-1); color: var(--zli-red); overflow-wrap: anywhere; }
 .project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-pin { flex: 0 0 auto; color: var(--zli-dim); }
 .session-pin { flex: 0 0 auto; margin-right: 4px; color: var(--zli-dim); }

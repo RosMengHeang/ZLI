@@ -645,10 +645,8 @@ describe("BuddyList", () => {
     await act(async () => buttonNamed("Settings").click());
     await act(async () => buttonNamed("Remove Builder").click());
     expect(commands.some((command) => command.type === "buddy.archive")).toBe(false);
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>(".bset-actions button")].find(
-      (entry) => entry.textContent?.trim() === "Remove",
-    );
-    await act(async () => confirm?.click());
+    expect(document.querySelector(".dialog-warning .dialog-title")?.textContent).toBe("Remove Builder?");
+    await act(async () => document.querySelector<HTMLButtonElement>(".dialog-warning .btn-danger")?.click());
     expect(commands.at(-1)).toEqual({ type: "buddy.archive", buddyId: "b2" });
     expect(onSelect).toHaveBeenCalledWith(undefined);
   });

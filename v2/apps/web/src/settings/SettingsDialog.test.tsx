@@ -443,10 +443,10 @@ describe("Projects page", () => {
     const { container, onRemoveProject } = await openProjects();
     await act(async () => container.querySelectorAll<HTMLButtonElement>(".project-open")[1]?.click());
     await act(async () => buttonNamed(container, "Remove")?.click());
-    expect(container.querySelector(".project-remove-title")?.textContent).toBe("Remove api from ZLI?");
+    const dialog = document.querySelector<HTMLElement>(".dialog-warning");
+    expect(dialog?.querySelector(".dialog-title")?.textContent).toBe("Remove api from ZLI?");
     expect(onRemoveProject).not.toHaveBeenCalled();
-    const confirm = [...container.querySelectorAll<HTMLButtonElement>(".project-remove-actions button")].at(-1);
-    await act(async () => confirm?.click());
+    await act(async () => dialog?.querySelector<HTMLButtonElement>(".btn-danger")?.click());
     expect(onRemoveProject).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000a02");
     expect(container.querySelector(".settings-done")?.textContent).toContain("Removed api from ZLI.");
   });

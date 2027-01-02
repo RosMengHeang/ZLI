@@ -203,6 +203,7 @@ import { discoverProviders } from "../welcome/welcomeClient.js";
 import { MIN_PANEL_WIDTH, usePanelWidth } from "../workspace/PanelResizer.js";
 import { stepAfterAddingProject } from "./addedProject.js";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette.js";
+import { DesktopWarnings } from "./DesktopWarnings.js";
 import { HelpDialog } from "./HelpDialog.js";
 import { useShortcuts } from "./keybindings.js";
 import { launcherItems as buildLauncherItems } from "./launcherItems.js";
@@ -4906,6 +4907,7 @@ function WorkspaceApp() {
               ) : null}
             </Suspense>
           </ErrorBoundary>
+          <DesktopWarnings bridge={bridge} />
           <TooltipLayer />
         </div>
       </FileIndexProvider>

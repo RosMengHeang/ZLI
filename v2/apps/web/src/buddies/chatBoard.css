@@ -21,4 +21,5 @@
 
 /* What the chats ask, above the message box. Long ones scroll, so the box stays in reach. */
 .buddy-chat-requests { width: min(712px, calc(100% - 2 * var(--zli-space-4))); margin: 0 auto var(--zli-space-2); }
-.buddy-chat-requests .chat-request { max-height: min(46vh, 420px); overflow-y: auto; }
+/* The card's shape must not scroll, so its middle takes the limit: about 110px goes to the lines around it. */
+.buddy-chat-requests .chat-request { --request-room: max(96px, min(46vh, 420px) - 110px); }

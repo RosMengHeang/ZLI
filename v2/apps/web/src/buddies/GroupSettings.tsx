@@ -185,6 +185,7 @@ export function GroupSettings({
           title="Stop all of the group's work?"
           detail={`${liveGoals.length + openJobs.length} piece${liveGoals.length + openJobs.length === 1 ? "" : "s"} of work stop. Finished work and branches stay.`}
           confirmLabel="Stop all"
+          tone="caution"
           busy={busy}
           onConfirm={() => void stopAll()}
           onCancel={() => setStopping(false)}

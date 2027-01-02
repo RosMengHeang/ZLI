@@ -149,8 +149,6 @@
 .mobile-avd-detail { color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; overflow-wrap: anywhere; }
 .mobile-avd-detail.is-warning { color: var(--zli-amber); }
 .mobile-avd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1-5); }
-fieldset.mobile-avd-actions { min-width: 0; margin: 0; padding: 0; border: 0; }
-.mobile-avd-confirm { color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .mobile-license { display: flex; flex-direction: column; gap: var(--zli-space-1-5); }
 .mobile-license summary { color: var(--zli-muted); cursor: default; font-size: 12px; }
 .mobile-license summary:hover { color: var(--zli-text); }

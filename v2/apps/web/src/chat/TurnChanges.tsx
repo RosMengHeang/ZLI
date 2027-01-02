@@ -6,8 +6,8 @@ import { parseDiffLines, patchBody } from "../review/diffLines.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
-import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { WarningDialog } from "../ui/WarningDialog.js";
 import { ImageViewer, isImagePath } from "./ChatImage.js";
 import { readCheckpointDiff, restoreCheckpoint } from "./checkpointClient.js";
 
@@ -295,31 +295,28 @@ function RestoreDialog({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape from anywhere inside the dialog closes it.
     <div onKeyDown={closeOnEscape}>
-      <Dialog
+      <WarningDialog
         label="Restore files"
-        size="sm"
         title="Restore files to before this turn?"
-        subtitle={`Every file in ${branch} goes back to how it was before ${displayName} started this turn. That also undoes later turns and your own uncommitted edits. Commits and ignored files stay as they are.`}
-        scrimLabel="Cancel"
-        showClose={false}
+        detail={`Every file in ${branch} goes back to how it was before ${displayName} started this turn. That also undoes later turns and your own uncommitted edits. Commits and ignored files stay as they are.`}
         initialFocusRef={cancelRef}
+        actions={
+          <>
+            <Button ref={cancelRef} onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button variant="danger" icon="rotate" onClick={onRestore}>
+              Restore files
+            </Button>
+          </>
+        }
         onClose={onCancel}
       >
-        <div className="dialog-body">
-          <p className="turn-restore-note">
-            This turn changed {checkpoint.fileCount} {checkpoint.fileCount === 1 ? "file" : "files"}. {displayName} is
-            not told about the restore, so mention it in your next message.
-          </p>
-        </div>
-        <div className="dialog-footer">
-          <Button ref={cancelRef} onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button variant="danger" icon="rotate" onClick={onRestore}>
-            Restore files
-          </Button>
-        </div>
-      </Dialog>
+        <p className="turn-restore-note">
+          This turn changed {checkpoint.fileCount} {checkpoint.fileCount === 1 ? "file" : "files"}. {displayName} is not
+          told about the restore, so mention it in your next message.
+        </p>
+      </WarningDialog>
     </div>
   );
 }

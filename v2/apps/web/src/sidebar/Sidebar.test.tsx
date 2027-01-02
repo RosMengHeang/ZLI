@@ -1150,11 +1150,16 @@ describe("Sidebar projects", () => {
     await act(async () => button(featureRow, "Worktree actions").click());
     expect(await openMenu(checkoutRow, "Worktree actions")).toEqual(["Cancel", "Forget checkout"]);
     await act(async () => button(document.body, "Forget checkout").click());
-    await act(async () => button(checkoutRow, "Forget checkout").click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement;
+    expect(dialog.className).not.toContain("dialog-warning");
+    expect(dialog.textContent).toContain("Every file stays on disk.");
+    expect(onWorktreeAction).not.toHaveBeenCalled();
+    await act(async () => button(dialog, "Forget checkout").click());
     expect(onWorktreeAction).toHaveBeenCalledWith(expect.objectContaining({ worktreeId: checkoutId }), "remove");
   });
 
   it("names a worktree delete as a worktree, not a checkout", async () => {
+    const onWorktreeAction = vi.fn<(worktree: { worktreeId: string }, action: WorktreeAction) => void>();
     const { container } = await mount(
       projection([
         {
@@ -1165,13 +1170,22 @@ describe("Sidebar projects", () => {
           status: "ready",
         },
       ]),
-      { activeWorktreeId: featureId, sidebarStyle: "rail" },
+      { activeWorktreeId: featureId, sidebarStyle: "rail", onWorktreeAction },
     );
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement;
     expect(await openMenu(container, "Worktree actions")).toEqual(["Delete worktree"]);
     await act(async () => button(document.body, "Delete worktree").click());
-    expect(has(container, "Delete worktree")).toBe(true);
-    expect(has(container, "Keep")).toBe(true);
-    expect(has(container, "Forget checkout")).toBe(false);
+    expect(dialog().className).toContain("dialog-warning is-danger");
+    expect(dialog().textContent).toContain("Delete the feat worktree?");
+    expect(dialog().textContent).toContain("keeps the branch");
+    await act(async () => button(dialog(), "Cancel").click());
+    expect(dialog()).toBeNull();
+    expect(onWorktreeAction).not.toHaveBeenCalled();
+    await openMenu(container, "Worktree actions");
+    await act(async () => button(document.body, "Delete worktree").click());
+    await act(async () => button(dialog(), "Delete worktree").click());
+    expect(onWorktreeAction).toHaveBeenCalledWith(expect.objectContaining({ worktreeId: featureId }), "remove");
+    expect(dialog()).toBeNull();
   });
 
   const rightClick = async (container: HTMLElement) => {
@@ -1298,7 +1312,7 @@ describe("Sidebar projects", () => {
     await act(async () => button(container, "repo actions").click());
     await act(async () => button(document.body, "Remove project").click());
     await act(async () => button(document.body, "Remove").click());
-    expect(document.querySelector(".project-confirm-problem")?.textContent).toBe("The runtime is not connected.");
+    expect(document.querySelector(".dialog-problem")?.textContent).toBe("The runtime is not connected.");
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 });

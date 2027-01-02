@@ -1515,16 +1515,18 @@ describe("MobilePane", () => {
 
     await click(button(container, "Delete Pixel 9"));
     expect(fake.mobile.deleteAvd).not.toHaveBeenCalled();
-    expect(container.querySelector('fieldset[aria-label="Delete Pixel 9?"]')?.textContent).toContain(
-      "Delete it and its data?",
-    );
-    await click(button(container, "Keep it"));
-    expect(container.querySelector('[aria-label="Delete Pixel 9?"]')).toBeNull();
+    const warning = () => document.querySelector<HTMLElement>(".dialog-warning") as HTMLElement;
+    expect(warning().textContent).toContain("Delete Pixel 9?");
+    expect(warning().textContent).toContain("apps, files, and settings");
+    await click(button(warning(), "Cancel"));
+    expect(warning()).toBeNull();
+    expect(fake.mobile.deleteAvd).not.toHaveBeenCalled();
 
     fake.mobile.devices.mockClear();
     fake.mobile.status.mockClear();
     await click(button(container, "Delete Pixel 9"));
-    await click(button(container, "Delete Pixel 9 for good"));
+    await click(button(warning(), "Delete device"));
+    expect(warning()).toBeNull();
     expect(fake.mobile.deleteAvd).toHaveBeenCalledWith("Pixel_9");
     expect([...container.querySelectorAll(".mobile-avd-name")].map((name) => name.textContent)).toEqual(["Pixel 8"]);
     expect(container.textContent).toContain("Deleted Pixel 9.");

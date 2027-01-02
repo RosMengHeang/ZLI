@@ -1,5 +1,5 @@
 import type { MobileDevice, MobileSetupStatus, MobileToolProbe } from "@zli-v2/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { MobileDevSettingGroups } from "../mobile/dev/MobileDevSettingGroups.js";
 import {
   accelerationProblem,
@@ -16,6 +16,7 @@ import {
 import { NewDeviceDialog, type NewDevicePlatform } from "../mobile/NewDeviceDialog.js";
 import { useDeviceFrame } from "../mobile/useDeviceFrame.js";
 import { useMobileSettings } from "../mobile/useMobileSettings.js";
+import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import type { MobileBridge } from "../runtime/bridge.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { defaultShortcut } from "../shell/keybindings.js";
@@ -369,8 +370,6 @@ function DeviceRow({
   const via = connectionLabel(device);
   const hint = phoneStateHint(device);
   const [confirming, setConfirming] = useState(false);
-  const deleteRef = useRef<HTMLButtonElement>(null);
-  const keepRef = useRef<HTMLButtonElement>(null);
   const off = device.state === "shutdown";
   return (
     <li className="mobile-device-row">
@@ -389,77 +388,58 @@ function DeviceRow({
       <Badge tone={stateTone(device)} dot={device.state !== "booting"} spinner={device.state === "booting"}>
         {deviceStateLabel(device)}
       </Badge>
-      {confirming && onDelete ? (
-        <fieldset className="mobile-device-action mobile-device-confirm" aria-label={`Delete ${device.name}?`}>
-          <span className="mobile-device-confirm-text">Delete it and its data?</span>
-          <Button
+      <span className="mobile-device-action">
+        {onDelete && off ? (
+          <IconButton
+            label={`Delete ${device.name}`}
+            icon="trash"
             size="xs"
-            variant="danger"
-            loading={busy}
-            aria-label={`Delete ${device.name} for good`}
-            onClick={() => void onDelete().then((ok) => ok || setConfirming(false))}
-          >
-            Delete
+            iconSize={12}
+            disabled={busy}
+            onClick={() => setConfirming(true)}
+          />
+        ) : null}
+        {virtual && device.state === "shutdown" ? (
+          <Button size="xs" icon="play" loading={busy} aria-label={`Boot ${device.name}`} onClick={onBoot}>
+            Boot
           </Button>
+        ) : null}
+        {virtual && device.state === "online" ? (
           <Button
-            ref={keepRef}
             size="xs"
             variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              setConfirming(false);
-              requestAnimationFrame(() => deleteRef.current?.focus());
-            }}
+            icon="power"
+            loading={busy}
+            aria-label={`Shut down ${device.name}`}
+            onClick={onShutdown}
           >
-            Keep it
+            Shut down
           </Button>
-        </fieldset>
-      ) : (
-        <span className="mobile-device-action">
-          {onDelete && off ? (
-            <IconButton
-              ref={deleteRef}
-              label={`Delete ${device.name}`}
-              icon="trash"
-              size="xs"
-              iconSize={12}
-              disabled={busy}
-              onClick={() => {
-                setConfirming(true);
-                requestAnimationFrame(() => keepRef.current?.focus());
-              }}
-            />
-          ) : null}
-          {virtual && device.state === "shutdown" ? (
-            <Button size="xs" icon="play" loading={busy} aria-label={`Boot ${device.name}`} onClick={onBoot}>
-              Boot
-            </Button>
-          ) : null}
-          {virtual && device.state === "online" ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              icon="power"
-              loading={busy}
-              aria-label={`Shut down ${device.name}`}
-              onClick={onShutdown}
-            >
-              Shut down
-            </Button>
-          ) : null}
-          {device.connection === "wifi" && onDisconnect ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              loading={busy}
-              aria-label={`Disconnect ${device.name}`}
-              onClick={onDisconnect}
-            >
-              Disconnect
-            </Button>
-          ) : null}
-        </span>
-      )}
+        ) : null}
+        {device.connection === "wifi" && onDisconnect ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            loading={busy}
+            aria-label={`Disconnect ${device.name}`}
+            onClick={onDisconnect}
+          >
+            Disconnect
+          </Button>
+        ) : null}
+      </span>
+      {confirming && onDelete ? (
+        <ConfirmDialog
+          label="Delete device"
+          title={`Delete ${device.name}?`}
+          detail="Deletes the device with its apps, files, and settings. This can't be undone."
+          confirmLabel="Delete device"
+          busy={busy}
+          stacked
+          onConfirm={() => void onDelete().finally(() => setConfirming(false))}
+          onCancel={() => setConfirming(false)}
+        />
+      ) : null}
     </li>
   );
 }

@@ -11,6 +11,8 @@ import type {
   CloudProviderStatus,
   CloudSandboxActionInput,
   CloudSandboxInfo,
+  DesktopWarning,
+  DesktopWarningAnswer,
   FolderCheck,
   FolderProgress,
   FolderRoute,
@@ -46,10 +48,10 @@ import type {
   MobileWifiResult,
   MoveArrival,
   MoveCheck,
-  NearbyComputer,
   MoveProgress,
   MoveRoute,
   MoveStart,
+  NearbyComputer,
   OpenInApp,
   PeerApproveInput,
   PeerHostStatus,
@@ -74,10 +76,10 @@ import type {
   SandboxPlan,
   SandboxPlanSave,
   SandboxSetup,
+  SandboxSetupSave,
   SandboxSignInSave,
   SandboxStart,
   SandboxStartInput,
-  SandboxSetupSave,
   SandboxStatus,
   SshDiscoveredHost,
   TerminalAttachSnapshot,
@@ -255,6 +257,15 @@ export type ZliBridge = {
     answer(answer: AgentReachAnswer): Promise<void>;
     /** Fires with a new question, and with undefined once it is answered. */
     onRequest(listener: (request: AgentReachRequest | undefined) => void): () => void;
+  };
+  /** Present in the desktop app. Its own questions before work stops or something is deleted. */
+  warnings?: {
+    current(): Promise<DesktopWarning | undefined>;
+    /** Says the question is on screen; without it the app asks in a system dialog. */
+    shown(requestId: string): Promise<void>;
+    answer(answer: DesktopWarningAnswer): Promise<void>;
+    /** Fires with a new question, and with undefined once it is settled. */
+    onRequest(listener: (warning: DesktopWarning | undefined) => void): () => void;
   };
   updates?: {
     getStatus(): Promise<UpdateStatus>;

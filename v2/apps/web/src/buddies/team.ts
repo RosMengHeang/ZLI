@@ -313,6 +313,11 @@ export const BuddyFile = z.object({
 });
 export type BuddyFile = z.infer<typeof BuddyFile>;
 
+/** What goes with a removed buddy, so the confirmation can say so. */
+export function buddyRemovalDetail(name: string): string {
+  return `${name} leaves the team for good, with its chat and what it remembers. Jobs waiting in its queue are cancelled. This can't be undone.`;
+}
+
 export function exportBuddy(buddy: BuddyProjection, routines: readonly RoutineProjection[]): BuddyFile {
   return {
     zli: "buddy",

@@ -1,6 +1,6 @@
 import type { ReviewProjection, WorktreeProjection } from "@zli-v2/contracts";
 import { useEffect, useRef, useState } from "react";
-
+import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { changeTotals } from "../review/changes.js";
 import { DiffView } from "../review/DiffView.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -191,39 +191,41 @@ export function GuestWorkCard({
         </p>
       ) : null}
       <div className="guest-work-actions">
-        {confirming ? (
-          <>
-            <span className="guest-work-confirm">Discard {name}'s copy and its branch? Its changes are lost.</span>
-            <Button size="xs" variant="danger" loading={discarding} onClick={() => void discard()}>
-              Discard
-            </Button>
-            <Button size="xs" variant="ghost" disabled={discarding} onClick={() => setConfirming(false)}>
-              Keep
-            </Button>
-          </>
-        ) : (
-          <>
-            {outcome?.kind !== "merged" ? (
-              <Button
-                size="xs"
-                variant="primary"
-                icon="merge"
-                loading={merging}
-                disabled={working || files.length === 0 || outcome?.kind === "conflict"}
-                tooltip={working ? `Wait for ${name} to finish` : undefined}
-                onClick={() => void merge()}
-              >
-                Merge into my branch
-              </Button>
-            ) : null}
-            {onDiscard ? (
-              <Button size="xs" variant="ghost" icon="trash" onClick={() => setConfirming(true)}>
-                {outcome?.kind === "merged" ? "Remove the copy" : "Discard"}
-              </Button>
-            ) : null}
-          </>
-        )}
+        {outcome?.kind !== "merged" ? (
+          <Button
+            size="xs"
+            variant="primary"
+            icon="merge"
+            loading={merging}
+            disabled={working || files.length === 0 || outcome?.kind === "conflict"}
+            tooltip={working ? `Wait for ${name} to finish` : undefined}
+            onClick={() => void merge()}
+          >
+            Merge into my branch
+          </Button>
+        ) : null}
+        {onDiscard ? (
+          <Button size="xs" variant="ghost" icon="trash" onClick={() => setConfirming(true)}>
+            {outcome?.kind === "merged" ? "Remove the copy" : "Discard"}
+          </Button>
+        ) : null}
       </div>
+      {confirming ? (
+        <ConfirmDialog
+          label="Discard work"
+          title={outcome?.kind === "merged" ? `Remove ${name}'s copy?` : `Discard ${name}'s work?`}
+          detail={
+            outcome?.kind === "merged"
+              ? `Deletes ${name}'s copy and its branch. What you merged stays in ${hostBranch}. This can't be undone.`
+              : `Deletes ${name}'s copy and its branch, with every change not merged yet. This can't be undone.`
+          }
+          confirmLabel={outcome?.kind === "merged" ? "Remove copy" : "Discard work"}
+          busy={discarding}
+          stacked
+          onConfirm={() => void discard()}
+          onCancel={() => setConfirming(false)}
+        />
+      ) : null}
     </section>
   );
 }
