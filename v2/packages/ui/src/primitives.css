@@ -301,6 +301,86 @@ kbd {
 .dialog-error-detail { max-height: 160px; margin: 0; padding: var(--zli-space-2) var(--zli-space-2-5); overflow: auto; border-radius: var(--zli-radius-md); background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); font-variant-ligatures: none; line-height: var(--zli-leading-normal); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog-error-detail:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -1px; }
 
+/*
+ * A warning dialog is two pieces drawn by an SVG behind the content: the body, and a small slanted piece in the
+ * bottom left corner that holds the icon. The dialog itself paints nothing, so the gap between them is a real hole.
+ */
+.dialog-problem { display: block; margin-top: var(--zli-space-1); color: var(--zli-red); overflow-wrap: anywhere; }
+.dialog-backdrop:has(> .dialog-warning) { align-items: center; padding: var(--zli-space-4); }
+.dialog-warning { padding: var(--zli-slant-gap); background: none; box-shadow: none; overflow: visible; }
+.dialog-warning.is-danger { --zli-warning: var(--zli-red); }
+.dialog-warning.is-caution { --zli-warning: var(--zli-amber); }
+.dialog-warning-shape { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: var(--zli-raised); filter: drop-shadow(var(--zli-slant-shadow-dialog)); pointer-events: none; }
+.dialog-warning-rim-top { stop-color: light-dark(var(--zli-glass-edge), var(--zli-border-hover)); }
+.dialog-warning-rim { stop-color: var(--zli-border-strong); }
+.dialog-warning-panel { position: relative; display: flex; min-height: 0; flex: 0 1 auto; flex-direction: column; border-radius: var(--zli-radius-block); background: var(--zli-slant-panel); box-shadow: inset 0 0 0 1px var(--zli-border); overflow: auto; }
+.dialog-warning .dialog-header { padding: 15px var(--zli-space-4) var(--zli-space-4); }
+.dialog-warning .dialog-body { flex: 0 0 auto; padding: 0 var(--zli-space-4) var(--zli-space-4); overflow: visible; }
+/* The left padding keeps buttons clear of the cut, also when they wrap. */
+.dialog-warning-note { display: block; max-height: 120px; padding: var(--zli-space-2) var(--zli-space-2-5); border-radius: var(--zli-radius-md); background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); line-height: var(--zli-leading-normal); overflow: auto; overflow-wrap: anywhere; }
+.dialog-warning .dialog-footer { position: relative; flex-wrap: wrap; padding: var(--zli-space-2) 6px 6px 72px; border-top: 0; }
+.dialog-warning-mark { position: absolute; bottom: 8px; left: 19px; width: 18px; height: 18px; overflow: visible; color: var(--zli-warning); pointer-events: none; }
+.dialog-warning-bang { fill: none; stroke: var(--zli-raised); stroke-width: 1.8; stroke-linecap: round; }
+/* Two rings leave the icon once, as the dialog arrives, to point at it. */
+.dialog-warning-ring { fill: none; stroke: currentColor; stroke-width: 1; stroke-linejoin: round; transform-origin: 9px 10px; opacity: 0; animation: dialog-warning-ring 700ms 150ms ease-out; }
+.dialog-warning-ring + .dialog-warning-ring { animation-delay: 280ms; }
+@keyframes dialog-warning-ring { from { opacity: .7; transform: none; } to { opacity: 0; transform: scale(2); } }
+
+/*
+ * A card with steps or tabs, in the warning dialog's shape. The open step rises out of a raised frame, the others are
+ * slanted pieces with an even gap around them, and the frame holds an inner panel with the buttons under it. With one
+ * step there are no tabs, only the frame. StepDock.tsx draws the pieces; sizes and colors are the --zli-slant tokens.
+ */
+.step-dock { --dock-frame: var(--zli-slant-frame); --dock-panel: var(--zli-slant-panel); --dock-piece: var(--zli-slant-piece); position: relative; display: flex; min-height: 0; flex-direction: column; container-type: inline-size; }
+/* Lifts the content over the shape. The card must not be a stacking context: a dialog opened from inside it would then
+   sit under the panel's resize handle. */
+:where(.step-dock > *) { position: relative; }
+.step-dock-shape { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(var(--zli-slant-shadow)); pointer-events: none; }
+.step-dock-frame { fill: var(--dock-frame); }
+.step-dock-rim-top { stop-color: light-dark(var(--zli-border-strong), var(--zli-border-hover)); }
+.step-dock-rim { stop-color: var(--zli-border-strong); }
+.step-dock-piece { fill: var(--dock-piece); stroke: var(--zli-border); transition: fill var(--zli-duration-fast) var(--zli-ease); }
+.step-dock:has(.step-dock-tab:nth-child(1):hover) .step-dock-piece:nth-of-type(1),
+.step-dock:has(.step-dock-tab:nth-child(2):hover) .step-dock-piece:nth-of-type(2),
+.step-dock:has(.step-dock-tab:nth-child(3):hover) .step-dock-piece:nth-of-type(3),
+.step-dock:has(.step-dock-tab:nth-child(4):hover) .step-dock-piece:nth-of-type(4),
+.step-dock:has(.step-dock-tab:nth-child(5):hover) .step-dock-piece:nth-of-type(5),
+.step-dock:has(.step-dock-tab:nth-child(6):hover) .step-dock-piece:nth-of-type(6),
+.step-dock:has(.step-dock-tab:nth-child(7):hover) .step-dock-piece:nth-of-type(7),
+.step-dock:has(.step-dock-tab:nth-child(8):hover) .step-dock-piece:nth-of-type(8) { fill: var(--dock-frame); }
+.step-dock-tabs { position: relative; display: grid; height: var(--zli-slant-row); flex: 0 0 auto; }
+.step-dock-tab { position: relative; display: flex; min-width: 0; align-items: center; justify-content: center; gap: var(--zli-space-1-5); padding: 0 var(--zli-space-2-5) var(--zli-slant-gap); border: 0; border-radius: var(--zli-radius-block); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-sm); transition: color var(--zli-duration-fast) var(--zli-ease); }
+.step-dock-tab:is(:hover, [aria-selected="true"]) { color: var(--zli-text); }
+.step-dock-tab:active { color: var(--zli-muted); }
+.step-dock-tab[aria-selected="true"] { font-weight: 500; }
+/* Drawn inside the slanted sides, which a ring around the button itself would cross. */
+.step-dock-tab:focus-visible { outline: none; }
+.step-dock-tab:focus-visible::after { position: absolute; inset: 5px 14px 9px; border-radius: 8px; outline: 2px solid var(--zli-focus); content: ""; }
+.step-dock-tab > :is(svg, .step-dock-number) { flex: 0 0 auto; color: var(--zli-dim); }
+.step-dock-number { font-family: var(--zli-mono); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
+.step-dock-count { margin-left: 5px; color: var(--zli-dim); font-weight: 400; font-variant-numeric: tabular-nums; }
+.step-dock-tab.is-done > svg { color: var(--zli-green); }
+.step-dock-tab.is-now > :is(svg, .step-dock-number) { color: var(--zli-working); }
+.step-dock-tab.is-failed > svg { color: var(--zli-red); }
+.step-dock-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-dock-body { position: relative; display: flex; min-height: 0; flex: 0 1 auto; flex-direction: column; padding: var(--zli-slant-gap); }
+.step-dock-panel { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: var(--zli-space-2-5); padding: var(--zli-space-3); border-radius: var(--zli-radius-block); background: var(--dock-panel); box-shadow: inset 0 0 0 1px var(--zli-border); overflow: auto; scrollbar-width: thin; }
+.step-dock-head { display: flex; flex-direction: column; gap: 2px; }
+.step-dock-head > h3 { margin: 0; color: var(--zli-text); font-size: var(--zli-text-md); font-weight: 500; line-height: 1.35; }
+.step-dock-head > p { margin: 0; color: var(--zli-muted); font-size: var(--zli-text-sm); overflow-wrap: anywhere; }
+.step-dock-head .is-mono { font-family: var(--zli-mono); font-size: .95em; }
+.step-dock-foot { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1); padding: 6px 2px 2px; }
+.step-dock-foot:not(:has(button)) { display: none; }
+.step-dock-space { flex: 1; }
+.step-dock-foot > .btn:last-child { margin-left: auto; }
+@container (max-width: 400px) {
+  .step-dock-tab { gap: var(--zli-space-1); padding: 0 0 var(--zli-slant-gap); font-size: var(--zli-text-xs); }
+  .step-dock-tab:focus-visible::after { inset: 4px 4px 8px; }
+  .step-dock-tab > svg { width: 14px; height: 14px; }
+  .step-dock-label[data-short] { font-size: 0; }
+  .step-dock-label[data-short]::after { font-size: var(--zli-text-xs); content: attr(data-short); }
+}
+
 /* ---------- Pane chrome ---------- */
 /* Pane headers carry no rule of their own; the toolbar or content edge below them draws the boundary. */
 .pane-header { display: flex; align-items: center; gap: var(--zli-space-3); height: var(--zli-pane-header); flex: 0 0 auto; padding: 0 var(--zli-space-2) 0 var(--zli-space-4); }

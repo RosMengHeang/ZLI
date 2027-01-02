@@ -6,9 +6,9 @@ ZLI is a local workspace for developers who run several coding agents at once.
 The style is a light gray ground with one white work card floating on it, in the
 manner of the product UIs collected on inspora.design. Groups inside the card sit
 in a light well holding white blocks (card > well > block). Type is small (12 to
-13px), numbers, paths, branches and timings are mono, status is a dot pill, and
+14px), numbers, paths, branches and timings are mono, status is a dot pill, and
 progress is drawn as segmented ticks or pixel grids. Primary buttons are small
-black pills; orange is the working color. Floating layers (menus, popovers, the
+black pills; blue is the working color. Floating layers (menus, popovers, the
 palette, toasts) are frosted glass. The approved prototype is
 `docs/superpowers/specs/2026-11-28-minimal-redesign.html`.
 
@@ -75,7 +75,7 @@ not cover, add it to the primitives instead of styling it locally.
 - Text has three readable steps (text, muted, dim). Each one passes WCAG AA
   (4.5:1) on every surface. The disabled color is only for disabled controls.
 - Primary buttons are ink pills (`--zli-primary`, `--zli-primary-ink`).
-- There is one accent per theme (orange, `--zli-working`). It marks work in progress,
+- There is one accent per theme (blue in the built-in ones, `--zli-working`). It marks work in progress,
   keyboard focus, and the selected agent, and nothing else. Selected
   segments use a neutral raised fill, and selected choice cards get an accent
   edge, not a blue panel. A model named in a message is the one exception: it
@@ -86,16 +86,18 @@ not cover, add it to the primitives instead of styling it locally.
 
 ## Typography
 
-- Inter and JetBrains Mono ship with the app as variable fonts
-  (`@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`),
-  so every machine renders the same type. Segoe UI Variable, the system UI
+- Geist and Geist Mono are the default fonts. They ship with the app as
+  variable fonts (`@fontsource-variable/geist` and
+  `@fontsource-variable/geist-mono`), so every machine renders the same type.
+  Inter and JetBrains Mono ship too, as choices in Settings > Appearance. Segoe UI Variable, the system UI
   font, SFMono-Regular, Cascadia Mono, and Consolas remain as fallbacks.
 - Monospace is used for paths, branches, diffs, timestamps, and terminal
   output. Code, diffs, the editor, and terminals turn ligatures off so
   operators such as `!=` and `=>` read as typed. The terminal measures its
   cells again once the bundled font has loaded.
-- The type scale runs from 10.5px to 20px. Body copy and controls are 13px;
-  dense lists and metadata use 11px to 12px. Tabular numbers are used wherever
+- The type scale runs from 11px to 21px (`--zli-text-2xs` to `--zli-text-xl`)
+  and grows with the interface size in Settings. Body copy is 14px, secondary
+  text 13px, and metadata 11px to 12px. Tabular numbers are used wherever
   counts or sizes line up.
 
 ## Spacing and sizing
@@ -113,6 +115,45 @@ not cover, add it to the primitives instead of styling it locally.
   status, tabs and segmented tracks are pills.
 - Icons come from Hugeicons (`@hugeicons/core-free-icons`) through
   `v2/apps/web/src/ui/Icon.tsx`; nothing imports an icon package directly.
+
+## Slanted cards
+
+The slanted cut is ZLI's own shape. It marks the two places where the person decides or moves through steps, and
+it stays rare so it keeps that meaning. Menus, settings, lists and ordinary dialogs never use it.
+
+| | Warning dialog | Step card |
+|---|---|---|
+| Says | Check this before it is lost | Here is the step you are on |
+| Build with | `WarningDialog` | `DockShape` and `DockTabs` from `ui/StepDock.tsx`, in a `.step-dock` |
+| The cut piece | Bottom left corner, holds the warning icon | One for each closed step, and one for the fold button |
+| Used for | Deleting, overwriting, stopping work | Changes, agent questions and requests, plan and queue |
+
+Both are drawn as an SVG behind the content, and both take their sizes and colors from `tokens.css`:
+
+| Token | Use |
+|---|---|
+| `--zli-slant-gap` (4px) | The space between pieces, and between the frame and its panel |
+| `--zli-slant-row` (38px) | The row of steps |
+| `--zli-slant-piece-height` (34px) | A closed step, the fold button's piece, and the warning icon's piece |
+| `--zli-slant-frame` | The raised frame the open step grows out of |
+| `--zli-slant-panel` | The inner panel that holds the content |
+| `--zli-slant-piece` | A closed step |
+| `--zli-slant-shadow`, `--zli-slant-shadow-dialog` | The soft drop under a step card, and under a warning |
+| `--zli-radius-block` (10px) | The inner panel's corners |
+
+- The colors are mixed from the theme's own, so custom themes need nothing extra.
+- The three sizes are also constants in `dockShape.ts`, because the shape is drawn in code. Change both together; a
+  test fails when they differ.
+- Cards above the message box use `--zli-raised` for the frame and `--zli-card` for the panel and pieces, with no
+  shadow, so they match the message box under them.
+- Steps show icons or numbers, never dots: a green check (`--zli-green`) is done, `--zli-working` is the one to do
+  now, a red alert (`--zli-red`) failed, and `--zli-dim` has not started.
+- The strip under the panel holds the buttons: one main pill at the right end, and plain buttons before it. A card
+  with nothing to press has no strip.
+- One step has no tabs. Up to four tabs show their names, five to eight show only the open one's, and more than
+  eight become a count such as "2 of 9".
+
+What each card does is under Composition and Interaction.
 
 ## Composition
 
@@ -196,8 +237,9 @@ not cover, add it to the primitives instead of styling it locally.
   is pointed at or focused. An agent's menu has Stop agent, Copy branch
   name, and Delete agent. A worktree's menu has its setup and retry fixes,
   Cancel while it is being created, and Delete worktree (or Forget
-  checkout, which never touches disk), which asks once in the row. A
-  checkout stuck in Queued can still be forgotten.
+  checkout, which never touches disk). Delete worktree asks in a warning
+  dialog, Forget checkout in a plain one. A checkout stuck in Queued can
+  still be forgotten.
 - Agent rows are indented under their project, with the provider mark and
   the title. The selected agent gets a fill, not a stripe.
   The right side shows the status while the agent is starting, working,
@@ -388,6 +430,31 @@ not cover, add it to the primitives instead of styling it locally.
   remembers its own width. Files opens at 640px so the tree fits beside the
   editor, Browser at 560px, and Changes at 520px, each capped at 45% of the
   window. Panels never float over the agent grid.
+- Changes ends in one card with four steps as tabs: Commit, Push, Pull request, Checks. It is drawn in the warning
+  dialog's shape: the open step rises out of a raised frame, the other steps are separate slanted pieces with an even
+  4px gap, the content sits on an inner panel, and the buttons sit in the strip under it. Only the open step shows, with one main button (Commit 3 files, Push, Create PR, then Send
+  to agent while a check fails and Merge PR once they pass). Each tab has an icon, never a dot: a green
+  check when done, an alert in red when failed, otherwise the step's own icon, blue to do now and dim when not started.
+  The pull request's state and review use icons the same way. The panel opens the step that comes next and moves on when the open one is finished.
+  Once the person works in a step, nothing else moves it, so an agent's edit never takes a half-written message away.
+  Merge, Copy link, Stash changes, Compare and pull, and Merge into another branch are in the panel's "..." menu.
+  Stashes show above the card only when there are some.
+- That shape is the step card, `StepDock` in `ui` and `.step-dock` in the primitives: slanted tabs over a raised frame,
+  an inner panel, and a strip for the buttons. It holds work that goes in steps or waits on the person: the steps in
+  Changes, and the cards above the message box, which take the message box's own well and block colors. With one thing to show it has no tabs, only a line naming it.
+- What an agent asks is a step card above the message box. Several questions are one tab each, a number that turns into
+  a green check once answered, and a click goes back to any of them. Past four only the open tab has its name, three times
+  as wide as the others, which shrink to a number or a check, and the strip counts the answers. Past eight there are no
+  tabs, and the topic sits over the question. The strip says who asks, then a plain Back and a pill for Next or Send answers.
+  A request to run a command or for a secret has the same frame without tabs. Outside its chat the card leads with
+  the chat's name.
+- The agent's plan and the messages waiting their turn share one step card above the message box: Plan and Up next.
+  The tabs show only when there is both a plan and a message; a plan alone has its name, one segment for each step, and
+  the count on that row instead. Open, the row always ends in a small slanted piece that folds the card, and there is no
+  strip under the panel unless the plan waits for the go-ahead. A done step has a green check, the one in hand
+  three quarters of a ring on a soft fill, the rest an empty ring. The card folds to one line with the step in hand,
+  the progress, and the number of waiting messages. A finished plan gives way to the queue, or folds by itself. A
+  card the person folded stays folded.
 - The terminal drawer is its own island under the grid. It starts closed.
   Opened without a shell, it is a single row with Start terminal; once a
   shell runs it takes its remembered height.
@@ -512,6 +579,17 @@ over this file for anything under `v2/apps/mobile`.
   idle agent. Pointing at it turns it red, and after a click the ring speeds
   up until the work has ended. Menus use the same ring-and-square icon for
   Stop agent.
+- A dialog that warns before something is lost uses `WarningDialog`, in the exact middle of the window: the icon sits in its own slanted piece cut
+  from the bottom left corner, with an even 4px gap around it, so the question and its text share one left edge.
+  Red means something is deleted or overwritten, with a red button; amber means work stops and nothing is deleted,
+  with a black one. Delete agent, Close agent, Keep this run, Restore files, and every `ConfirmDialog` that is not
+  "primary" use it, so removing the same thing looks the same wherever it starts. No other dialog takes the shape
+  (the step card shares its slanted pieces, without the warning icon), so seeing it always means "check this first". Removing one entry from a settings list, such as a prompt or an MCP
+  server, keeps its buttons in the row.
+- The app's own warnings (Quit while agents work, Stop or Delete a sandbox or cloud server, Stop ZLI on a host) show in
+  the window the same way, with the machine's ID or the command in mono under the text. A system dialog asks
+  instead when the window is hidden, frozen, or crashed. Permission to connect to a machine, install on it, or create
+  one stays in a system dialog.
 - Dialogs trap Tab, give focus back when they close, and close on Escape or a
   click outside.
 - Pickers open above their trigger when there is room, focus the selected
@@ -542,6 +620,9 @@ window. Durations stay between 100 and 160ms. There are no decorative loops.
 With reduced motion turned on, transitions and animations are switched off,
 and entrances land straight on their final state. Status spinners keep
 turning, slowly, because they carry meaning.
+
+A warning dialog's icon sends out two rings once as the dialog arrives, under a second in all, to point at what
+is about to be lost. They never repeat, and reduced motion leaves them out.
 
 A chat background picture shown in ASCII ripples around the pointer, as hover
 feedback the person can switch off. It repaints only the characters near the

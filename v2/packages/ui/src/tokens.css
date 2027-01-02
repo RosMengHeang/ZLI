@@ -109,6 +109,23 @@
   --zli-shadow-block: 0 0 0 1px rgba(0, 0, 0, .06);
   --zli-shadow-float: 0 0 0 1px rgba(0, 0, 0, .05), 0 2px 4px rgba(0, 0, 0, .04), 0 18px 40px -12px rgba(0, 0, 0, .18);
 
+  /*
+   * Slanted cards: the warning dialog and the step card. The colors come from the theme's own, so custom themes
+   * need nothing extra. The sizes are also constants in warningShape.ts and dockShape.ts, which draw the pieces;
+   * slantTokens.test.ts keeps them equal.
+   */
+  --zli-slant-frame: color-mix(in srgb, var(--zli-text) 7%, var(--zli-raised));
+  --zli-slant-panel: light-dark(var(--zli-card), var(--zli-canvas));
+  --zli-slant-piece: light-dark(var(--zli-card), var(--zli-raised));
+  /* The space between pieces, and between the frame and its panel. */
+  --zli-slant-gap: 4px;
+  /* The row of steps, and a slanted piece in it: the row less one gap. */
+  --zli-slant-row: 38px;
+  --zli-slant-piece-height: 34px;
+  /* For drop-shadow(), which follows the cut where box-shadow would fill it in. */
+  --zli-slant-shadow: 0 6px 10px light-dark(rgba(0, 0, 0, .08), rgba(0, 0, 0, .45));
+  --zli-slant-shadow-dialog: 0 14px 18px light-dark(rgba(0, 0, 0, .2), rgba(0, 0, 0, .7));
+
   /* Spacing: a 4px scale. */
   --zli-space-0-5: 2px;
   --zli-space-1: 4px;
@@ -163,6 +180,8 @@
   --zli-radius-xs: 4px;
   --zli-radius-sm: 6px;
   --zli-radius-md: 8px;
+  /* Blocks in a well, and the inner panel of a slanted card. */
+  --zli-radius-block: 10px;
   --zli-radius-lg: 12px;
   --zli-radius-xl: 16px;
   --zli-radius-pill: 999px;
