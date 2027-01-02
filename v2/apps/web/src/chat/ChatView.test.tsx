@@ -1921,8 +1921,8 @@ describe("ChatView context meter", () => {
         ] as RuntimeProjection["activities"],
       }),
     );
-    const plan = container.querySelector(".plan-card");
-    expect(plan?.querySelector(".plan-card-count")?.textContent).toBe("1/2");
+    const plan = container.querySelector(".work-card");
+    expect(plan?.querySelector(".work-card-count")?.textContent).toBe("1 of 2");
     expect([...(plan?.querySelectorAll(".plan-step") ?? [])].map((step) => step.className)).toEqual([
       "plan-step is-completed",
       "plan-step is-in_progress",

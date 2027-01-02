@@ -1,17 +1,24 @@
 /*
- * What an agent waits on the person for: one surface, split by hairlines into who asks, exactly what they ask, and
- * the choices. The amber edge is the one sign that it is waiting.
+ * What an agent waits on the person for, on the shared step card: who asks, exactly what they ask on the inner panel,
+ * and the choices under it. Several questions are its tabs.
  */
 .chat-request {
   --request-gutter: 14px;
-  position: relative; container: request / inline-size; overflow: hidden; border: 1px solid color-mix(in srgb, var(--zli-amber) 62%, transparent);
-  border-radius: var(--zli-radius-card); background: var(--zli-card); color: var(--zli-text); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal);
+  display: block; container: request / inline-size; border-radius: var(--zli-radius-card); color: var(--zli-text); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal);
 }
 .chat-request p { margin: 0; }
+/* The cards above the message box share its light well and its block, so the two read as one piece of furniture. */
+.step-dock:is(.chat-request, .work-card) { --dock-frame: var(--zli-raised); --dock-panel: var(--zli-card); --dock-piece: var(--zli-card); }
+.step-dock:is(.chat-request, .work-card) > .step-dock-shape { filter: none; }
+.step-dock:is(.chat-request, .work-card) .step-dock-piece { stroke: var(--zli-border-strong); }
 
 /* ---------- Who asks, and for what ---------- */
 .chat-request-head { display: flex; align-items: center; gap: var(--zli-space-2); min-height: 44px; padding: var(--zli-space-2) var(--zli-space-2) var(--zli-space-2) var(--request-gutter); }
 .chat-request-mark { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; }
+.chat-request-head.is-foot { min-width: 0; min-height: var(--zli-control-md); flex: 1 1 120px; gap: var(--zli-space-1-5); padding: 0; color: var(--zli-muted); }
+.is-foot .chat-request-mark { width: 20px; height: 20px; margin-left: -2px; }
+.is-foot .chat-request-title { overflow: hidden; flex: 0 1 auto; font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.is-foot .chat-request-title strong { color: var(--zli-text); font-weight: 500; }
 .chat-request-title { min-width: 0; flex: 1; overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--zli-text-base); line-height: 1.4; }
 .chat-request-title strong { font-weight: 600; }
 /* Outside its own chat, the card leads with which chat asks. */
@@ -24,12 +31,14 @@
 /* ---------- Exactly what ---------- */
 /* Never clipped: it scrolls inside the card, and fades at the foot while there is more. */
 .chat-request-body {
-  max-height: min(212px, var(--request-room, 100vh)); overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--zli-border);
-  background: var(--zli-well); scrollbar-gutter: auto;
+  max-height: min(212px, var(--request-room, 100vh)); margin: 0 var(--zli-slant-gap); overflow: auto; overscroll-behavior: contain; border-radius: var(--zli-radius-block);
+  background: var(--dock-panel); box-shadow: inset 0 0 0 1px var(--zli-border); scrollbar-gutter: auto;
 }
+/* With no line of text above it, the panel keeps the frame's edge there. */
+:is(.step-dock-tabs, .step-dock-shape) + .chat-request-form .chat-request-body { margin-top: var(--zli-slant-gap); }
 .chat-request-body.is-open { max-height: min(60vh, var(--request-room, 100vh)); }
 .chat-request-body:focus-visible { outline-offset: -2px; }
-.is-question .chat-request-body { max-height: min(320px, var(--request-room, 100vh)); background: none; }
+.is-question .chat-request-body { max-height: min(320px, var(--request-room, 100vh)); }
 .is-question .chat-request-body.is-open { max-height: min(60vh, var(--request-room, 100vh)); }
 .chat-request-heading, .chat-request-missing { padding: 10px var(--request-gutter); overflow-wrap: anywhere; }
 .chat-request-heading { font-weight: 500; white-space: break-spaces; }
@@ -51,23 +60,26 @@
 .chat-request-fields .is-removed { background: var(--zli-red-soft); }
 .chat-request-fields .is-added { background: var(--zli-green-soft); }
 
-/* Under a middle that scrolls: its text fades into this strip while there is more, and the chevron opens it. */
-.chat-request-extent { position: relative; display: flex; height: 28px; align-items: center; justify-content: center; background: var(--zli-card); color: var(--zli-text); }
-.chat-request-extent + .chat-request-answers { border-top-color: transparent; }
-.chat-request-extent.is-below::before { position: absolute; right: 0; bottom: 100%; left: 0; height: 32px; background: linear-gradient(transparent, var(--zli-card)); content: ""; pointer-events: none; }
+/* Under a middle that scrolls: its text fades out over its last lines while there is more, and the chevron opens it. */
+.chat-request-extent { position: relative; display: flex; height: 28px; align-items: center; justify-content: center; color: var(--zli-text); }
+.chat-request-extent.is-below::before { position: absolute; right: 5px; bottom: calc(100% + 1px); left: 5px; height: 32px; border-radius: 0 0 9px 9px; background: linear-gradient(transparent, var(--dock-panel)); content: ""; pointer-events: none; }
 .chat-request-extent .btn { color: inherit; }
 
 /* ---------- The choices ---------- */
-.chat-request-answers { border-top: 1px solid var(--zli-border); background: var(--zli-card); }
 /* A tile too short to scroll the middle alone: one scroll for the card, with the answers always in reach. */
-.chat-request.is-cramped { max-height: var(--request-height); overflow-y: auto; overscroll-behavior: contain; }
+/* The drawn shape would scroll away with the content, so the card paints itself plainly here. */
+.chat-request.is-cramped { max-height: var(--request-height); overflow-y: auto; overscroll-behavior: contain; background: var(--dock-frame); box-shadow: inset 0 0 0 1px var(--zli-border-strong); }
+.is-cramped > .step-dock-shape { display: none; }
+.is-cramped :is(.chat-request-answers, .chat-request-extent) { background: var(--dock-frame); }
 .is-cramped .chat-request-body.chat-request-body { max-height: none; overflow: visible; }
 .is-pinned .chat-request-answers { position: sticky; bottom: 0; }
 .is-cramped .chat-request-extent { position: sticky; bottom: 0; }
 .is-pinned .chat-request-extent { bottom: var(--request-answers); }
-.chat-request-main { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--zli-space-2); padding: 10px var(--request-gutter); }
+.chat-request-main { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--zli-space-1-5); padding: 6px 6px 6px var(--request-gutter); }
 /* An agent writes some of these labels, so a long one wraps rather than being cut. */
-.chat-request-choice { height: auto; min-height: var(--zli-control-lg); max-width: 100%; padding: 5px 14px; border-radius: var(--zli-radius-pill); font-size: var(--zli-text-sm); line-height: 1.35; overflow-wrap: anywhere; text-align: start; white-space: normal; }
+.chat-request-choice.btn { height: auto; min-height: var(--zli-control-md); max-width: 100%; padding: 4px 14px; border-radius: var(--zli-radius-pill); font-size: var(--zli-text-sm); line-height: 1.35; overflow-wrap: anywhere; text-align: start; white-space: normal; }
+/* Nothing is answered yet: a quiet outline of the button rather than a greyed black one. */
+.chat-request-choice.btn-primary:disabled { background: var(--zli-hover); color: var(--zli-dim); opacity: 1; }
 .chat-request-choice[aria-disabled="true"] { pointer-events: none; }
 .chat-request-choice[aria-busy="true"] { opacity: 1; }
 .chat-request-choice.btn-primary .spinner { border-color: color-mix(in srgb, currentColor 35%, transparent); border-top-color: currentColor; }
@@ -76,36 +88,33 @@
 .chat-request-split { display: inline-flex; min-width: 0; max-width: 100%; border-radius: var(--zli-radius-pill); background: var(--zli-primary); color: var(--zli-primary-ink); }
 .chat-request-split .btn.btn { background: transparent; color: inherit; }
 .chat-request-split .btn.btn:hover:not(:disabled), .chat-request-split .btn.btn[aria-expanded="true"] { background: color-mix(in srgb, var(--zli-primary-ink) 12%, transparent); }
-.chat-request-split.has-menu > .chat-request-choice { padding-inline-end: 10px; border-start-end-radius: 0; border-end-end-radius: 0; }
+.chat-request-split.has-menu > .chat-request-choice.btn { padding-inline-end: 10px; border-start-end-radius: 0; border-end-end-radius: 0; }
 .chat-request-split .chat-request-more { width: 32px; height: auto; flex: 0 0 auto; padding: 0; border: 0; border-inline-start: 1px solid color-mix(in srgb, var(--zli-primary-ink) 20%, transparent); border-radius: 0 var(--zli-radius-pill) var(--zli-radius-pill) 0; }
 .chat-request-note { padding: 10px var(--request-gutter) 0; color: var(--zli-muted); overflow-wrap: anywhere; }
 .chat-request-note.is-error { color: var(--zli-text); font-weight: 500; }
 .chat-request-note.is-advice { padding: 0 var(--request-gutter) 10px; }
 
 /* ---------- Questions ---------- */
-.chat-request-steps { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 var(--zli-space-2) var(--zli-space-2); }
-.chat-request-step { display: inline-flex; min-width: 0; min-height: var(--zli-control-md); align-items: center; gap: var(--zli-space-1-5); padding: 2px 10px 2px 6px; border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); font-size: var(--zli-text-xs); cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
-.chat-request-step[aria-current] { background: var(--zli-active); color: var(--zli-text); font-weight: 500; }
-.chat-request-step-mark { display: grid; min-width: 16px; place-items: center; font-variant-numeric: tabular-nums; }
-.chat-request-step.is-done .chat-request-step-mark { color: var(--zli-green); }
-.chat-request-question { min-width: 0; margin: 0; padding: 0; border: 0; }
-.chat-request-question legend { display: flex; width: 100%; flex-direction: column; padding: 10px var(--request-gutter); overflow-wrap: anywhere; }
+.chat-request-question { min-width: 0; margin: 0; padding: 0 6px 6px; border: 0; }
+.chat-request-question legend { display: flex; width: 100%; flex-direction: column; padding: 12px 8px 8px; overflow-wrap: anywhere; }
 .chat-request-topic { color: var(--zli-muted); font-size: var(--zli-text-xs); }
-.chat-request-ask { font-size: var(--zli-text-base); font-weight: 600; line-height: 1.4; white-space: pre-wrap; }
-.chat-request-option, .chat-request-other { position: relative; display: flex; align-items: flex-start; gap: var(--zli-space-2); min-height: 40px; padding: 10px var(--request-gutter); border-top: 1px solid var(--zli-border); }
-.chat-request-option { cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
-.chat-request-option.is-picked { background: var(--zli-accent-soft); }
+.chat-request-ask { font-size: var(--zli-text-md); font-weight: 500; line-height: 1.35; white-space: pre-wrap; }
+.chat-request-option, .chat-request-other { display: flex; align-items: flex-start; gap: 10px; min-height: 36px; padding: 7px 8px; border-radius: 9px; }
+.chat-request-option { position: relative; cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
+.chat-request-option + .chat-request-option { margin-top: 2px; }
+.chat-request-option.is-picked { background: var(--zli-hover); }
 .chat-request-option:has(input:focus-visible) { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
-.chat-request-digit { display: grid; min-width: 16px; min-height: 20px; flex: 0 0 auto; place-items: center; color: var(--zli-muted); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
+.chat-request-digit { display: grid; width: 20px; height: 20px; flex: 0 0 auto; margin-top: 1px; place-items: center; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--zli-border-strong); color: var(--zli-muted); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
+.is-picked > .chat-request-digit { background: var(--zli-primary); box-shadow: none; color: var(--zli-primary-ink); }
 .chat-request-option-text { display: flex; min-width: 0; flex: 1; flex-direction: column; overflow-wrap: anywhere; }
 .chat-request-option-label { font-weight: 500; }
 .chat-request-option-detail { color: var(--zli-muted); font-size: var(--zli-text-xs); }
-.chat-request-option-check { display: grid; min-height: 20px; flex: 0 0 auto; place-items: center; color: var(--zli-text); visibility: hidden; }
-.is-picked > .chat-request-option-check { visibility: visible; }
-.chat-request-other { align-items: center; padding-block: 0; }
-.chat-request-other input { min-width: 0; height: 40px; flex: 1; padding: 0; border: 0; outline: none; background: transparent; color: var(--zli-text); font-size: var(--zli-text-sm); }
+.chat-request-other { align-items: center; padding-block: 2px; }
+.chat-request-other > .chat-request-digit { margin-top: 0; }
+.chat-request-other input { min-width: 0; height: 34px; flex: 1; padding: 0; border: 0; border-bottom: 1px solid var(--zli-border-strong); border-radius: 0; outline: none; background: transparent; color: var(--zli-text); font-size: var(--zli-text-sm); transition: border-color var(--zli-duration-fast) var(--zli-ease); }
 .chat-request-other input::placeholder { color: var(--zli-muted); }
-.chat-request-other:focus-within { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.chat-request-other input:hover { border-color: var(--zli-border-hover); }
+.chat-request-other input:focus { border-color: var(--zli-focus); box-shadow: 0 1px 0 var(--zli-focus); }
 
 /* ---------- Secret ---------- */
 .chat-secret { display: flex; flex-direction: column; align-items: flex-start; gap: var(--zli-space-1-5); padding: 10px var(--request-gutter) var(--zli-space-3); }
@@ -122,11 +131,10 @@
 .chat-secret-keep input { flex: 0 0 auto; margin: 0; accent-color: var(--zli-accent); }
 
 @media (hover: hover) and (pointer: fine) {
-  .chat-request-option:not(.is-picked):hover, .chat-request-step:not([aria-current]):hover { background: var(--zli-hover); }
-  .chat-request-step:hover { color: var(--zli-text); }
+  .chat-request-option:not(.is-picked):hover { background: var(--zli-hover); }
 }
 @media (pointer: coarse) {
-  .chat-request-choice, .chat-request-step { min-height: 44px; }
+  .chat-request-choice.btn { min-height: 44px; }
   .chat-request-split .chat-request-more { width: 44px; }
 }
 

@@ -6,6 +6,7 @@ import { lookOf } from "../teammates/pixelBuddies.js";
 import { cx, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import type { dockPanelProps } from "../ui/StepDock.js";
 
 export type RequestPosition = { index: number; total: number; onPrevious(): void; onNext(): void };
 
@@ -17,15 +18,20 @@ export type RequestAsker = {
 /** The chat that asks, when the card shows outside of it, and what the Primary would answer. */
 export type AskingChat = { title: string; onOpen(): void; advice?: string };
 
-/** The top line of every request card: who asks, what for, and paging between open ones. */
+/**
+ * Who asks, what for, and paging between open requests: the top line of a request card. A card with tabs has them at
+ * the top, so there the line goes in front of the buttons.
+ */
 export function RequestHead({
   id,
   asker,
   title,
   position,
   chat,
+  inFoot,
 }: {
   chat?: AskingChat | undefined;
+  inFoot?: boolean;
   id: string;
   asker: RequestAsker;
   title: ReactNode;
@@ -33,7 +39,7 @@ export function RequestHead({
 }) {
   const { buddy, provider } = asker;
   const head = (
-    <header className="chat-request-head">
+    <header className={cx("chat-request-head", inFoot && "is-foot")}>
       <span className="chat-request-mark" aria-hidden="true">
         {buddy ? (
           <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={24} />
@@ -111,8 +117,11 @@ export function RequestBody({
   label,
   lines,
   answers,
+  panel,
   children,
 }: {
+  /** What ties the middle to the tab it shows. */
+  panel?: ReturnType<typeof dockPanelProps> | undefined;
   /** Names the scroll area. Leave it out when the content has its own controls to reach by keyboard. */
   label?: string;
   lines?: number;
@@ -184,6 +193,7 @@ export function RequestBody({
         ref={area}
         className={cx("chat-request-body", open && "is-open")}
         onScroll={measure}
+        {...panel}
         {...(label && scrolls && !cramped ? { role: "region", "aria-label": label, tabIndex: 0 } : {})}
       >
         <div ref={content}>{children}</div>

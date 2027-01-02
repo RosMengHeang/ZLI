@@ -19,7 +19,6 @@ import {
   type ThreadCheckpoint,
   type ThreadMessageProjection,
   type ThreadProjection,
-  type ThreadQueuedMessage,
   type ThreadRequestProjection,
   teamDefaults,
   type WorktreeProjection,
@@ -64,7 +63,7 @@ import { sessionTokens } from "../shell/overview.js";
 import type { Buddy } from "../teammates/buddies.js";
 import { useChatBuddy } from "../teammates/chatBuddies.js";
 import { buddyGuests, defaultBuddy, leadingMentions, roomBuddies, teammateNamed } from "../teammates/teammates.js";
-import { Button, IconButton } from "../ui/Button.js";
+import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
 import { lazyPane } from "../ui/lazyPane.js";
@@ -79,17 +78,9 @@ import { AgentUnavailableNotice } from "./AgentUnavailableNotice.js";
 import { type AgentHandoff, AgentHandoffRow, isAgentHandoffMessage, parseAgentHandoff } from "./agentHandoff.js";
 import { accountChoices, accountPlan, otherAgents, ownLogin } from "./agentModels.js";
 import { splitAttachedContext } from "./attachedContext.js";
-import { fileName, splitAttachedFiles } from "./attachedFiles.js";
+import { splitAttachedFiles } from "./attachedFiles.js";
 import type { BestOfAgentOption } from "./BestOfPopover.js";
-import {
-  ContinueRow,
-  FollowUps,
-  type PlanApprovalAction,
-  PlanCard,
-  PullRequestStrip,
-  ReviewCard,
-  reviewFindings,
-} from "./ChatExtras.js";
+import { ContinueRow, FollowUps, PullRequestStrip, ReviewCard, reviewFindings } from "./ChatExtras.js";
 import { ChatImageScope } from "./ChatImage.js";
 import { AssistantMessage, SubAgentRelay, UserMessage, WorkingStatus } from "./ChatMessages.js";
 import { ChatWork, TurnFold } from "./ChatRows.js";
@@ -193,6 +184,7 @@ import { scrollToTurn, TurnRail } from "./TurnRail.js";
 import { type ChatRow, groupTurns, workedFor } from "./turns.js";
 import { UsageLimitNote } from "./UsageLimitNote.js";
 import { useDockHeight } from "./useDockHeight.js";
+import { type PlanApprovalAction, WorkCard } from "./WorkCard.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
 
@@ -2621,7 +2613,7 @@ export function ChatView({
     />
   ) : null;
   const traySections =
-    planTodos || planApproval || planNext || teamChats.length || teamError || switchLine ? (
+    planNext || teamChats.length || teamError || switchLine ? (
       <>
         {switchLine}
         {teamError && !teamPage ? <p role="alert">{teamError}</p> : null}
@@ -2648,16 +2640,43 @@ export function ChatView({
             </Button>
           ) : null,
         )}
-        {planTodos || planApproval ? (
-          <PlanCard
-            todos={planTodos ?? []}
-            working={working}
-            approval={planApproval}
-            onDismiss={() => setHiddenPlan(planKey)}
-          />
-        ) : null}
       </>
     ) : null;
+
+  // What waits on the person covers the plan and the queue. A plan that waits for the go-ahead covers the queue.
+  const workShown = pendingRequests.length === 0 && !connectorActivity?.connector;
+  const queueShown = workShown && !hostsBuddy && !planApproval && queued.length > 0 && earlyMessages.length === 0;
+  const workCard =
+    workShown && (planTodos || planApproval || queueShown) ? (
+      <WorkCard
+        displayName={displayName}
+        working={working}
+        plan={
+          planTodos || planApproval
+            ? { todos: planTodos ?? [], approval: planApproval, onDismiss: () => setHiddenPlan(planKey) }
+            : undefined
+        }
+        queue={
+          queueShown
+            ? {
+                messages: queued,
+                canSteer: !ended && thread.status !== "starting",
+                note:
+                  thread.status === "starting"
+                    ? `Sent when ${displayName} is ready`
+                    : ended
+                      ? "Not sent"
+                      : `Sent in order after ${displayName}'s current turn`,
+                waiting: thread.status === "waiting" || waitingCount > 0,
+                onSteer: (queueId) => void run({ type: "thread.steer", threadId: thread.threadId, queueId }),
+                onRemove: (queueId) => void run({ type: "thread.queue.remove", threadId: thread.threadId, queueId }),
+              }
+            : undefined
+        }
+      />
+    ) : null;
+  // The notes about the chat wait while a plan asks for the go-ahead or messages wait their turn.
+  const noteFits = !planApproval && !queueShown;
 
   return (
     <div className={`chat-view${sideChat && !sideChatPanel ? " has-side-chat" : ""}`} ref={viewRef}>
@@ -2928,8 +2947,9 @@ export function ChatView({
               <Icon name="chevronDown" size={15} />
             </button>
           ) : null}
-          {/* One thing above the message box at a time, the most pressing first: what holds the agent up, then
-              the messages waiting their turn, then one quiet line about the chat. The next shows as each clears. */}
+          {/* One thing that wants the person at a time, the most pressing first: what holds the agent up, then one
+              quiet line about the chat. The next shows as each clears. The agent's plan and the messages waiting
+              their turn are one card under it. */}
           <DockSlot
             item={firstDockItem([
               hostsBuddy && { key: "hosts-buddy", node: <p className="chat-note">{BUDDY_CHAT}</p> },
@@ -2963,30 +2983,7 @@ export function ChatView({
                   />
                 ),
               },
-              // A plan waiting for the go-ahead sits in the message box's tray, so nothing lesser shows over it.
-              !(planToApprove && !request) &&
-                queued.length > 0 &&
-                earlyMessages.length === 0 && {
-                  key: "queue",
-                  node: (
-                    <QueuedMessages
-                      queued={queued}
-                      displayName={displayName}
-                      canSteer={!ended && thread.status !== "starting"}
-                      pendingNote={
-                        thread.status === "starting"
-                          ? `Sent when ${displayName} is ready`
-                          : ended
-                            ? "Not sent"
-                            : `Sent in order after ${displayName}'s current turn`
-                      }
-                      waiting={thread.status === "waiting" || waitingCount > 0}
-                      onSteer={(queueId) => run({ type: "thread.steer", threadId: thread.threadId, queueId })}
-                      onRemove={(queueId) => run({ type: "thread.queue.remove", threadId: thread.threadId, queueId })}
-                    />
-                  ),
-                },
-              !(planToApprove && !request) &&
+              noteFits &&
                 visibleError && {
                   key: "error",
                   node: (
@@ -2997,7 +2994,7 @@ export function ChatView({
                   ),
                 },
               // The plan's limit stopped the agent: say when it resets, and offer to carry on then.
-              !(planToApprove && !request) &&
+              noteFits &&
                 resumable &&
                 thread.usageLimit && {
                   key: "usage-limit",
@@ -3012,7 +3009,7 @@ export function ChatView({
                   ),
                 },
               // The agent left the chat's model on its own: say why the chip names another model.
-              !(planToApprove && !request) &&
+              noteFits &&
                 servedNote && {
                   key: "served-model",
                   node: (
@@ -3023,7 +3020,7 @@ export function ChatView({
                   ),
                 },
               // A stopped chat needs no note: the next message picks up where it left off. A failure says why.
-              !(planToApprove && !request) &&
+              noteFits &&
                 resumable &&
                 thread.status === "failed" &&
                 !thread.usageLimit &&
@@ -3039,7 +3036,7 @@ export function ChatView({
                   ),
                 },
               // The context is running low: say so before the agent starts forgetting, and offer to compact.
-              !(planToApprove && !request) &&
+              noteFits &&
                 !ended &&
                 contextLow && {
                   key: "context-low",
@@ -3055,7 +3052,7 @@ export function ChatView({
                     </div>
                   ),
                 },
-              !(planToApprove && !request) &&
+              noteFits &&
                 editing && {
                   key: "editing",
                   node: (
@@ -3074,6 +3071,7 @@ export function ChatView({
                 },
             ])}
           />
+          <DockSlot item={workCard ? { key: "work", node: workCard } : undefined} />
           <MoveNotice
             machine={bridge?.machine}
             thread={thread}
@@ -3304,88 +3302,6 @@ function SidePermission({
       <PermissionIcon mode={mode} />
       <span className="picker-trigger-label">{text.label}</span>
     </Picker>
-  );
-}
-
-function QueuedMessages({
-  queued,
-  displayName,
-  canSteer,
-  pendingNote,
-  waiting,
-  onSteer,
-  onRemove,
-}: {
-  queued: readonly ThreadQueuedMessage[];
-  displayName: string;
-  canSteer: boolean;
-  pendingNote: string;
-  waiting: boolean;
-  onSteer(queueId: string): void;
-  onRemove(queueId: string): void;
-}) {
-  return (
-    <section className="chat-queue" aria-label="Queued messages">
-      <p className="chat-queue-head">
-        <span className="chat-queue-title">Up next</span>
-        <span className="chat-queue-count">
-          {queued.length}
-          <span className="sr-only">{queued.length === 1 ? " queued message" : " queued messages"}</span>
-        </span>
-        <span className="chat-queue-note">{pendingNote}</span>
-      </p>
-      <ol className="chat-queue-list">
-        {queued.map((message, index) => {
-          const typed = splitAttachedFiles(message.text);
-          const preview = withoutRoutes(splitAttachedContext(typed.text).body.trim().split(/\r?\n/u)[0] ?? "");
-          const uploads = message.attachments ?? [];
-          const files = [...uploads.map((file) => file.name), ...typed.paths.map(fileName)];
-          const onlyImages = typed.paths.length === 0 && uploads.every((file) => file.mimeType !== "text/plain");
-          return (
-            <li className="chat-queue-item" key={message.queueId}>
-              <span className="chat-queue-index" aria-hidden="true">
-                {index + 1}
-              </span>
-              <span className="chat-queue-text" title={withoutRoutes(message.text)}>
-                {preview}
-              </span>
-              {files.length > 0 ? (
-                <span className="chat-queue-meta" title={files.join(", ")}>
-                  <Icon name={onlyImages ? "image" : "paperclip"} size={11} />
-                  {files.length}
-                  <span className="sr-only">{files.length === 1 ? " attachment" : " attachments"}</span>
-                </span>
-              ) : null}
-              {canSteer ? (
-                <IconButton
-                  className="chat-queue-action"
-                  label={`Send now: ${preview}`}
-                  icon="arrowUp"
-                  size="xs"
-                  iconSize={13}
-                  disabled={waiting}
-                  tooltip={
-                    waiting
-                      ? `Answer ${displayName}'s request first`
-                      : `Send now: stops the current turn and sends this to ${displayName}`
-                  }
-                  onClick={() => onSteer(message.queueId)}
-                />
-              ) : null}
-              <IconButton
-                className="chat-queue-action"
-                label={`Remove from queue: ${preview}`}
-                tooltip="Remove from queue"
-                icon="x"
-                size="xs"
-                iconSize={12}
-                onClick={() => onRemove(message.queueId)}
-              />
-            </li>
-          );
-        })}
-      </ol>
-    </section>
   );
 }
 

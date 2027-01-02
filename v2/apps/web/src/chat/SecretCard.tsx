@@ -11,6 +11,7 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button, cx, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { DockShape } from "../ui/StepDock.js";
 import { type AskingChat, type RequestAsker, RequestBody, RequestHead, type RequestPosition } from "./RequestFrame.js";
 
 type SecretCardProps = {
@@ -78,7 +79,12 @@ function SecretForm({
   };
 
   return (
-    <section className="chat-request is-question" aria-label="Secret request" aria-describedby={`${id}-title`}>
+    <section
+      className="step-dock chat-request is-question"
+      aria-label="Secret request"
+      aria-describedby={`${id}-title`}
+    >
+      <DockShape />
       <RequestHead
         id={`${id}-title`}
         asker={{ provider, buddy }}
